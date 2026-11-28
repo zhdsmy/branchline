@@ -64,7 +64,10 @@ func (r *Repo) CompareSides(base, changed string, paths ...string) (localData, r
 
 // sideContent reads one revision of path. A missing path is an empty file,
 // which is what an addition, deletion, or comparison with the empty tree
-// shows. A connection, permission, or corrupt-reference failure is returned
+// shows. A submodule pin — a gitlink, mode 160000 — is no blob of this
+// repository, so its side is the pin as text, "Subproject commit <hash>"
+// plus one newline, exactly what git hands its own external diff. A
+// connection, permission, or corrupt-reference failure is returned
 // unchanged. The read uses git and therefore works over the repository's SSH
 // connection without running a diff tool there.
 func (r *Repo) sideContent(rev, path string) ([]byte, error) {
@@ -95,12 +98,67 @@ func (r *Repo) sideContent(rev, path string) ([]byte, error) {
 	if !isHex(hash) {
 		return nil, fmt.Errorf("git rev-parse returned %q", out)
 	}
-	return r.run(slow, "cat-file", "blob", hash)
+	data, err := r.run(slow, "cat-file", "blob", hash)
+	if err != nil {
+		// The object a submodule pin names lives in the submodule's own
+		// repository, so reading it as a blob of this one fails. The mode
+		// decides: only a gitlink becomes a pin line, anything else keeps
+		// the read error.
+		if pin, pinErr := r.gitlinkPin(rev, path); pinErr == nil && pin != "" {
+			return []byte("Subproject commit " + pin + "\n"), nil
+		}
+		return nil, err
+	}
+	return data, nil
 }
 
-// worktreeFile reads a working-tree path without writing an object. A local
-// repository opens the file directly. SSH prints the file from the server
-// without invoking a diff tool. Only a confirmed missing file is an empty side.
+// gitlinkPin is the commit hash a submodule at path is pinned to in rev, or
+// "" when rev records no gitlink for the path. Only a failed blob read calls
+// for it, so plain files never pay for the listing.
+func (r *Repo) gitlinkPin(rev, path string) (string, error) {
+	var out []byte
+	var err error
+	if rev == "index" {
+		out, err = r.run(slow, "ls-files", "--stage", "-z", "--", path)
+	} else {
+		out, err = r.run(slow, "ls-tree", "-z", rev, "--", path)
+	}
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
+		tab := strings.IndexByte(entry, '\t')
+		if tab < 0 || entry[tab+1:] != path {
+			continue
+		}
+		fields := strings.Fields(entry[:tab])
+		// ls-files --stage is "mode hash stage", ls-tree is
+		// "mode type hash"; a gitlink is mode 160000 in both.
+		if len(fields) < 2 || fields[0] != "160000" {
+			continue
+		}
+		hash := fields[1]
+		if rev != "index" {
+			if len(fields) < 3 {
+				continue
+			}
+			hash = fields[2]
+		}
+		if !isHex(hash) {
+			continue
+		}
+		return hash, nil
+	}
+	return "", nil
+}
+
+// worktreeFile reads a working-tree path without writing an object. A
+// symlink yields its target text, the same bytes the blob of a symlink
+// holds, not the content of the file the link points at. A submodule —
+// present as a directory — yields its pin as text, like the revision sides
+// do. A local repository opens the file directly. SSH prints the file from
+// the server without invoking a diff tool. Only a confirmed missing file is
+// an empty side.
 func (r *Repo) worktreeFile(path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" || pathEscapes(path) {
 		return nil, fmt.Errorf("missing file to compare")
@@ -108,19 +166,11 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 	if rooted, ok := r.Exec.(interface{ Worktree() string }); ok {
 		root := strings.TrimSpace(rooted.Worktree())
 		if root != "" {
-			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path)))
-			if os.IsNotExist(err) {
-				return []byte{}, nil
-			}
-			return data, err
+			return r.localWorktreeFile(path, filepath.Join(root, filepath.FromSlash(path)))
 		}
 	}
 	if local, ok := r.Exec.(*LocalExecutor); ok && strings.TrimSpace(local.Dir) != "" {
-		data, err := os.ReadFile(filepath.Join(local.Dir, filepath.FromSlash(path)))
-		if os.IsNotExist(err) {
-			return []byte{}, nil
-		}
-		return data, err
+		return r.localWorktreeFile(path, filepath.Join(local.Dir, filepath.FromSlash(path)))
 	}
 	type remoteShell interface {
 		RunShell(context.Context, string) ([]byte, error)
@@ -135,17 +185,85 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), slow)
 	defer cancel()
-	out, err := ssh.RunShell(ctx, "cat -- "+remoteJoin(ssh.DirPath(), path))
+	// One round trip covers both shapes: a symlink prints its target
+	// without a trailing newline, anything else is the file's content.
+	full := remoteJoin(ssh.DirPath(), path)
+	out, err := ssh.RunShell(ctx, "if [ -L "+full+" ]; then readlink -n -- "+full+"; else cat -- "+full+"; fi")
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("read %s: timed out after %s", path, slow)
 	}
 	if err != nil {
+		// cat of a directory fails, and a submodule is one in the working
+		// tree: its pin is the answer when it is one. A missing file is a
+		// missing submodule's directory too, so the probe comes first.
+		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+			return []byte("Subproject commit " + pin + "\n"), nil
+		}
 		if missingRemoteFile(err) {
 			return []byte{}, nil
 		}
 		return nil, err
 	}
 	return out, nil
+}
+
+// localWorktreeFile reads one path inside a working tree reachable through
+// the file system, following the rules worktreeFile documents.
+func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
+	info, err := os.Lstat(full)
+	switch {
+	case os.IsNotExist(err):
+		// A missing file can still be the never-initialized directory of a
+		// submodule; the probe answers "" for anything else.
+		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+			return []byte("Subproject commit " + pin + "\n"), nil
+		}
+		return []byte{}, nil
+	case err != nil:
+		return nil, err
+	case info.Mode()&os.ModeSymlink != 0:
+		target, err := os.Readlink(full)
+		if err != nil {
+			return nil, err
+		}
+		return []byte(target), nil
+	case info.IsDir():
+		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+			return []byte("Subproject commit " + pin + "\n"), nil
+		}
+		// A directory that is no submodule cannot be read as a file; that
+		// failure is the answer, as it always was.
+	}
+	data, err := os.ReadFile(full)
+	if os.IsNotExist(err) {
+		return []byte{}, nil
+	}
+	return data, err
+}
+
+// worktreeSubmodulePin is the commit the submodule at path has checked out
+// in the working tree, or "" when path is no submodule. git submodule
+// status prints the checked-out commit as its first field; the "-" prefix
+// of a submodule that was never initialized already carries the index pin,
+// which is the comparison's documented fallback. Only a failed file read
+// calls for it, so plain files never pay for the command.
+func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
+	out, err := r.run(slow, "submodule", "status", "--", path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[1] != path {
+			continue
+		}
+		hash := strings.TrimLeft(fields[0], "+-")
+		if !isHex(hash) {
+			continue
+		}
+		return hash, nil
+	}
+	return "", nil
 }
 
 // confirmRevision checks that rev itself can be resolved before a missing
