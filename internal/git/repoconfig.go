@@ -96,13 +96,16 @@ func (r *Repo) GlobalUser() (name, email string) {
 
 // SetLocalUser writes user.name and user.email in the repository's own
 // configuration. An empty value is removed, so the global one shows again.
+// The removal takes every value: a key the configuration holds twice
+// answers a plain --unset with exit code 5 and keeps them all, which is
+// exactly the "already gone" the code tolerates.
 func (r *Repo) SetLocalUser(name, email string) error {
 	for _, kv := range [][2]string{{"user.name", name}, {"user.email", email}} {
 		var err error
 		if v := strings.TrimSpace(kv[1]); v != "" {
 			_, err = r.run(quick, "config", "--local", kv[0], v)
 		} else {
-			_, err = r.run(quick, "config", "--local", "--unset", kv[0])
+			_, err = r.run(quick, "config", "--local", "--unset-all", kv[0])
 			if ExitCode(err) == 5 {
 				err = nil
 			}
