@@ -44,7 +44,11 @@ func (r *Repo) CompareSides(base, changed string, paths ...string) (localData, r
 		remoteData, err = r.sideContent("worktree", remoteName)
 	default:
 		if base == "" {
-			base = emptyTree
+			tree, terr := r.emptyTreeHash(changed)
+			if terr != nil {
+				return nil, nil, "", "", terr
+			}
+			base = tree
 		}
 		localData, err = r.sideContent(base, localName)
 		if err != nil {
@@ -67,7 +71,7 @@ func (r *Repo) sideContent(rev, path string) ([]byte, error) {
 	if rev == "worktree" {
 		return r.worktreeFile(path)
 	}
-	if rev == emptyTree {
+	if isEmptyTreeHash(rev) {
 		return []byte{}, nil
 	}
 	spec := ":" + path

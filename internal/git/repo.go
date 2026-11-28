@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -14,6 +15,11 @@ import (
 type Repo struct {
 	Exec   Executor
 	cmdLog *CommandLog
+	// emptyTree caches the repository's empty-tree object id, shared by
+	// every copy of the Repo: WithCommandLog, WithExecutor and WithContext
+	// copy the pointer, so no copy asks git for the id a copy answered
+	// before.
+	emptyTree *emptyTreeCache
 	// ctx is the parent of every command's context, context.Background()
 	// until WithContext replaces it. Canceling it stops the commands the
 	// copy runs, never those of the Repo it was copied from.
@@ -21,7 +27,7 @@ type Repo struct {
 }
 
 // New returns the repository ex runs git in.
-func New(ex Executor) *Repo { return &Repo{Exec: ex} }
+func New(ex Executor) *Repo { return &Repo{Exec: ex, emptyTree: &emptyTreeCache{}} }
 
 // WithCommandLog returns a shallow copy of r whose Git invocations are
 // recorded in l. It does not mutate r or r.Exec.
@@ -94,7 +100,65 @@ func (r *Repo) WithoutPrompts() *Repo {
 	}
 }
 
-const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+// emptyTreeSHA1 and emptyTreeSHA256 are the object ids of the tree with
+// nothing in it — the state "before" the first commit of a history — in
+// the two object formats. The id of a tree depends only on its content and
+// the format, so both are constants; which one a repository diff resolves
+// against depends on the repository's own object format.
+const (
+	emptyTreeSHA1   = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+	emptyTreeSHA256 = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+)
+
+// isEmptyTreeHash reports whether rev is the empty tree of either object
+// format. The comparison needs no repository access: a revision equal to
+// one of these ids is the empty tree in whatever format the id is of.
+func isEmptyTreeHash(rev string) bool {
+	return rev == emptyTreeSHA1 || rev == emptyTreeSHA256
+}
+
+// emptyTreeCache is the empty-tree object id of one repository, resolved
+// once and shared by the copies of its Repo. The mutex is held across the
+// resolving command, so concurrent reads cannot ask git twice.
+type emptyTreeCache struct {
+	mu   sync.Mutex
+	hash string
+}
+
+// emptyTreeHash is the object id of the repository's empty tree. hint, a
+// revision the same command compares against, decides the format without
+// asking git whenever it already is a full object id: 40 hexadecimal
+// digits are a sha1 id, 64 a sha256 one, and a repository's objects are of
+// one format, so root-commit diffs — whose target is always a full id —
+// send exactly the commands they sent when the sha1 empty tree was a
+// constant. A hint that is a ref or a short id resolves nothing, and the
+// id is computed once per repository with git hash-object, the command
+// EmptyTree uses, and cached.
+func (r *Repo) emptyTreeHash(hint string) (string, error) {
+	if isHex(hint) {
+		switch len(hint) {
+		case 40:
+			return emptyTreeSHA1, nil
+		case 64:
+			return emptyTreeSHA256, nil
+		}
+	}
+	if c := r.emptyTree; c != nil {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.hash != "" {
+			return c.hash, nil
+		}
+		hash, err := r.hashEmptyTree()
+		if err != nil {
+			return "", err
+		}
+		c.hash = hash
+		return hash, nil
+	}
+	// A Repo built without New has no cache: resolve without keeping.
+	return r.hashEmptyTree()
+}
 
 const (
 	quick = 30 * time.Second
