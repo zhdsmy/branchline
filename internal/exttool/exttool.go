@@ -74,6 +74,9 @@ func executable(path string) bool {
 // always zero — even when opendiff never started. The command therefore
 // echoes opendiff's own status onto a file descriptor the shell captures
 // while cat copies the data stream, and the command exits with that status.
+// Descriptors 3 and 4 are closed for opendiff and cat so a resident app
+// launched by opendiff cannot keep the status pipe or stdout open after
+// closing its window.
 type preset struct {
 	name       string
 	candidates []string
@@ -88,10 +91,10 @@ var presets = []preset{
 		candidates: []string{"/usr/bin/opendiff"},
 		program:    "opendiff",
 		diff: func(p string) string {
-			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE"; echo "$?" >&4; } | cat >&3 ); exit "$rc"; } 3>&1`
+			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE" 3>&- 4>&-; echo "$?" >&4; } | cat >&3 3>&- 4>&- ); exit "${rc:-1}"; } 3>&1`
 		},
 		merge: func(p string) string {
-			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED"; echo "$?" >&4; } | cat >&3 ); exit "$rc"; } 3>&1`
+			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" 3>&- 4>&-; echo "$?" >&4; } | cat >&3 3>&- 4>&- ); exit "${rc:-1}"; } 3>&1`
 		},
 	},
 	{

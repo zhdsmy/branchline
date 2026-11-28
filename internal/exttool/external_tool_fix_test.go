@@ -4,9 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // The FileMerge preset pipes opendiff into cat so the command stays alive
@@ -132,4 +137,210 @@ func TestExternalToolFixFileMergePipePassesOutputThrough(t *testing.T) {
 			t.Errorf("%s command stdout = %q, want the opendiff output %q verbatim", resolve.name, out, payload)
 		}
 	}
+}
+
+// A missing opendiff binary reports exit status 127 and a tool terminated by
+// a signal reports its signal status (>128) through the FileMerge wrapper,
+// for both diff and merge commands.
+func TestExternalToolFixFileMergeMissingProgramAndSignal(t *testing.T) {
+	dir := t.TempDir()
+	vars := Vars{Local: "l", Remote: "r", Base: "b", Merged: "m"}
+	ctx := context.Background()
+
+	missing := filepath.Join(dir, "no-such-opendiff")
+	findMissing := func([]string, string) string { return missing }
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"diff missing", func() error {
+			tool, err := ResolveDiff("FileMerge", "", "", findMissing)
+			if err != nil {
+				return err
+			}
+			return RunDiff(ctx, tool, vars)
+		}},
+		{"merge missing", func() error {
+			tool, err := ResolveMerge("FileMerge", "", "", findMissing)
+			if err != nil {
+				return err
+			}
+			return RunMerge(ctx, tool, vars)
+		}},
+	} {
+		err := tc.run()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("%s = %v, want *ExitError", tc.name, err)
+		}
+		if exitErr.ExitCode != 127 {
+			t.Errorf("%s ExitCode = %d, want 127", tc.name, exitErr.ExitCode)
+		}
+	}
+
+	signalled := writeFakeTool(t, dir, "opendiff-term", "#!/bin/sh\nkill -TERM $$\n")
+	findSignalled := func([]string, string) string { return signalled }
+	wantCode := 128 + int(syscall.SIGTERM)
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"diff signal", func() error {
+			tool, err := ResolveDiff("FileMerge", "", "", findSignalled)
+			if err != nil {
+				return err
+			}
+			return RunDiff(ctx, tool, vars)
+		}},
+		{"merge signal", func() error {
+			tool, err := ResolveMerge("FileMerge", "", "", findSignalled)
+			if err != nil {
+				return err
+			}
+			return RunMerge(ctx, tool, vars)
+		}},
+	} {
+		err := tc.run()
+		var exitErr *ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("%s = %v, want *ExitError", tc.name, err)
+		}
+		if exitErr.ExitCode != wantCode {
+			t.Errorf("%s ExitCode = %d, want %d", tc.name, exitErr.ExitCode, wantCode)
+		}
+	}
+}
+
+// The FileMerge wrapper still waits until a child holding stdout closes it
+// (the window stays open) and returns promptly once stdout closes even if a
+// resident background child stays alive (because descriptors 3 and 4 are not
+// inherited by opendiff).
+func TestExternalToolFixFileMergePipeFDInheritance(t *testing.T) {
+	vars := Vars{Local: "l", Remote: "r", Base: "b", Merged: "m"}
+
+	// Wait for pidfile to hold a positive PID and ensure the process is gone
+	// when the subtest ends.
+	readPID := func(t *testing.T, pidfile string) int {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			data, err := os.ReadFile(pidfile)
+			if err == nil {
+				if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
+					return pid
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("child never wrote its PID to %s", pidfile)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	t.Run("waits while child holds stdout", func(t *testing.T) {
+		dir := t.TempDir()
+		gate := filepath.Join(dir, "gate")
+		if err := syscall.Mkfifo(gate, 0o600); err != nil {
+			t.Fatalf("mkfifo: %v", err)
+		}
+		pidfile := filepath.Join(dir, "pid")
+		script := fmt.Sprintf("#!/bin/sh\nsh -c 'read _ < \"$1\"' _ %q </dev/null &\necho \"$!\" > %q\nexit 0\n", gate, pidfile)
+		program := writeFakeTool(t, dir, "opendiff-wait", script)
+		find := func([]string, string) string { return program }
+		tool, err := ResolveDiff("FileMerge", "", "", find)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- RunDiff(ctx, tool, vars) }()
+
+		pid := readPID(t, pidfile)
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+		select {
+		case err := <-done:
+			t.Fatalf("RunDiff returned before the child closed stdout: %v", err)
+		case <-time.After(150 * time.Millisecond):
+		}
+
+		// Closing the gate lets the child exit and close stdout.
+		f, err := os.OpenFile(gate, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatalf("open gate: %v", err)
+		}
+		_, _ = f.WriteString("\n")
+		_ = f.Close()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("RunDiff after child closed stdout: %v", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("RunDiff did not return after child closed stdout")
+		}
+	})
+
+	t.Run("returns when resident child closes stdout", func(t *testing.T) {
+		for _, mode := range []string{"diff", "merge"} {
+			t.Run(mode, func(t *testing.T) {
+				dir := t.TempDir()
+				gate := filepath.Join(dir, "gate")
+				if err := syscall.Mkfifo(gate, 0o600); err != nil {
+					t.Fatalf("mkfifo: %v", err)
+				}
+				pidfile := filepath.Join(dir, "pid")
+				// The child closes stdin/stdout/stderr as a resident app does
+				// when its diff window closes, then stays alive waiting on the
+				// gate. Any inherited descriptor 3 or 4 would hold the wrapper
+				// open until the timeout cancels it.
+				script := fmt.Sprintf("#!/bin/sh\nsh -c 'read _ < \"$1\"' _ %q </dev/null >/dev/null 2>&1 &\necho \"$!\" > %q\nexit 0\n", gate, pidfile)
+				program := writeFakeTool(t, dir, "opendiff-resident", script)
+				find := func([]string, string) string { return program }
+				var tool Tool
+				var err error
+				if mode == "diff" {
+					tool, err = ResolveDiff("FileMerge", "", "", find)
+				} else {
+					tool, err = ResolveMerge("FileMerge", "", "", find)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				t.Cleanup(func() {
+					if data, rerr := os.ReadFile(pidfile); rerr == nil {
+						if pid, perr := strconv.Atoi(strings.TrimSpace(string(data))); perr == nil && pid > 0 {
+							_ = syscall.Kill(pid, syscall.SIGKILL)
+						}
+					}
+				})
+
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				if mode == "diff" {
+					err = RunDiff(ctx, tool, vars)
+				} else {
+					err = RunMerge(ctx, tool, vars)
+				}
+				if err != nil {
+					t.Fatalf("%s hung or failed while resident child stayed open: %v", mode, err)
+				}
+
+				pid := readPID(t, pidfile)
+				if kerr := syscall.Kill(pid, 0); kerr != nil {
+					t.Errorf("resident child %d already exited before cleanup (%v); test did not exercise an open background process", pid, kerr)
+				}
+				// Release the resident child cleanly via the gate.
+				f, oerr := os.OpenFile(gate, os.O_WRONLY, 0)
+				if oerr == nil {
+					_, _ = f.WriteString("\n")
+					_ = f.Close()
+				}
+			})
+		}
+	})
 }

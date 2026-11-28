@@ -361,3 +361,143 @@ func TestExternalToolFixPlainFileCommandCount(t *testing.T) {
 		}
 	}
 }
+
+// Symlinks pointing at a directory and symlinks whose paths contain spaces
+// and single quotes still yield their link target text, and a plain file over
+// SSH still uses a single shell round trip.
+func TestExternalToolFixSymlinkEdgeCases(t *testing.T) {
+	dir := initRepo(t)
+	if err := os.MkdirAll(filepath.Join(dir, "target dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "target dir/inside.txt", "inside\n")
+	if err := os.Symlink("target dir", filepath.Join(dir, "dirlink")); err != nil {
+		t.Fatalf("dir symlink: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	special := "sub dir/it's a link"
+	if err := os.Symlink("target dir/inside.txt", filepath.Join(dir, special)); err != nil {
+		t.Fatalf("special symlink: %v", err)
+	}
+	gitRun(t, dir, "add", ".")
+	gitRun(t, dir, "commit", "-q", "-m", "add edge-case symlinks")
+
+	r := New(&LocalExecutor{Dir: dir})
+	local, remote, _, _, err := r.CompareSides("index", "", "dirlink")
+	if err != nil {
+		t.Fatalf("CompareSides dirlink: %v", err)
+	}
+	if string(local) != "target dir" || string(remote) != "target dir" {
+		t.Errorf("dirlink sides = %q vs %q, want %q", local, remote, "target dir")
+	}
+
+	// Retarget the path with spaces and a single quote to a dangling target.
+	if err := os.Remove(filepath.Join(dir, special)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing 'target' dir", filepath.Join(dir, special)); err != nil {
+		t.Fatal(err)
+	}
+	local, remote, _, _, err = r.CompareSides("index", "", special)
+	if err != nil {
+		t.Fatalf("CompareSides special path symlink: %v", err)
+	}
+	if string(local) != "target dir/inside.txt" || string(remote) != "missing 'target' dir" {
+		t.Errorf("special symlink sides = %q vs %q, want %q vs %q", local, remote, "target dir/inside.txt", "missing 'target' dir")
+	}
+
+	// Verify the Worktree() executor handles a symlink pointing at a directory.
+	wx := &recordingExecutor{blobs: map[string][]byte{}, Dir: dir}
+	_, remote, _, _, err = New(wx).CompareSides("", "", "dirlink")
+	if err != nil {
+		t.Fatalf("Worktree() dirlink: %v", err)
+	}
+	if string(remote) != "target dir" {
+		t.Errorf("Worktree() dirlink = %q, want %q", remote, "target dir")
+	}
+
+	// Verify a plain file over SSH sends one shell command and no git probe.
+	sh := &shellExecutor{out: []byte("plain content\n")}
+	data, err := (&Repo{Exec: sh}).worktreeFile("sub dir/it's plain.txt")
+	if err != nil {
+		t.Fatalf("ssh plain file: %v", err)
+	}
+	if string(data) != "plain content\n" {
+		t.Errorf("ssh plain file = %q, want %q", data, "plain content\n")
+	}
+	quoted := remoteJoin("/srv/app", "sub dir/it's plain.txt")
+	wantCmd := "if [ -L " + quoted + " ]; then readlink -n -- " + quoted + "; else cat -- " + quoted + "; fi"
+	if sh.command != wantCmd {
+		t.Errorf("ssh command =\n  %s\nwant\n  %s", sh.command, wantCmd)
+	}
+}
+
+// A submodule whose path contains spaces compares its pins on the commit,
+// index, working-tree, and deinitialized sides, while a regular parent
+// directory containing that submodule never borrows the nested submodule's pin.
+func TestExternalToolFixSubmoduleSpacedPathAndParentDir(t *testing.T) {
+	sub := initRepo(t)
+	gitCommitFileAt(t, sub, "x.txt", "x\n", "sub commit 1")
+	first := strings.TrimSpace(gitOutput(t, sub, "rev-parse", "HEAD"))
+	writeFile(t, sub, "x.txt", "x\ny\n")
+	gitRun(t, sub, "commit", "-q", "-am", "sub commit 2")
+	second := strings.TrimSpace(gitOutput(t, sub, "rev-parse", "HEAD"))
+
+	parent := initRepo(t)
+	gitCommitFileAt(t, parent, "main.txt", "m\n", "main commit")
+	subPath := "dir with space/sub mod"
+	gitRun(t, parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, subPath)
+	gitRun(t, parent, "-C", subPath, "checkout", "-q", first)
+	gitRun(t, parent, "add", subPath)
+	gitRun(t, parent, "commit", "-q", "-m", "add spaced submodule")
+
+	r := New(&LocalExecutor{Dir: parent})
+
+	// Stage a bump to second while leaving the working tree on first.
+	gitRun(t, parent, "-C", subPath, "checkout", "-q", second)
+	gitRun(t, parent, "add", subPath)
+	gitRun(t, parent, "-C", subPath, "checkout", "-q", first)
+
+	// HEAD vs index matches git diff --ext-diff --cached.
+	capture := t.TempDir()
+	runExtDiffCapture(t, parent, capture, "--cached", "--", subPath)
+	local, remote, _, _, err := r.CompareSides("", "index", subPath)
+	if err != nil {
+		t.Fatalf("CompareSides staged spaced submodule: %v", err)
+	}
+	if string(local) != readCapture(t, capture, "left") || string(remote) != readCapture(t, capture, "right") {
+		t.Errorf("staged spaced submodule = %q vs %q, want %q vs %q", local, remote, subprojectLine(first), subprojectLine(second))
+	}
+
+	// Index vs working tree matches git diff --ext-diff.
+	captureWT := t.TempDir()
+	runExtDiffCapture(t, parent, captureWT, "--", subPath)
+	local, remote, _, _, err = r.CompareSides("index", "", subPath)
+	if err != nil {
+		t.Fatalf("CompareSides worktree spaced submodule: %v", err)
+	}
+	if string(local) != readCapture(t, captureWT, "left") || string(remote) != readCapture(t, captureWT, "right") {
+		t.Errorf("worktree spaced submodule = %q vs %q, want %q vs %q", local, remote, subprojectLine(second), subprojectLine(first))
+	}
+
+	// A regular directory that merely contains a submodule must fail as an
+	// unreadable directory, never return the nested submodule's pin.
+	if gotL, gotR, _, _, derr := r.CompareSides("index", "", "dir with space"); derr == nil {
+		t.Fatalf("CompareSides on regular parent directory succeeded with %q vs %q, want error", gotL, gotR)
+	}
+	if gotL, gotR, _, _, derr := r.CompareSides("HEAD", "HEAD", "dir with space"); derr == nil {
+		t.Fatalf("CompareSides revision on regular parent directory succeeded with %q vs %q, want error", gotL, gotR)
+	}
+
+	// Deinitialized spaced submodule falls back to the index pin.
+	gitRun(t, parent, "-c", "protocol.file.allow=always", "submodule", "deinit", "-q", "-f", subPath)
+	_, remote, _, _, err = r.CompareSides("index", "", subPath)
+	if err != nil {
+		t.Fatalf("CompareSides deinitialized spaced submodule: %v", err)
+	}
+	if string(remote) != subprojectLine(second) {
+		t.Errorf("deinitialized spaced submodule = %q, want %q", remote, subprojectLine(second))
+	}
+}

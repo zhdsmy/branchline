@@ -195,9 +195,12 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 	if err != nil {
 		// cat of a directory fails, and a submodule is one in the working
 		// tree: its pin is the answer when it is one. A missing file is a
-		// missing submodule's directory too, so the probe comes first.
-		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
-			return []byte("Subproject commit " + pin + "\n"), nil
+		// missing submodule's directory too, so the probe comes first,
+		// unless SSH itself failed to connect.
+		if ExitCode(err) != 255 {
+			if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+				return []byte("Subproject commit " + pin + "\n"), nil
+			}
 		}
 		if missingRemoteFile(err) {
 			return []byte{}, nil
@@ -243,22 +246,33 @@ func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
 
 // worktreeSubmodulePin is the commit the submodule at path has checked out
 // in the working tree, or "" when path is no submodule. git submodule
-// status prints the checked-out commit as its first field; the "-" prefix
-// of a submodule that was never initialized already carries the index pin,
-// which is the comparison's documented fallback. Only a failed file read
-// calls for it, so plain files never pay for the command.
+// status prints one line per submodule as "<marker><hash> <path>" followed
+// optionally by " (<describe>)"; the "-" marker of a submodule that was
+// never initialized already carries the index pin, which is the
+// comparison's documented fallback. Matching the remainder against path
+// instead of splitting on whitespace preserves paths that contain spaces
+// while keeping a parent directory from borrowing a nested submodule's pin.
+// Only a failed file read calls for it, so plain files never pay for the
+// command.
 func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
 	out, err := r.run(slow, "submodule", "status", "--", path)
 	if err != nil {
 		return "", err
 	}
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) < 2 || fields[1] != path {
+		if len(line) < 2 {
 			continue
 		}
-		hash := strings.TrimLeft(fields[0], "+-")
-		if !isHex(hash) {
+		switch line[0] {
+		case ' ', '+', '-':
+		default:
+			continue
+		}
+		hash, rest, ok := strings.Cut(line[1:], " ")
+		if !ok || !isHex(hash) {
+			continue
+		}
+		if rest != path && !strings.HasPrefix(rest, path+" (") {
 			continue
 		}
 		return hash, nil
