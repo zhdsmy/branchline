@@ -63,9 +63,11 @@ type fileInspectorState struct {
 	blameRev   string
 
 	// File History fields. histCommits is nil until the first read applies,
-	// distinguishing "not yet loaded" from a legitimately empty result.
+	// distinguishing "not yet loaded" from a legitimately empty result. Each
+	// commit carries the path the file had in it, which a rename changes
+	// over the course of the list.
 	histLimit   int
-	histCommits []git.Commit
+	histCommits []git.FileHistoryCommit
 	histLoading bool
 	histErr     error
 	histSel     int
@@ -175,9 +177,9 @@ func (a *app) startFileHistoryLogLoad() {
 	}
 	path, limit := st.path, st.histLimit
 	st.histLoading = true
-	started := sessionRead(a.session, fileHistoryLogScope, func(repo *git.Repo) ([]git.Commit, error) {
-		return repo.FileLog(path, limit)
-	}, func(commits []git.Commit, err error) {
+	started := sessionRead(a.session, fileHistoryLogScope, func(repo *git.Repo) ([]git.FileHistoryCommit, error) {
+		return repo.FileHistoryLog(path, limit)
+	}, func(commits []git.FileHistoryCommit, err error) {
 		if !st.open || st.path != path || st.mode != inspectorModeHistory {
 			// The freshest read no longer matches what the inspector shows:
 			// the mode moved on without starting another read of this scope,
@@ -193,7 +195,7 @@ func (a *app) startFileHistoryLogLoad() {
 		}
 		st.histErr = nil
 		if commits == nil {
-			commits = []git.Commit{}
+			commits = []git.FileHistoryCommit{}
 		}
 		st.histCommits = commits
 		if len(commits) == 0 {
@@ -206,7 +208,10 @@ func (a *app) startFileHistoryLogLoad() {
 		}
 		cm := commits[st.histSel]
 		cm.Parents = append([]string(nil), cm.Parents...)
-		st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm, git.FileChange{Path: path}))
+		// The diff reads the file at the path it carried in the commit —
+		// before a rename not the name it has now — with the old path beside
+		// it when the commit renamed it, so the rename reads as a rename.
+		st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 	})
 	if !started {
 		st.histLoading = false
@@ -625,12 +630,15 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 				list := ui.List(c.Key("file-history-scroll"), &st.histList, len(st.histCommits)).
 					Grow(1).FillWidth().MinHeight(0).Label("File History").
 					Rows(func(r ui.ListRow) {
-						a.fileHistoryCommitRow(r.Context, p, r.Selected(), st.histCommits[r.Index])
+						a.fileHistoryCommitRow(r.Context, p, r.Selected(), st.histCommits[r.Index].Commit)
 					})
 				if list.Changed() && st.histSel >= 0 && st.histSel < len(st.histCommits) {
 					cm := st.histCommits[st.histSel]
 					cm.Parents = append([]string(nil), cm.Parents...)
-					st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm, git.FileChange{Path: st.path}))
+					// The file's path in the chosen commit, which a rename
+					// changes over the list, with the old path beside it when
+					// the commit renamed it so the diff reads the rename.
+					st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 				}
 			})
 		if len(st.histCommits) >= st.histLimit {

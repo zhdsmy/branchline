@@ -164,16 +164,15 @@ func (r *Repo) log(o LogOptions) ([]Commit, error) {
 	return ParseLog(out), nil
 }
 
-// FileLog returns the commits that changed path.
+// FileLog returns the commits that changed path, following the file through
+// renames. FileHistoryLog additionally reports the path the file had in
+// each commit; FileLog keeps only the commits.
 func (r *Repo) FileLog(path string, limit int) ([]Commit, error) {
-	if limit <= 0 {
-		limit = 100
-	}
-	out, err := r.run(slow, "log", "--topo-order", "--decorate=short", "--format="+logFormat, "-n", strconv.Itoa(limit), "HEAD", "--", path)
+	entries, err := r.FileHistoryLog(path, limit)
 	if err != nil {
 		return nil, err
 	}
-	return ParseLog(out), nil
+	return fileHistoryCommits(entries), nil
 }
 
 // Blame annotates path at rev, HEAD when rev is empty.
