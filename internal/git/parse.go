@@ -108,21 +108,27 @@ func ParseDetail(out []byte) CommitDetail {
 }
 
 // Refs scans refs/heads and refs/remotes with refFormatBranches, then
-// refs/tags with refFormatTags. Both print the six fields ParseRefs reads:
-// refname, objectname, upstream short, upstream track, HEAD mark and peeled
-// object. Only the tags scan peels: a field starting with * makes git read
-// the object every reference names to see whether it is a tag object, and
-// only a tag can be one. Branches and remote branches never are, so reading
-// their objects costs time without changing a field — the trailing %1f of
-// refFormatBranches keeps the peeled field empty, as it always was for them.
-// Tags never have an upstream either, so refFormatTags leaves those two
-// fields empty instead of asking for them.
-const refFormatBranches = "%(refname)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(HEAD)%1f"
-const refFormatTags = "%(refname)%1f%(objectname)%1f%1f%1f%(HEAD)%1f%(*objectname)"
+// refs/tags with refFormatTags. Both print the seven fields ParseRefs reads:
+// refname, objectname, upstream short, upstream track, HEAD mark, peeled
+// object and symref target. Only the tags scan peels: a field starting with
+// * makes git read the object every reference names to see whether it is a
+// tag object, and only a tag can be one. Branches and remote branches never
+// are, so reading their objects costs time without changing a field — the
+// extra %1f of refFormatBranches keeps the peeled field empty, as it always
+// was for them. Tags never have an upstream either, so refFormatTags leaves
+// those two fields empty instead of asking for them. The symref target is
+// empty for every ordinary reference; it is what tells the symbolic
+// default-branch pointer of a remote from a plain branch literally named
+// HEAD.
+const refFormatBranches = "%(refname)%1f%(objectname)%1f%(upstream:short)%1f%(upstream:track)%1f%(HEAD)%1f%1f%(symref)"
+const refFormatTags = "%(refname)%1f%(objectname)%1f%1f%1f%(HEAD)%1f%(*objectname)%1f%(symref)"
 
-// ParseRefs parses git for-each-ref --format output in the six fields of
+// ParseRefs parses git for-each-ref --format output in the seven fields of
 // refFormatBranches and refFormatTags: the concatenated output of the branch
-// scan and the tag scan, or of one scan asking for every reference.
+// scan and the tag scan, or of one scan asking for every reference. Text of
+// the pre-symref six fields reads as before: without the symref target a
+// remote reference ending in /HEAD cannot be told from the symbolic
+// default-branch pointer, so it is dropped as it always was.
 func ParseRefs(out []byte) Refs {
 	var r Refs
 	remotes := map[string]bool{}
@@ -132,6 +138,10 @@ func ParseRefs(out []byte) Refs {
 			continue
 		}
 		name, hash := f[0], f[1]
+		symref := ""
+		if len(f) >= 7 {
+			symref = f[6]
+		}
 		switch {
 		case strings.HasPrefix(name, "refs/heads/"):
 			b := Branch{Name: strings.TrimPrefix(name, "refs/heads/"), FullName: name, Hash: hash, Upstream: f[2], Current: f[4] == "*"}
@@ -141,7 +151,16 @@ func ParseRefs(out []byte) Refs {
 			short := strings.TrimPrefix(name, "refs/remotes/")
 			remote, _, _ := strings.Cut(short, "/")
 			remotes[remote] = true
-			if strings.HasSuffix(short, "/HEAD") {
+			if symref != "" {
+				// A symbolic reference names another reference — the
+				// default-branch pointer of its remote — never a branch of
+				// its own, so it is not listed. A plain branch literally
+				// named HEAD has an empty symref and lists as any other.
+				continue
+			}
+			if len(f) < 7 && strings.HasSuffix(short, "/HEAD") {
+				// The pre-symref text cannot tell the pointer from a branch
+				// of that name; it dropped every trailing /HEAD.
 				continue
 			}
 			r.Remote = append(r.Remote, Branch{Name: short, FullName: name, Hash: hash, Remote: remote})
