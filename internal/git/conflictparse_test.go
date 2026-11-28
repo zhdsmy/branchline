@@ -350,16 +350,15 @@ func TestConflictParseHunksEdgeCases(t *testing.T) {
 }
 
 // TestConflictHunkMarkers detects full and half-eaten markers, in LF and
-// CRLF files, without false positives on ordinary text.
+// CRLF files, without false positives on ordinary text — and a lone
+// separator line counts as ordinary text.
 func TestConflictHunkMarkers(t *testing.T) {
 	for _, text := range []string{
 		"<<<<<<< HEAD\n",
 		"content\n>>>>>>> side\n",
-		"a\n=======\nb\n",
 		"a\n||||||| base\nb\n",
-		"plain\n<<<<<<<\r\n",    // half marker in a CRLF file
-		"plain\n>>>>>>> x\r\n",  // closing marker in a CRLF file
-		"a\r\n=======\r\nb\r\n", // separator in a CRLF file
+		"plain\n<<<<<<<\r\n",   // half marker in a CRLF file
+		"plain\n>>>>>>> x\r\n", // closing marker in a CRLF file
 	} {
 		if !git.HasConflictMarkers(text) {
 			t.Errorf("markers missed in %q", text)
@@ -368,6 +367,8 @@ func TestConflictHunkMarkers(t *testing.T) {
 	for _, clean := range []string{
 		"plain text\n",
 		"markdown\n========\n",       // eight signs are a heading underline
+		"a\n=======\nb\n",            // a lone separator line is content
+		"a\r\n=======\r\nb\r\n",      // a lone separator line in a CRLF file is content
 		"short <<< and >>> inline\n", // markers must start the line
 		"  <<<<<<< indented\n",       // an indented marker is content
 		"a\n|||||||\n",               // a bare pipe run is not a base marker

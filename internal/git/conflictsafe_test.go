@@ -729,7 +729,7 @@ func TestConflictSafeWriteResolved(t *testing.T) {
 		r := conflictRepo(dir)
 		id := conflictMustIdentity(t, r, "uu.txt")
 		snap := conflictSnapshot(t, dir, "uu.txt")
-		err := r.SafeWriteResolvedConflict("uu.txt", "line\n=======\n", id)
+		err := r.SafeWriteResolvedConflict("uu.txt", "line\n=======\n>>>>>>> side\n", id)
 		if !errors.Is(err, git.ErrConflictMarkersRemain) {
 			t.Errorf("err %v, want ErrConflictMarkersRemain", err)
 		}
