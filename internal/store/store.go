@@ -965,10 +965,12 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// backupCorruptFile renames the corrupt store file at path to the first
-// free backup name next to it, never overwriting a file already there.
-// A lookup failure other than the name being free is the error: the
-// corrupt file cannot be moved aside, as a failed rename means.
+// backupCorruptFile moves the corrupt store file at path to the first
+// free backup name next to it — the backup as a hard link first, then the
+// original name dropped. Looking the name up and then renaming into it
+// would overwrite a file that appeared in between; the link refuses the
+// taken name instead, so nothing already there is ever replaced, and the
+// corrupt bytes survive at one name or the other at every moment.
 func backupCorruptFile(path string) (string, error) {
 	stamp := timeNow().Format("20060102-150405")
 	for i := 1; ; i++ {
@@ -976,12 +978,21 @@ func backupCorruptFile(path string) (string, error) {
 		if i > 1 {
 			backup = fmt.Sprintf("%s-%d", backup, i)
 		}
-		if _, err := os.Lstat(backup); err == nil {
-			continue
-		} else if !errors.Is(err, os.ErrNotExist) {
+		if err := os.Link(path, backup); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			// A failure other than the name being taken is the error:
+			// the corrupt file cannot be moved aside, as a failed
+			// rename means.
 			return "", err
 		}
-		if err := os.Rename(path, backup); err != nil {
+		if err := os.Remove(path); err != nil {
+			// The backup already holds every byte; dropping the new
+			// link undoes the move as it never happened. When even that
+			// fails the stray backup is the user's data twice over,
+			// which no failure here may lose.
+			_ = os.Remove(backup)
 			return "", err
 		}
 		return backup, nil
