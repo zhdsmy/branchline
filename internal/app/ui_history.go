@@ -10,17 +10,29 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// laneColors color the lanes of the commit graph, as v1's commits.go did.
-var laneColors = []ui.Color{
+// laneColors color the lanes of the commit graph, one set per theme
+// polarity. Both keep the eight hues of v1's commits.go; the light set
+// darkens the green, amber, cyan and lime lanes because the original shades
+// fall under WCAG's 3:1 non-text contrast on the near-white window, while
+// the dark set keeps them, all readable on the dark background.
+var lightLaneColors = []ui.Color{
+	ui.Hex("#3b82f6"), ui.Hex("#ef4444"), ui.Hex("#009e68"), ui.Hex("#c87700"),
+	ui.Hex("#8b5cf6"), ui.Hex("#ec4899"), ui.Hex("#0097b5"), ui.Hex("#5a9b00"),
+}
+
+var darkLaneColors = []ui.Color{
 	ui.Hex("#3b82f6"), ui.Hex("#ef4444"), ui.Hex("#10b981"), ui.Hex("#f59e0b"),
 	ui.Hex("#8b5cf6"), ui.Hex("#ec4899"), ui.Hex("#06b6d4"), ui.Hex("#84cc16"),
 }
 
-func laneColor(i int) ui.Color {
+func laneColor(i int, dark bool) ui.Color {
 	if i < 0 {
 		i = 0
 	}
-	return laneColors[i%len(laneColors)]
+	if dark {
+		return darkLaneColors[i%len(darkLaneColors)]
+	}
+	return lightLaneColors[i%len(lightLaneColors)]
 }
 
 const (
@@ -414,7 +426,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected bool, c
 			}
 			isHead := cm.Hash == head && head != ""
 			ui.Box(c.Key("graph")).Width(graphColW).Height(historyRowHeight - 4).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
-				drawHistoryGraph(pt, r, row, historyGraphPad, isHead, rowBg, halo)
+				drawHistoryGraph(pt, r, row, historyGraphPad, isHead, rowBg, halo, p.dark)
 			})
 
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -687,17 +699,25 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 	})
 }
 
+// tagColor is the purple of tags and renamed files: tag badges and the R
+// and C status letters share it, dark enough in the light theme and light
+// enough in the dark theme to read on their own translucent tint as WCAG
+// AA asks of text.
+func tagColor(p palette) ui.Color {
+	if p.dark {
+		return ui.Hex("#a580ff")
+	}
+	return ui.Hex("#6e42cb")
+}
+
 func historyStatusColor(p palette, s byte) ui.Color {
 	switch s {
 	case 'A', '?':
-		if p.dark {
-			return ui.Hex("#3fb950")
-		}
-		return ui.Hex("#1a7f37")
+		return p.success
 	case 'D':
 		return p.danger
 	case 'R', 'C':
-		return ui.Hex("#8b5cf6")
+		return tagColor(p)
 	}
 	return p.accent
 }
@@ -710,14 +730,14 @@ func historyStatusColor(p palette, s byte) ui.Color {
 // the blue selection fill, and rowBg fills the hollow HEAD center with the
 // row's own background; unselected rows pass a transparent halo and the page
 // background, which leaves them exactly as before.
-func drawHistoryGraph(p *ui.Painter, r ui.Rect, g git.GraphRow, pad float32, head bool, rowBg ui.Color, halo ui.Color) {
+func drawHistoryGraph(p *ui.Painter, r ui.Rect, g git.GraphRow, pad float32, head bool, rowBg ui.Color, halo ui.Color, dark bool) {
 	x := func(lane int) float32 { return r.X + 5 + float32(lane)*historyLaneWidth + historyLaneWidth/2 }
 	top, bottom, mid := r.Y-pad, r.Y+r.H+pad, r.Y+r.H/2
 	for _, s := range g.Segments {
 		if s.From >= historyMaxLanes || s.To >= historyMaxLanes {
 			continue
 		}
-		col := laneColor(s.Color)
+		col := laneColor(s.Color, dark)
 		switch s.Kind {
 		case git.SegmentFull:
 			p.Line(x(s.From), top, x(s.To), bottom, 1.5, col)
@@ -739,7 +759,7 @@ func drawHistoryGraph(p *ui.Painter, r ui.Rect, g git.GraphRow, pad float32, hea
 		return
 	}
 	cx, d := x(g.Lane), float32(7)
-	col := laneColor(g.Color)
+	col := laneColor(g.Color, dark)
 	if halo.A != 0 {
 		ring := d + 2
 		p.Fill(ui.Rect{X: cx - ring/2, Y: mid - ring/2, W: ring, H: ring}, halo, ring/2)
@@ -748,6 +768,24 @@ func drawHistoryGraph(p *ui.Painter, r ui.Rect, g git.GraphRow, pad float32, hea
 	if head {
 		p.Fill(ui.Rect{X: cx - 1.8, Y: mid - 1.8, W: 3.6, H: 3.6}, rowBg, 1.8)
 	}
+}
+
+// refBadgeColors are the tint and text colors of an unselected commit row's
+// badges: a translucent wash of the badge's own hue, with the hue itself
+// for the text, dark or light enough per theme polarity to read on the
+// wash as WCAG AA asks of text.
+func refBadgeColors(p palette, kind git.RefKind) (bg, fg ui.Color) {
+	tint := 0.16
+	switch kind {
+	case git.RefTag:
+		fg = tagColor(p)
+	case git.RefRemote:
+		fg = p.danger
+		tint = 0.13
+	default: // branches and detached HEAD
+		fg = p.accent
+	}
+	return fg.Alpha(float32(tint)), fg
 }
 
 // historyRefBadges renders the branch, remote branch, tag and HEAD badges of
@@ -762,33 +800,23 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, selected bool) {
 		if r.Name == "" {
 			continue
 		}
-		var bg, fg ui.Color
 		label := r.Name
 		isBranch := false
 		switch r.Kind {
-		case git.RefTag:
-			bg = ui.Hex("#8b5cf6").Alpha(0.16)
-			fg = ui.Hex("#8b5cf6")
-		case git.RefRemote:
-			bg = p.danger.Alpha(0.13)
-			fg = p.danger
 		case git.RefHead:
 			// Detached HEAD decorates the commit as plain "HEAD" — always
 			// with Current set, because %D never tells the two apart; a
 			// branch-pointing HEAD arrives as "HEAD -> branch" and lands in
 			// RefBranch instead, so nothing here is ever redundant.
-			bg = p.accent.Alpha(0.16)
-			fg = p.accent
 			label = "HEAD"
 			isBranch = true
-		default: // RefBranch
-			bg = p.accent.Alpha(0.16)
-			fg = p.accent
+		case git.RefBranch:
 			if r.Current {
 				label = "HEAD → " + r.Name
 			}
 			isBranch = true
 		}
+		bg, fg := refBadgeColors(p, r.Kind)
 		if selected {
 			bg, fg = selectedRefBadgeColors(p, r.Kind, isBranch)
 		}

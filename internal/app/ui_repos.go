@@ -562,10 +562,10 @@ func (a *app) addSSHModal(c *ui.Context, st *reposUIState) {
 					ui.Text(c, "Connecting…").FontSize(12.5).TextColor(p.muted)
 				})
 		} else if st.sshResult != "" {
-			color := ui.Hex("#2f9e4f")
-			if p.dark {
-				color = ui.Hex("#4cc38a")
-			}
+			// The success green is the palette's, shared with the diff
+			// statistics and the added-file status letter, so it keeps the
+			// audited contrast on the dialog; failures use the danger text.
+			color := p.success
 			role := ui.RoleStatus
 			if st.sshFailed {
 				color = p.danger
