@@ -163,7 +163,11 @@ func (r *Repo) SubmoduleDiff(from, to, path string, staged bool) (SubmoduleChang
 	case from != "" && to != "":
 		revs = append(revs, from, to)
 	case to != "":
-		revs = append(revs, emptyTree, to)
+		tree, err := r.emptyTreeHash(to)
+		if err != nil {
+			return SubmoduleChange{Path: path}, err
+		}
+		revs = append(revs, tree, to)
 	case from != "":
 		revs = append(revs, from)
 	}

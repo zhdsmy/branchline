@@ -86,7 +86,7 @@ func (r *Repo) parentOf(hash string, n int) (string, error) {
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) < 2 {
-		return emptyTree, nil
+		return r.emptyTreeHash(hash)
 	}
 	if n >= len(fields) {
 		return "", fmt.Errorf("%s has no parent %d", hash, n)

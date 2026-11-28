@@ -442,17 +442,48 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 		}
 		return diffLoadResult{rawBytes: len(raw)}, nil
 	}
-	fp := files[0]
+	var matches []editor.FilePatch
 	for _, f := range files {
 		if f.NewName == req.File.Path || (f.NewName == "" && f.OldName == req.File.Path) {
-			fp = f
-			break
+			matches = append(matches, f)
 		}
+	}
+	fp := files[0]
+	if len(matches) > 0 {
+		fp = mergePatchSections(matches)
 	}
 	if fp.Binary || hasBinaryDiffMarker(raw) {
 		return diffLoadResult{patch: fp, hasPatch: true, binary: true, rawBytes: len(raw)}, nil
 	}
 	return diffLoadResult{patch: fp, hasPatch: true, rawBytes: len(raw)}, nil
+}
+
+// mergePatchSections joins the sections one file takes in a patch. A file
+// changing type — becoming a symlink, a symlink becoming a file again — is
+// two: the deletion of the old file and the creation of the new, in that
+// order. Reading only one loses half of the change: the file reads as
+// simply deleted, and what it became never shows. The merged patch keeps
+// both: the old side of the deletion — its name and mode — the new side of
+// the creation, and the hunks of both in the order git printed them, the
+// deletion first, so the split shows the content the file had against what
+// it became.
+func mergePatchSections(sections []editor.FilePatch) editor.FilePatch {
+	if len(sections) == 1 {
+		return sections[0]
+	}
+	merged := sections[0]
+	merged.Hunks = append([]editor.PatchHunk(nil), sections[0].Hunks...)
+	for _, s := range sections[1:] {
+		merged.Hunks = append(merged.Hunks, s.Hunks...)
+		if s.NewName != "" {
+			merged.NewName = s.NewName
+		}
+		if s.NewMode != "" {
+			merged.NewMode = s.NewMode
+		}
+		merged.Binary = merged.Binary || s.Binary
+	}
+	return merged
 }
 
 func hasBinaryDiffMarker(raw string) bool {

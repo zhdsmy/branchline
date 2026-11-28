@@ -6,8 +6,18 @@ import (
 )
 
 // EmptyTree is the hash of the tree with nothing in it: the state "before"
-// the first commit of a history.
+// the first commit of a history. git hash-object answers in the
+// repository's own object format, so a sha256 repository's empty tree is
+// its sha256 id. The hash never changes for a repository, so it is asked
+// for once and cached, copies of the Repo sharing the answer.
 func (r *Repo) EmptyTree() (string, error) {
+	return r.emptyTreeHash("")
+}
+
+// hashEmptyTree computes the repository's empty-tree object id by hashing
+// an empty tree: the answer is one of the two constants, in the format of
+// the repository, and needs no revision of it.
+func (r *Repo) hashEmptyTree() (string, error) {
 	out, err := r.runInput(quick, nil, "hash-object", "-t", "tree", "--stdin")
 	if err != nil {
 		return "", err

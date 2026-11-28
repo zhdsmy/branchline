@@ -130,7 +130,11 @@ func (r *Repo) RangeDiffOpts(from, to string, o DiffOptions) (string, error) {
 	}
 	base := from
 	if base == "" {
-		base = emptyTree
+		var err error
+		base, err = r.emptyTreeHash(to)
+		if err != nil {
+			return "", err
+		}
 	}
 	out, err := r.run(quick, append(withEndOfOptions(diffArgs(o), base, to), "--")...)
 	return string(out), err
@@ -178,13 +182,15 @@ func (r *Repo) RangeFiles(from, to string) ([]FileChange, error) {
 	if to == "" {
 		return nil, fmt.Errorf("missing commit")
 	}
-	var out []byte
-	var err error
-	if from == "" {
-		out, err = r.run(quick, append(withEndOfOptions([]string{"diff", "-M", "--name-status", "-z"}, emptyTree, to), "--")...)
-	} else {
-		out, err = r.run(quick, append(withEndOfOptions([]string{"diff", "-M", "--name-status", "-z"}, from, to), "--")...)
+	base := from
+	if base == "" {
+		var err error
+		base, err = r.emptyTreeHash(to)
+		if err != nil {
+			return nil, err
+		}
 	}
+	out, err := r.run(quick, append(withEndOfOptions([]string{"diff", "-M", "--name-status", "-z"}, base, to), "--")...)
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +226,11 @@ func (r *Repo) RangeFileDiffOpts(from, to string, f FileChange, o DiffOptions) (
 	}
 	base := from
 	if base == "" {
-		base = emptyTree
+		var err error
+		base, err = r.emptyTreeHash(to)
+		if err != nil {
+			return "", err
+		}
 	}
 	args := append([]string{"--literal-pathspecs"}, diffArgs(o)...)
 	args = withEndOfOptions(args, base, to)
@@ -262,7 +272,11 @@ func (r *Repo) ShowFileWith(tool, command, base, changed string, paths ...string
 	case "":
 	default:
 		if base == "" {
-			base = emptyTree
+			tree, err := r.emptyTreeHash(changed)
+			if err != nil {
+				return err
+			}
+			base = tree
 		}
 	}
 	var revs []string
