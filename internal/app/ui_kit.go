@@ -47,12 +47,20 @@ type palette struct {
 	// dangerFill fills destructive primary buttons through the theme's
 	// Danger role, split from the text shade danger for the same reason as
 	// accentFill: in the dark theme a red white button text can read on is
-	// far darker than one that reads as text on the dark window.
+	// far darker than one that reads as text on the dark window. The dark
+	// fill is a light red instead — mygo paints near-black text on a fill
+	// that light — because no red exists that both carries white text at
+	// WCAG AA and reads as text on the dark window, and the theme's Danger
+	// colors both the button and mygo's own error text.
 	dangerFill ui.Color
 	// success is the green of what went well: the diff statistics' +N
 	// counts (through the theme's Success role), the comparison target's
 	// hash, the SSH connection test result and the added-file status letter.
-	success     ui.Color
+	success ui.Color
+	// warning is the amber of the git version banner's caution state,
+	// mapped into the theme's Warning role, dark enough in the light theme
+	// to read as text on the window.
+	warning     ui.Color
 	popoverBg   ui.Color
 	popoverEdge ui.Color
 }
@@ -82,12 +90,13 @@ func paletteForTheme(t *ui.Theme) palette {
 			press:         ui.RGBA(255, 255, 255, 0.21),
 			accent:        ui.Oklch(0.68, 0.15, 252),
 			onAccent:      ui.Hex("#ffffff"),
-			accentFill:    ui.Hex("#0073d1"),
+			accentFill:    ui.Hex("#6cb2ff"),
 			listSelected:  ui.Oklch(0.52, 0.16, 255),
 			onAccentMuted: ui.RGBA(255, 255, 255, 0.88),
 			danger:        ui.Hex("#f06b6f"),
-			dangerFill:    ui.Hex("#cd3d49"),
+			dangerFill:    ui.Hex("#ff9a9a"),
 			success:       ui.Hex("#22c55e"),
+			warning:       ui.Hex("#f59e0b"),
 			popoverBg:     ui.Hex("#24262d"),
 			popoverEdge:   ui.RGBA(255, 255, 255, 0.14),
 		}
@@ -114,6 +123,7 @@ func paletteForTheme(t *ui.Theme) palette {
 		danger:        danger,
 		dangerFill:    danger,
 		success:       ui.Hex("#006e20"),
+		warning:       ui.Hex("#9a6200"),
 		popoverBg:     ui.Hex("#ffffff"),
 		popoverEdge:   ui.RGBA(15, 18, 28, 0.12),
 	}
@@ -132,15 +142,25 @@ func applyPalette(c *ui.Context, gen int) palette {
 	t.Text = p.text
 	t.TextMuted = p.muted.Over(p.bg)
 	t.Danger = p.dangerFill
+	t.Warning = p.warning
 	t.Success = p.success
 	t.Accent, t.AccentText = p.accentFill, p.onAccent
+	// The dark theme's accent fill is a light blue, as macOS dark buttons
+	// are: a fill dark enough for white text could not show as the caret
+	// or a checked control on the dark window — no blue does both — so the
+	// fill is light and its label is near-black instead. The focus ring
+	// and the text caret are not button fills either but thin colored
+	// marks, and the light fill reads on every window background where the
+	// deep text shade of the accent would be invisible against a fill.
 	if p.dark {
+		t.AccentText = ui.Hex("#18181b")
 		t.AccentHover = p.accentFill.MixOklab(white, 0.14)
 		t.AccentPressed = p.accentFill.MixOklab(black, 0.14)
 	} else {
 		t.AccentHover = p.accentFill.MixOklab(black, 0.10)
 		t.AccentPressed = p.accentFill.MixOklab(black, 0.20)
 	}
+	t.Focus = p.accent.Alpha(0.85)
 	t.Selection = p.accentFill.Alpha(0.26)
 	c.SetTheme(&t)
 	return p

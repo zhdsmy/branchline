@@ -145,20 +145,28 @@ func TestPaletteContrastAccents(t *testing.T) {
 				contrastPair{"danger text on " + base, p.danger, bg, 4.6, "error text, remote badges, deletion letters"},
 			)
 		}
+		label := white
+		if p.dark {
+			// The dark accent fill is a light blue carrying near-black
+			// text; white never appears on it.
+			label = ui.Hex("#18181b")
+		}
 		pairs = append(pairs,
 			contrastPair{"accent icon on bg", p.accent, p.bg, 3.1, "sidebar and toolbar icons"},
 			contrastPair{"faint icon on bg", overOp(p.faint, p.bg), p.bg, 3.1, "section chevrons"},
-			contrastPair{"white on accentFill", white, p.accentFill, 4.6, "primary button labels"},
-			contrastPair{"white on dangerFill", white, p.dangerFill, 4.6, "destructive primary button labels (dialogFrame)"},
+			contrastPair{"label on accentFill", label, p.accentFill, 4.6, "primary button labels"},
 		)
 		checkContrastPairs(t, theme, pairs)
 	}
 }
 
-// applyPalette maps the fill shades — not the text shades — into the
-// theme's Accent and Danger roles, and the success green into Success, so
-// mygo's own widgets (primary buttons, the +N statistics reading
-// c.Theme().Success) inherit the audited colors.
+// applyPalette maps the fill shades into the theme's Accent and Danger
+// roles — the shades mygo's own widgets fill primary buttons, checked
+// controls, carets and focus rings with — while every colored text the app
+// itself draws uses the palette's text shades. The theme roles also reach
+// the text mygo writes in them: the Danger role doubles as validation and
+// danger-menu text, so it must read as text on every background too, which
+// is why the dark danger fill is a light red mygo prints dark text on.
 func TestPaletteContrastThemeMapping(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		var got ui.Theme
@@ -185,12 +193,21 @@ func TestPaletteContrastThemeMapping(t *testing.T) {
 			t.Errorf("%s: theme Success = #%02x%02x%02x, want #%02x%02x%02x",
 				theme, got.Success.R, got.Success.G, got.Success.B, want.success.R, want.success.G, want.success.B)
 		}
-		white := ui.Hex("#ffffff")
-		if r := ratio(white, got.Accent); r < 4.6 {
-			t.Errorf("%s: white on theme Accent (primary buttons) %.2f < 4.6", theme, r)
+		if got.Warning != want.warning {
+			t.Errorf("%s: theme Warning = #%02x%02x%02x, want #%02x%02x%02x",
+				theme, got.Warning.R, got.Warning.G, got.Warning.B, want.warning.R, want.warning.G, want.warning.B)
 		}
-		if r := ratio(white, got.Danger); r < 4.6 {
-			t.Errorf("%s: white on theme Danger (destructive buttons) %.2f < 4.6", theme, r)
+		if r := ratio(got.AccentText, got.Accent); r < 4.6 {
+			t.Errorf("%s: label on theme Accent (primary buttons) %.2f < 4.6", theme, r)
+		}
+		// The theme roles serve as text wherever mygo writes in them:
+		// Danger validation messages and danger menu items, and the caret
+		// accent — each must read on every window background.
+		for i, bg := range paletteBases(want) {
+			base := baseNames()[i]
+			if r := ratio(got.Danger, bg); r < 4.6 {
+				t.Errorf("%s: theme Danger as text on %s %.2f < 4.6 (validation messages, danger menu items)", theme, base, r)
+			}
 		}
 	}
 }
@@ -304,6 +321,129 @@ func TestPaletteContrastMiscellaneous(t *testing.T) {
 				use: "selectedRefBadgeColors",
 			})
 		}
+		checkContrastPairs(t, theme, pairs)
+	}
+}
+
+// Primary and destructive-primary buttons carry their labels at WCAG AA in
+// all three states — rest, hover and pressed. The primary's shades come
+// from applyPalette's derivation, the destructive one's from
+// destructiveButtonTheme, the same function dialogFrame draws with; the
+// destructive label is whatever the theme derivation puts on the fill,
+// white on the light theme's deep red, near-black on the dark theme's
+// light red, because no red both carries white text and reads as text on
+// the dark window.
+func TestPaletteContrastButtonStates(t *testing.T) {
+	for theme, p := range palettes() {
+		// The theme the app runs in, built as applyPalette builds it.
+		var got ui.Theme
+		dark := p.dark
+		tt := ui.NewTester(func(c *ui.Context) {
+			applyPalette(c, 0)
+			got = *c.Theme()
+		}, 100, 60)
+		tt.SetDark(dark)
+		tt.Frame()
+
+		var pairs []contrastPair
+		for _, st := range []struct {
+			name string
+			fill ui.Color
+		}{
+			{"rest", got.Accent},
+			{"hover", got.AccentHover},
+			{"pressed", got.AccentPressed},
+		} {
+			pairs = append(pairs, contrastPair{
+				name: "primary " + st.name,
+				fg:   got.AccentText, bg: st.fill, min: 4.6,
+				use: "ui.PrimaryButton label",
+			})
+		}
+		dt := destructiveButtonTheme(&got)
+		for _, st := range []struct {
+			name string
+			fill ui.Color
+		}{
+			{"rest", dt.Accent},
+			{"hover", dt.AccentHover},
+			{"pressed", dt.AccentPressed},
+		} {
+			pairs = append(pairs, contrastPair{
+				name: "destructive " + st.name,
+				fg:   dt.AccentText, bg: st.fill, min: 4.6,
+				use: "destructive primary button label (dialogFrame)",
+			})
+		}
+		checkContrastPairs(t, theme, pairs)
+	}
+}
+
+// The git version banner's action buttons read their labels at WCAG AA in
+// both states (warning and error) and both themes, on the banner wash and
+// the button's own tint of the hue composited over it, at rest, hovered
+// and pressed.
+func TestPaletteContrastGitVersionBanner(t *testing.T) {
+	for theme, p := range palettes() {
+		var pairs []contrastPair
+		for _, isErr := range []bool{false, true} {
+			state := "warning"
+			if isErr {
+				state = "error"
+			}
+			hue, buttonFg := gitVersionBannerColors(p, isErr)
+			banner := overOp(hue.Alpha(0.14), p.bg)
+			pairs = append(pairs, contrastPair{
+				name: state + " banner message",
+				fg:   p.text, bg: banner, min: 4.6,
+				use: "gitVersionBannerBox message",
+			})
+			for _, st := range []struct {
+				name  string
+				alpha float32
+			}{
+				{"rest", 0.10},
+				{"hover", 0.18},
+				{"pressed", 0.22},
+			} {
+				btn := overOp(hue.Alpha(st.alpha), banner)
+				pairs = append(pairs, contrastPair{
+					name: state + " banner button " + st.name,
+					fg:   buttonFg, bg: btn, min: 4.6,
+					use: "gitVersionBannerButton label",
+				})
+			}
+		}
+		checkContrastPairs(t, theme, pairs)
+	}
+}
+
+// The non-text uses of color keep the 3:1 non-text bar: focus rings,
+// carets, checked control fills and the list selection. The text selection
+// highlight additionally keeps the text inside it readable.
+func TestPaletteContrastNonTextUses(t *testing.T) {
+	for theme, p := range palettes() {
+		var got ui.Theme
+		tt := ui.NewTester(func(c *ui.Context) {
+			applyPalette(c, 0)
+			got = *c.Theme()
+		}, 100, 60)
+		tt.SetDark(p.dark)
+		tt.Frame()
+
+		var pairs []contrastPair
+		for i, bg := range paletteBases(p) {
+			base := baseNames()[i]
+			pairs = append(pairs,
+				contrastPair{"focus ring on " + base, overOp(got.Focus, bg), bg, 3.1, "theme Focus ring composited"},
+				contrastPair{"caret on " + base, got.Accent, bg, 3.1, "text input caret (theme Accent)"},
+				contrastPair{"checked control on " + base, got.Accent, bg, 3.1, "checkbox/radio fill (theme Accent)"},
+			)
+		}
+		pairs = append(pairs,
+			contrastPair{"list selection distinct", p.listSelected, p.bg, 3.1, "selected commit row fill"},
+			contrastPair{"text on selection highlight", p.text, overOp(got.Selection, p.bg), 4.6, "selected text in inputs"},
+		)
 		checkContrastPairs(t, theme, pairs)
 	}
 }
