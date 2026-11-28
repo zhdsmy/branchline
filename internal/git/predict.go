@@ -86,7 +86,16 @@ func (r *Repo) parentOf(hash string, n int) (string, error) {
 	}
 	fields := strings.Fields(string(out))
 	if len(fields) < 2 {
-		return r.emptyTreeHash(hash)
+		// The revision named a root commit. The empty tree's format is
+		// decided by the resolved object id, not by hash as typed: an
+		// abbreviated sha256 id of exactly 40 hexadecimal digits would
+		// otherwise read as sha1 and name a tree the repository does
+		// not have.
+		hint := hash
+		if len(fields) == 1 {
+			hint = fields[0]
+		}
+		return r.emptyTreeHash(hint)
 	}
 	if n >= len(fields) {
 		return "", fmt.Errorf("%s has no parent %d", hash, n)

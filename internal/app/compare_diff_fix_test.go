@@ -377,3 +377,90 @@ git commit -q -m 'type change'
 	}
 	assertTypechangeDiff(t, h, compareFixtureLite{deleted: "plain text", added: "target.txt"})
 }
+
+// countLines counts the occurrences of exact in lines.
+func countLines(lines []string, exact string) int {
+	n := 0
+	for _, l := range lines {
+		if l == exact {
+			n++
+		}
+	}
+	return n
+}
+
+// assertTypechangeEachOnce verifies the merged typechange diff renders
+// both halves exactly once in the display mode under test: the deletion
+// of what the file was, the addition of what it became, and neither
+// duplicated nor missing, however the merged patch's hunks number their
+// lines — the creation's old side restarting at -0,0 behind the
+// deletion's -1,1.
+func assertTypechangeEachOnce(t *testing.T, h *testHarness, f compareFixtureLite, mode string) {
+	t.Helper()
+	if hv := &h.app.historyView; hv.diff.err != nil {
+		t.Fatalf("typechange diff error in %s: %v", mode, hv.diff.err)
+	}
+	del := diffAccessLines(h.ui, ui.RoleDeletion)
+	ins := diffAccessLines(h.ui, ui.RoleInsertion)
+	if n := countLines(del, f.deleted); n != 1 {
+		t.Fatalf("deletions of %q in %s = %d of %q, want exactly 1: the deletion must show once", f.deleted, mode, n, del)
+	}
+	if n := countLines(ins, f.added); n != 1 {
+		t.Fatalf("insertions of %q in %s = %d of %q, want exactly 1: the addition must show once", f.added, mode, n, ins)
+	}
+}
+
+// The merged patch of a type change — the creation hunk's old lines
+// restarting at -0,0 behind the deletion hunk's -1,1 — renders in every
+// display mode without a panic and without a line twice or missing:
+// unified and split, with the whole file shown and with the narrower
+// context, and with wrapping on. (Context expanding never applies: the
+// halves are whole files, one deletion run and one addition run, with no
+// unchanged lines to collapse.)
+func TestCompareDiffFixTypechangeRendersInDisplayModes(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("rendering the typechange diff panicked: %v", r)
+		}
+	}()
+	repo, f := typechangeFixture(t, "cdf-tc-modes", true)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	selectComparePair(t, h, f.c2, "type change", f.c1, "seed file")
+
+	hv := &h.app.historyView
+	if hv.mode != historyCompare {
+		t.Fatalf("mode = %d, want historyCompare", hv.mode)
+	}
+	if len(hv.compare.files) != 1 || hv.compare.files[0].Status != 'T' {
+		t.Fatalf("compare files = %q, want the single typechange row", compareFileLines(hv.compare.files))
+	}
+
+	// Split is the default layout, Show Entire File starts on for a
+	// fresh install: the side-by-side view of the whole file.
+	if btn := diffOptionsButton(t, h, "Show Entire File"); !btn.Checked {
+		t.Fatalf("setup: Show Entire File starts %+v, want on", btn)
+	}
+	assertTypechangeEachOnce(t, h, f, "split entire-file")
+
+	// The unified layout places the merged hunks under their headers
+	// once each.
+	mustClick(t, h, "Unified")
+	h.ui.Frame()
+	assertTypechangeEachOnce(t, h, f, "unified entire-file")
+
+	// Narrowing to the context of the change keeps both halves once.
+	mustClick(t, h, "Show Entire File")
+	h.drain()
+	assertTypechangeEachOnce(t, h, f, "unified context")
+
+	// Back in the split layout, wrapping the lines changes nothing of
+	// what renders.
+	mustClick(t, h, "Split")
+	h.ui.Frame()
+	assertTypechangeEachOnce(t, h, f, "split context")
+	mustClick(t, h, "Wrap Lines")
+	h.ui.Frame()
+	assertTypechangeEachOnce(t, h, f, "split context wrapped")
+}

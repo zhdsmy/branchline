@@ -213,3 +213,55 @@ func TestCompareDiffFixEmptyTreeCachedOnce(t *testing.T) {
 		t.Fatalf("root diff by full hash ran %d commands, want exactly the 1 diff invocation", got-beforeCount)
 	}
 }
+
+// The parent of a sha256 repository's root commit is its empty tree even
+// when the commit is named by an abbreviation of exactly 40 hexadecimal
+// digits — a prefix whose length alone would read as sha1. rev-list
+// resolves the id before the tree's format is decided, so the answer is
+// the sha256 empty tree the merge prediction can use, not the sha1 one
+// the repository does not have.
+func TestCompareDiffFixSHA256RootParentByShortID(t *testing.T) {
+	dir := initRepoFormat(t, "sha256")
+	writeFile(t, dir, "f.txt", "content\n")
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", "root")
+	root := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+	if len(root) != 64 {
+		t.Fatalf("fixture root hash %q is not sha256", root)
+	}
+	short40 := root[:40]
+
+	r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+	tree, err := r.parentOf(short40, 1)
+	if err != nil {
+		t.Fatalf("parentOf of the sha256 root by its 40-digit abbreviation: %v", err)
+	}
+	if tree != emptyTreeSHA256 {
+		t.Fatalf("parentOf(%q) = %q, want the sha256 empty tree %q: a 40-digit sha256 abbreviation must not read as sha1", short40, tree, emptyTreeSHA256)
+	}
+
+	// The full id answers the same.
+	full, err := r.parentOf(root, 1)
+	if err != nil {
+		t.Fatalf("parentOf of the sha256 root by its full id: %v", err)
+	}
+	if full != emptyTreeSHA256 {
+		t.Fatalf("parentOf of the full id = %q, want %q", full, emptyTreeSHA256)
+	}
+
+	// A sha1 repository's root by an abbreviation is the sha1 empty
+	// tree, as before.
+	sha1dir := initRepo(t)
+	writeFile(t, sha1dir, "f.txt", "content\n")
+	gitRun(t, sha1dir, "add", "-A")
+	gitRun(t, sha1dir, "commit", "-q", "-m", "root")
+	sha1root := strings.TrimSpace(gitOut(t, sha1dir, "rev-parse", "HEAD"))
+	r1 := New(&LocalExecutor{Dir: sha1dir, NoGlobalConfig: true})
+	sha1tree, err := r1.parentOf(sha1root[:12], 1)
+	if err != nil {
+		t.Fatalf("parentOf of the sha1 root by abbreviation: %v", err)
+	}
+	if sha1tree != emptyTreeSHA1 {
+		t.Fatalf("sha1 root parent = %q, want the sha1 empty tree %q", sha1tree, emptyTreeSHA1)
+	}
+}
