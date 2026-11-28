@@ -92,7 +92,12 @@ func (a *app) branchRebaseMenuItems(m *ui.Menu, br git.Branch) {
 	}
 	disabled := br.Current || a.session.Busy() || snap.Status.State != "" || snap.Status.Head == "" || snap.Status.Branch == ""
 	if m.Item(label).Disabled(disabled).Chosen() {
-		a.openRebaseModal(br.Name, br.Name, br.Hash)
+		// The rebase target is the branch's full reference name: Git
+		// resolves a bare name through the tag namespace first, so a tag
+		// sharing the branch's name would rebase onto the tag's commit
+		// instead of the branch the user picked. The short name stays
+		// what the menu item and the dialog show.
+		a.openRebaseModal("refs/heads/"+br.Name, br.Name, br.Hash)
 	}
 }
 
@@ -109,7 +114,10 @@ func (a *app) remoteBranchRebaseMenuItems(m *ui.Menu, rb git.Branch) {
 	}
 	disabled := a.session.Busy() || snap.Status.State != "" || snap.Status.Head == "" || snap.Status.Branch == ""
 	if m.Item(label).Disabled(disabled).Chosen() {
-		a.openRebaseModal(rb.Name, rb.Name, rb.Hash)
+		// Full reference name for the same reason as a local branch: a
+		// tag may carry a slash and so share the remote branch's whole
+		// name, and Git's resolution would prefer it.
+		a.openRebaseModal("refs/remotes/"+rb.Name, rb.Name, rb.Hash)
 	}
 }
 
@@ -342,7 +350,7 @@ func rebaseWithGuard(repo *git.Repo, expectedHead, expectedBranch, ontoRev, expe
 	if expectedHead == "" || expectedBranch == "" {
 		return fmt.Errorf("cannot rebase: the repository is not on a branch")
 	}
-	if ontoRev == expectedBranch {
+	if ontoRev == expectedBranch || ontoRev == "refs/heads/"+expectedBranch {
 		return fmt.Errorf("cannot rebase: the target is the current branch")
 	}
 	st, err := repo.Status()
@@ -360,7 +368,7 @@ func rebaseWithGuard(repo *git.Repo, expectedHead, expectedBranch, ontoRev, expe
 	}
 	gotOID, err := repo.PathHash(ontoRev + "^{commit}")
 	if err != nil {
-		return fmt.Errorf("cannot rebase: the target revision %s no longer resolves to a commit: %w", ontoRev, err)
+		return fmt.Errorf("cannot rebase: the target revision %s no longer resolves to a commit: %w", shortRefName(ontoRev), err)
 	}
 	if expectedOntoOID != "" && gotOID != expectedOntoOID {
 		return fmt.Errorf("cannot rebase: rebase target changed after the dialog opened; review the repository and try again")

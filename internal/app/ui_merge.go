@@ -90,23 +90,30 @@ func mergeIntoLabel(branch string) string {
 // branch of the sidebar. Merging the checked-out branch into itself is
 // meaningless, so the item disables on it as well as during a write, an
 // operation in progress and an unborn repository.
+//
+// The dialog receives the branch's full reference name: Git resolves a bare
+// branch name through the tag namespace first, so a tag sharing the branch's
+// name would shadow it and merge the tag's commit instead of the branch the
+// user picked. The short name stays what the dialog shows.
 func (a *app) branchMergeMenuItems(m *ui.Menu, br git.Branch) {
 	snap := a.session.Snapshot()
 	label := "Merge into " + mergeIntoLabel(snap.Status.Branch) + "…"
 	disabled := br.Current || a.session.Busy() || snap.Status.State != "" || snap.Status.Head == ""
 	if m.Item(label).Disabled(disabled).Chosen() {
-		a.openMergeDialog(br.Name, br.Name, br.Hash)
+		a.openMergeDialog("refs/heads/"+br.Name, br.Name, br.Hash)
 	}
 }
 
 // remoteBranchMergeMenuItems adds the Merge item to the context menu of a
-// remote-tracking branch of the sidebar.
+// remote-tracking branch of the sidebar. Like a local branch it is handed to
+// the dialog as its full reference name: a tag may carry a slash and so share
+// the remote branch's whole name, and Git's resolution would prefer it.
 func (a *app) remoteBranchMergeMenuItems(m *ui.Menu, rb git.Branch) {
 	snap := a.session.Snapshot()
 	label := "Merge into " + mergeIntoLabel(snap.Status.Branch) + "…"
 	disabled := a.session.Busy() || snap.Status.State != "" || snap.Status.Head == ""
 	if m.Item(label).Disabled(disabled).Chosen() {
-		a.openMergeDialog(rb.Name, rb.Name, rb.Hash)
+		a.openMergeDialog("refs/remotes/"+rb.Name, rb.Name, rb.Hash)
 	}
 }
 
@@ -264,6 +271,13 @@ func mergeHasTrackedLocalChanges(st git.Status) bool {
 // without touching the working tree, the index or HEAD — merging over local
 // changes or onto a moved HEAD would either overwrite them or entangle them
 // in a merge the user never asked for.
+//
+// Branches, remote branches and tags arrive as their full reference names so
+// the lookup can never be shadowed by a same-named ref of another kind. The
+// merge itself runs on the short name whenever it resolves to the same commit
+// — Git spells the merge commit's subject after the revision it is given,
+// and "Merge branch 'feature'" is what the user knows — and on the full
+// reference only when a colliding ref makes the short one resolve elsewhere.
 func mergeWithGuard(repo *git.Repo, expectedHead, expectedBranch, sourceRev, expectedSourceOID string, style git.MergeStyle) error {
 	switch style {
 	case git.MergeFastForward, git.MergeNoFastForward, git.MergeSquash, git.MergeNoCommit:
@@ -279,8 +293,8 @@ func mergeWithGuard(repo *git.Repo, expectedHead, expectedBranch, sourceRev, exp
 	if expectedHead == "" {
 		return fmt.Errorf("cannot merge: the repository has no commits")
 	}
-	if expectedBranch != "" && sourceRev == expectedBranch {
-		return fmt.Errorf("cannot merge %s into itself", sourceRev)
+	if expectedBranch != "" && (sourceRev == expectedBranch || sourceRev == "refs/heads/"+expectedBranch) {
+		return fmt.Errorf("cannot merge %s into itself", expectedBranch)
 	}
 	st, err := repo.Status()
 	if err != nil {
@@ -297,10 +311,28 @@ func mergeWithGuard(repo *git.Repo, expectedHead, expectedBranch, sourceRev, exp
 	}
 	gotOID, err := repo.PathHash(sourceRev + "^{commit}")
 	if err != nil {
-		return fmt.Errorf("cannot merge: merge target %s no longer resolves to a commit: %w", sourceRev, err)
+		return fmt.Errorf("cannot merge: merge target %s no longer resolves to a commit: %w", shortRefName(sourceRev), err)
 	}
 	if expectedSourceOID != "" && gotOID != expectedSourceOID {
 		return fmt.Errorf("cannot merge: merge target changed after dialog opened")
 	}
-	return repo.MergeWith(sourceRev, style)
+	mergeRev := sourceRev
+	if short := shortRefName(sourceRev); short != sourceRev {
+		if shortOID, err := repo.PathHash(short + "^{commit}"); err == nil && shortOID == gotOID {
+			mergeRev = short
+		}
+	}
+	return repo.MergeWith(mergeRev, style)
+}
+
+// shortRefName is the user-facing spelling of a full reference name, the
+// name the sidebar and the dialogs show. A revision that is no reference —
+// the commit hash of a history entry — is returned as it is.
+func shortRefName(rev string) string {
+	for _, prefix := range []string{"refs/heads/", "refs/remotes/", "refs/tags/"} {
+		if strings.HasPrefix(rev, prefix) {
+			return strings.TrimPrefix(rev, prefix)
+		}
+	}
+	return rev
 }
