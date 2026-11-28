@@ -145,13 +145,16 @@ func ParseConflictHunks(text string) []ConflictHunk {
 func CountConflictHunks(text string) int { return len(ParseConflictHunks(text)) }
 
 // HasConflictMarkers reports any conflict marker line in text, including
-// the half of a block a manual edit left behind. A trailing carriage
-// return is stripped per line, so CRLF files count too.
+// the half of a block a manual edit left behind. A bare seven-equals line
+// is content — markdown underlines a setext heading with exactly that —
+// so the separator never counts by itself; where a real opening, closing
+// or base marker is present those lines already report the conflict. A
+// trailing carriage return is stripped per line, so CRLF files count too.
 func HasConflictMarkers(text string) bool {
 	for _, l := range splitConflictLines(text) {
 		line := l.text
 		if strings.HasPrefix(line, "<<<<<<<") || strings.HasPrefix(line, ">>>>>>>") ||
-			line == "=======" || strings.HasPrefix(line, "||||||| ") {
+			strings.HasPrefix(line, "||||||| ") {
 			return true
 		}
 	}

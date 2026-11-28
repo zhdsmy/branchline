@@ -54,8 +54,8 @@ func TestExtToolResolveCommands(t *testing.T) {
 		merge string
 	}{
 		{"FileMerge",
-			q + ` "$LOCAL" "$REMOTE" | cat`,
-			q + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" | cat`},
+			`{ rc=$( exec 4>&1; { ` + q + ` "$LOCAL" "$REMOTE" 3>&- 4>&-; echo "$?" >&4; } | cat >&3 3>&- 4>&- ); exit "${rc:-1}"; } 3>&1`,
+			`{ rc=$( exec 4>&1; { ` + q + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" 3>&- 4>&-; echo "$?" >&4; } | cat >&3 3>&- 4>&- ); exit "${rc:-1}"; } 3>&1`},
 		{"Kaleidoscope",
 			q + ` --partial-changeset --relative-path "$MERGED" -- "$LOCAL" "$REMOTE"`,
 			q + ` --merge --output "$MERGED" --base "$BASE" -- "$LOCAL" --snapshot "$REMOTE" --snapshot`},
