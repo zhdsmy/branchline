@@ -111,6 +111,12 @@ func sidebarStashFilterText(s git.Stash) string {
 // the anchor included, so a range click after filtering never reaches a
 // hidden row. The selected stash clears when its row's text no longer
 // matches, exactly as it does when the stash itself disappears.
+//
+// Clearing the box is the one change that hides rows without filtering
+// them: the flat list had no folders, so a reference picked there can sit
+// inside a folder the tree brings back collapsed. The clear re-applies the
+// collapse of every remembered folder to the selection, exactly as
+// collapsing that folder itself would have.
 func (a *app) pruneSidebarFilterSelection(stashes []git.Stash, filter string) {
 	st := &a.refsView
 	if st.sidebarFilterNorm == filter {
@@ -118,6 +124,11 @@ func (a *app) pruneSidebarFilterSelection(stashes []git.Stash, filter string) {
 	}
 	st.sidebarFilterNorm = filter
 	if filter == "" {
+		for id, closed := range st.sidebarClosed {
+			if closed {
+				a.pruneSidebarFolderPicks(id)
+			}
+		}
 		return
 	}
 	changed := false

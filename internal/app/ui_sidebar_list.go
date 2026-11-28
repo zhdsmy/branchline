@@ -170,14 +170,15 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 
 // sidebarRows is the sidebar's row table, rebuilt when any of its inputs
 // changed since the last rebuild and returned cached otherwise. It runs on
-// every frame before the list builds, so the generation resets, the sidebar
-// settings load of a freshly opened repository, and the stash selection
-// pruning happen even while every section is collapsed — the selection and
-// dialog drafts of a switched-away repository never linger. A frame whose
-// inputs are unchanged walks no reference at all: reading the sorted slices
-// back out of the sort caches is their own one-entry lookup.
+// every frame before the list builds — the reference view's generation
+// reset already ran at the top of the sidebar, ahead of the filter box —
+// so the stash generation reset, the sidebar settings load of a freshly
+// opened repository, and the stash selection pruning happen even while
+// every section is collapsed — the selection and dialog drafts of a
+// switched-away repository never linger. A frame whose inputs are unchanged
+// walks no reference at all: reading the sorted slices back out of the sort
+// caches is their own one-entry lookup.
 func (a *app) sidebarRows() []sidebarRowEntry {
-	a.refsResetForRepoGen()
 	stash := a.stashUI()
 	a.stashResetForRepoGen()
 	a.tagsUI()

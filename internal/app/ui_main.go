@@ -120,6 +120,13 @@ func (a *app) goForward() {
 }
 
 func (a *app) sidebar(c *ui.Context) {
+	// The reference view's repository generation resets ahead of everything
+	// the sidebar draws: the filter box below binds its input straight to
+	// the view state, so a reset running after it — as the row table's own
+	// once did — would draw the switched-away repository's filter text for
+	// one frame.
+	a.refsResetForRepoGen()
+
 	top := float32(14)
 	if c.TitleBar().Left > 0 {
 		top = topBar(c) + 4

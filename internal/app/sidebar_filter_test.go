@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // sidebarFilterFixture builds the repository the filter tests share: main
@@ -182,6 +184,19 @@ func TestSidebarFilterMatchesAcrossSections(t *testing.T) {
 			t.Fatalf("entry row %q missing under the filter; texts=%q", label, h.ui.Texts())
 		}
 	}
+
+	// A hit in the Tags section: v1/rc1 holds rc1, its row is flat at depth
+	// 0 showing the full name, and the count is the one match.
+	typeSidebarFilter(t, h, "rc1")
+	wantSidebarRefRows(t, h, []sidebarRefRowSummary{
+		{kind: "tag", name: "v1/rc1", depth: 0},
+	})
+	if got := sidebarSectionCount(t, h, "Tags"); got != 1 {
+		t.Fatalf("Tags count under rc1 = %d, want 1", got)
+	}
+	if !sidebarShowsText(h, "v1/rc1") {
+		t.Fatalf("full tag name missing as visible text under rc1; texts=%q", h.ui.Texts())
+	}
 }
 
 // The comparison folds case and ignores surrounding space, and a remote
@@ -213,6 +228,21 @@ func TestSidebarFilterCaseSpacingAndRemoteNames(t *testing.T) {
 	}
 	if got := sidebarSectionCount(t, h, "Remotes"); got != 1 {
 		t.Fatalf("Remotes count under origin/fe = %d, want 1", got)
+	}
+
+	// A flat remote branch row shows its full path without the remote:
+	// upstream/feature/b reads feature/b, never the shortened last segment
+	// the tree rows carry. Only the one remote branch matches this filter,
+	// so the feature/b text can belong to nothing else.
+	typeSidebarFilter(t, h, "upstream/fe")
+	wantSidebarRefRows(t, h, []sidebarRefRowSummary{
+		{kind: "remotebranch", name: "upstream/feature/b", depth: 0},
+	})
+	if !sidebarShowsText(h, "feature/b") {
+		t.Fatalf("full path feature/b missing as the visible text of the filtered remote branch; texts=%q", h.ui.Texts())
+	}
+	if sidebarShowsText(h, "b") {
+		t.Fatal("the filtered remote branch shows the shortened last segment instead of its full path")
 	}
 }
 
@@ -390,6 +420,67 @@ func TestSidebarFilterClearsHiddenStashSelection(t *testing.T) {
 	if _, ok := h.ui.Find("Stash stash@{0}"); !ok {
 		t.Fatalf("matching stash row missing under the filter; texts=%q", h.ui.Texts())
 	}
+}
+
+// Clearing the filter brings the folders back with their collapse, so a
+// reference picked in the flat list can land inside a folder the tree shows
+// closed: a hidden row is never selected, so the clear prunes the picks of
+// every collapsed folder exactly as collapsing it would have.
+func TestSidebarFilterClearReappliesCollapsedFolderPicks(t *testing.T) {
+	repo := sidebarFolderFixture(t, "filter-clear-prune")
+
+	h := newTestApp(t)
+	pinAlphabeticalSortOrders(t, h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	// Collapse the feature folder, then pick feature/ui/menu in the flat
+	// list the filter shows: the pick is visible the whole time.
+	clickRefRow(t, h, "feature")
+	typeSidebarFilter(t, h, "menu")
+	clickRefRow(t, h, "feature/ui/menu")
+	wantPickedRefs(t, h, []string{"feature/ui/menu"}, nil, nil)
+
+	// Clearing restores the tree with feature still collapsed — the pick
+	// hides with it, so it leaves the selection.
+	mustClick(t, h, "Clear Sidebar Filter")
+	h.ui.Frame()
+	wantPickedRefs(t, h, nil, nil, nil)
+	if got := h.app.refsView.pickAnchor; got.name != "" {
+		t.Fatalf("anchor survived the folder its pick hid inside: %+v", got)
+	}
+	if sidebarShowsText(h, "menu") {
+		t.Fatal("feature/ui/menu visible after clearing: the folder must stay collapsed")
+	}
+}
+
+// The first frame of a switched-to repository already shows an empty filter
+// box: the text typed in one repository never lingers in the box of another,
+// not even for the one frame the switch takes.
+func TestSidebarFilterEmptyOnFirstFrameOfRepoSwitch(t *testing.T) {
+	repoA := sidebarFilterFixture(t, "filter-first-frame-a")
+	repoB := newGitRepo(t, "filter-first-frame-b")
+	repoB.CommitFile("b.txt", "b\n", "b commit")
+	repoB.CreateBranch("other-branch")
+
+	h := newTestApp(t, repoB.StoreRepo())
+	pinAlphabeticalSortOrders(t, h)
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+
+	typeSidebarFilter(t, h, "feat")
+
+	// openRepo renders exactly one frame: the first frame of repository B,
+	// read before any drain. The box must already be empty there.
+	h.openRepo(repoB.StoreRepo())
+	field, ok := h.ui.AccessByRole(ui.RoleTextField, "Filter Sidebar")
+	if !ok {
+		t.Fatalf("filter input missing on the first frame of repository B; texts=%q", h.ui.Texts())
+	}
+	if field.Value != "" {
+		t.Fatalf("filter box on the first frame of repository B shows %q, want empty: the filter of repository A lingered", field.Value)
+	}
+	h.drain()
 }
 
 // Clearing the box with its Clear button restores exactly the unfiltered
