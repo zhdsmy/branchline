@@ -16,6 +16,19 @@ type dialogAction struct {
 	onClick             func()
 }
 
+// destructiveButtonTheme is the one-button theme of a destructive primary:
+// the dialog's theme with its danger color as the accent, so WithAccent
+// derives the resting fill, the hover and pressed shades and the label
+// color from it — near-black text on a light red in the dark theme, white
+// on the deep red in the light one. Focus excepted: the ring marks the
+// focused control, not the operation, so it keeps the color every other
+// button's ring has.
+func destructiveButtonTheme(theme *ui.Theme) *ui.Theme {
+	danger := theme.WithAccent(theme.Danger)
+	danger.Focus = theme.Focus
+	return danger
+}
+
 // dialogFrame shows a dialog in the app's single look while *open is true:
 // the title, then body, then the footer with cancel on the left and the
 // primary button on the right. The panel is named after the title. It
@@ -57,19 +70,6 @@ type dialogAction struct {
 // are given, drawn as plain buttons, each answering its click by calling
 // its onClick. They are no shortcut of the dialog's: Enter never presses
 // one, and destructive and autoFocus mean nothing on them.
-// destructiveButtonTheme is the one-button theme of a destructive primary:
-// the dialog's theme with its danger color as the accent, so WithAccent
-// derives the resting fill, the hover and pressed shades and the label
-// color from it — near-black text on a light red in the dark theme, white
-// on the deep red in the light one. Focus excepted: the ring marks the
-// focused control, not the operation, so it keeps the color every other
-// button's ring has.
-func destructiveButtonTheme(theme *ui.Theme) *ui.Theme {
-	danger := theme.WithAccent(theme.Danger)
-	danger.Focus = theme.Focus
-	return danger
-}
-
 func dialogFrame(c *ui.Context, p palette, key string, open *bool, title string, width float32, body func(), cancel, primary dialogAction, extra ...dialogAction) (dismissed, cancelled, confirmed bool) {
 	if !*open {
 		return false, false, false
