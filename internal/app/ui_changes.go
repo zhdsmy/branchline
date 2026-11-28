@@ -163,8 +163,16 @@ func discardWithGuard(repo *git.Repo, targets []git.FileChange) error {
 	return repo.Discard(targets...)
 }
 
-// amendWithGuard verifies HEAD is readable and still equals expectedHead
-// before committing with --amend. A failed read, missing HEAD, or moved HEAD
+// amendWithGuard verifies an amend is safe and still aimed at the commit the
+// user saw before committing with --amend. Any operation in progress forbids
+// it: at a rebase conflict stop HEAD is the upstream base the replay already
+// reached, not the commit being replayed, so an amend there rewrites the base
+// commit and drops the replayed one from history, and a merge, cherry-pick,
+// revert or am in progress couples the staged resolution into the wrong
+// commit the same way. The one exception is a rebase stopped for editing,
+// which Git marks by writing the commit it paused on into the amend file of
+// the rebase state — only that stop may amend. The commit itself must still
+// be where the dialog captured it: a failed read, missing HEAD, or moved HEAD
 // aborts before Git can overwrite the original commit or the working tree.
 func amendWithGuard(repo *git.Repo, message, expectedHead string, signedOff bool) error {
 	head, err := repo.PathHash("HEAD")
@@ -180,7 +188,43 @@ func amendWithGuard(repo *git.Repo, message, expectedHead string, signedOff bool
 	if head != expectedHead {
 		return fmt.Errorf("amend validation failed: HEAD moved from %s to %s", shortChangesHash(expectedHead), shortChangesHash(head))
 	}
+	st, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("amend validation failed to read the repository state: %w", err)
+	}
+	if st.State != "" {
+		if st.State != "rebase" {
+			return fmt.Errorf("amend validation failed: a %s is in progress; finish or abort it before amending", st.State)
+		}
+		amendable, err := rebaseAmendStopMatches(repo, head)
+		if err != nil {
+			return fmt.Errorf("amend validation failed to read the rebase state: %w", err)
+		}
+		if !amendable {
+			return fmt.Errorf("amend validation failed: the rebase did not stop to edit this commit; amending would rewrite the wrong commit")
+		}
+	}
 	return repo.CommitWith(message, true, git.CommitOptions{SignedOff: signedOff})
+}
+
+// rebaseAmendStopMatches reports whether the rebase in progress stopped to
+// edit the commit HEAD is. When Git pauses on an edit command it records the
+// commit it just checked out in the amend file of the rebase-merge state
+// directory; every other stop — a conflict, a break, an exec failure — leaves
+// no such file, before and after the user resolves and stages, so the file
+// is the only stop that may ever amend. The commit hash recorded in it must
+// also match the live HEAD: a commit made or an amend completed after the
+// stop moves HEAD past the recorded one, and rewriting further than the one
+// commit the user was shown is not theirs to make silently.
+func rebaseAmendStopMatches(repo *git.Repo, head string) (bool, error) {
+	recorded, exists, err := repo.ReadGitFileExists("rebase-merge/amend")
+	if err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, nil
+	}
+	return strings.TrimSpace(recorded) == head, nil
 }
 
 func shortChangesHash(h string) string {
@@ -1022,6 +1066,79 @@ func (a *app) changesFileRow(c *ui.Context, f git.FileChange, staged bool, depth
 	})
 }
 
+// amendGateState is the per-app cache of the Amend checkbox's availability
+// during a rebase: the HEAD the availability was last asked and answered for,
+// and the answer. Whether the rebase stopped to edit the commit is a file of
+// the rebase state — never the stop reason of the status, which a resolved
+// and staged conflict reads exactly like an edit stop — so it is read in the
+// background, and the checkbox stays disabled until the answer lands. The
+// state lives as long as the app; repository switches reset it.
+type amendGateState struct {
+	repoGen  uint64
+	asked    string
+	answered string
+	allowed  bool
+}
+
+// amendCheckboxGate decides whether the Amend checkbox may be offered and,
+// when it may not, the one-line reason shown under it. No operation in
+// progress always allows; a merge, cherry-pick, revert or am in progress
+// never does, because amending would couple the staged resolution into the
+// wrong commit. During a rebase the answer comes from the amend file of the
+// rebase state, read in the background keyed by HEAD: a conflict stop writes
+// none and refuses even after the resolution is staged, an edit stop writes
+// the commit it paused on and allows. A read that has not answered yet —
+// including one that failed — refuses too: offering amend on a guess is how
+// the wrong commit gets rewritten.
+func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
+	if st.State == "" {
+		return true, ""
+	}
+	if st.State != "rebase" {
+		return false, "Amend is unavailable while a " + st.State + " is in progress."
+	}
+	if st.Head == "" {
+		return false, "Amend is unavailable before the first commit."
+	}
+	gate := featureState(a, func() *amendGateState { return &amendGateState{} })
+	if gen := a.session.Generation(); gate.repoGen != gen {
+		gate.repoGen = gen
+		gate.asked = ""
+		gate.answered = ""
+		gate.allowed = false
+	}
+	key := st.Head
+	if gate.answered == key {
+		if gate.allowed {
+			return true, ""
+		}
+		return false, "Amend is available only when the rebase stopped to edit this commit."
+	}
+	if gate.asked != key {
+		gate.asked = key
+		sessionRead(a.session, "changes-amend-gate", func(repo *git.Repo) (bool, error) {
+			head, err := repo.PathHash("HEAD")
+			if err != nil {
+				return false, err
+			}
+			if head != key {
+				return false, nil
+			}
+			return rebaseAmendStopMatches(repo, head)
+		}, func(allowedNow bool, err error) {
+			// A read of a superseded HEAD answers nothing for the current
+			// one, and a failed read is cached as a refusal rather than
+			// retried every frame: a repository whose git state cannot be
+			// read is exactly where amend must not be offered.
+			if err == nil && gate.asked == key {
+				gate.answered = key
+				gate.allowed = allowedNow
+			}
+		})
+	}
+	return false, ""
+}
+
 func (a *app) commitBox(c *ui.Context, st git.Status) {
 	p := a.pal
 	s := &a.changesView
@@ -1034,8 +1151,9 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			FillWidth().
 			Disabled(a.session.Busy())
 
+		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy())
+			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
 			if amendBox.Changed() {
 				a.amendToggled()
 			}
@@ -1065,6 +1183,9 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			})
 		}
 
+		if !amendAllowed && amendReason != "" {
+			ui.Text(c, amendReason).FontSize(11).TextColor(p.muted).MaxWidth(520)
+		}
 		if s.amendErr != "" {
 			ui.Text(c, s.amendErr).FontSize(11.5).TextColor(p.danger).MaxWidth(520)
 		}
