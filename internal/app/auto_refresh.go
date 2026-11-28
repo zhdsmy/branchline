@@ -244,16 +244,27 @@ func finishAutoRefreshCheck(a *app, st *autoRefreshState, polled repository.Stat
 
 // samePollState compares a passive poll against the snapshot of the current
 // repository generation. The snapshot's bisect marker is the one field the
-// full load derives from a probe the poll does not run, so it is stripped
-// before comparing; everything else the poll reads exactly as the load did.
+// full load derives from a probe the poll does not run, so a snapshot
+// bisecting alongside another operation — a merge or rebase the poll's own
+// status read reports — is stripped to that operation before comparing. A
+// poll reporting no operation at all is never stripped to: with nothing in
+// progress the bisect itself is gone, and the states differ. The remote
+// URLs compare only when the poll read them: a nil map is a failed read,
+// which keeps the snapshot's verified addresses instead of forcing a reload.
+// Everything else the poll reads exactly as the load did.
 func samePollState(snap repository.Snapshot, polled repository.State) bool {
 	st := snap.Status
-	if st.State == "bisect" {
+	if st.State == "bisect" && polled.Status.State != "" {
 		st.State = polled.Status.State
+	}
+	urlsEqual := true
+	if polled.RemoteURLs != nil {
+		urlsEqual = reflect.DeepEqual(snap.RemoteURLs, polled.RemoteURLs)
 	}
 	return reflect.DeepEqual(st, polled.Status) &&
 		reflect.DeepEqual(snap.Refs, polled.Refs) &&
-		reflect.DeepEqual(snap.Stashes, polled.Stashes)
+		reflect.DeepEqual(snap.Stashes, polled.Stashes) &&
+		urlsEqual
 }
 
 // syncAutoRefreshWatch keeps the working-tree watch in step with the open

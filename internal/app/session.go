@@ -116,11 +116,16 @@ type repoSession struct {
 	// load; capsLoaded marks a verified answer, capsErr a detection failure
 	// that a user can retry explicitly, and capsRetrying guards the explicit
 	// background retry against re-entry. A capsErr is never a verified old
-	// version, and neither state survives Open or Close.
+	// version, and neither state survives Open or Close. capsGen counts the
+	// executor rebuilds of the session: the rebuild invalidates the probe
+	// answer of the program it replaces, and a retry completion issued
+	// before it is dropped by comparing the generation the retry started
+	// with.
 	caps         git.GitCapabilities
 	capsLoaded   bool
 	capsErr      error
 	capsRetrying bool
+	capsGen      uint64
 
 	busy      bool
 	busyLabel string
@@ -206,6 +211,7 @@ func (s *repoSession) Open(meta store.Repo) {
 	s.capsLoaded = false
 	s.capsErr = nil
 	s.capsRetrying = false
+	s.capsGen = 0
 
 	if meta.Kind == store.SSH {
 		s.logLimit = defaultSSHLogLimit
@@ -239,6 +245,7 @@ func (s *repoSession) Close() {
 	s.capsLoaded = false
 	s.capsErr = nil
 	s.capsRetrying = false
+	s.capsGen = 0
 }
 
 // redactedError scrubs credentials out of an error's text while keeping the
@@ -673,12 +680,20 @@ func (s *repoSession) SetHistoryFilters(currentBranch, firstParent bool) {
 // traces — take effect without reopening the repository. The metadata and the
 // log limit are kept. While no write is in progress the snapshot reloads at
 // once; a write in progress is not interrupted, and its automatic reload
-// already runs on the new executor.
+// already runs on the new executor. The capability probe of the replaced
+// program is cleared with the executor: the next load probes the new one,
+// and the probe generation advancing discards the completion of a retry the
+// old program still has in flight.
 func (s *repoSession) RebuildExecutor() {
 	if !s.hasRepo {
 		return
 	}
 	s.repo = s.openRepo(s.meta)
+	s.caps = git.GitCapabilities{}
+	s.capsLoaded = false
+	s.capsErr = nil
+	s.capsRetrying = false
+	s.capsGen++
 	if !s.busy {
 		s.Reload()
 	}
@@ -848,15 +863,22 @@ func (s *repoSession) Generation() uint64            { return s.repoGen }
 // repository, no recorded detection failure, or a retry already in flight.
 // The probe runs through sessionRead, so a completion arriving after the
 // repository switched or closed is discarded with the other stale reads and
-// never touches the new repository's capability state.
+// never touches the new repository's capability state. A completion of a
+// retry issued before an executor rebuild is discarded the same way: it
+// answers for the program the rebuild replaced, and the probe generation it
+// started with no longer matches.
 func (s *repoSession) RetryGitCapabilities() bool {
 	if s == nil || !s.hasRepo || s.repo == nil || s.capsLoaded || s.capsErr == nil || s.capsRetrying {
 		return false
 	}
 	s.capsRetrying = true
+	capsGen := s.capsGen
 	if !sessionRead(s, "git-capabilities", func(repo *git.Repo) (git.GitCapabilities, error) {
 		return repo.Capabilities()
 	}, func(caps git.GitCapabilities, err error) {
+		if s.capsGen != capsGen {
+			return
+		}
 		s.capsRetrying = false
 		if err != nil {
 			s.caps = git.GitCapabilities{}
