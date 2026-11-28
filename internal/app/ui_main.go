@@ -127,6 +127,12 @@ func (a *app) sidebar(c *ui.Context) {
 	ui.Column(c).Fill().Padding(top, 12, 12, 12).Gap(6).DragWindow().Children(func() {
 		a.repoSwitcher(c)
 
+		// The filter box sits between the switcher and the list, outside
+		// the scroll area: it never scrolls away with the rows it narrows,
+		// and its typing lands in the state before the row table of the
+		// same frame reads it.
+		a.sidebarFilterRow(c)
+
 		// The whole scroll area of the sidebar — the navigation rows, the
 		// section headers, the entry rows, and every reference and stash
 		// row — is one virtual list: it builds only the rows in view, and

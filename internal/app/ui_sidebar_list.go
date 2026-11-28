@@ -95,6 +95,11 @@ type sidebarRowEntry struct {
 	tag    git.Tag
 	stash  git.Stash
 
+	// fullName asks a reference row to show its whole name instead of
+	// the last slash segment: the flat rows of the filtered sidebar have
+	// no folders ahead of them to shorten against.
+	fullName bool
+
 	// Placeholder rows.
 	text string
 }
@@ -121,6 +126,7 @@ type sidebarRowCache struct {
 	pickVersion   uint64
 	pickLen       int
 	stashSelKey   string
+	filter        string
 	rows          []sidebarRowEntry
 	localVisible  []git.Branch
 	remoteVisible []git.Branch
@@ -134,13 +140,15 @@ type sidebarRowCache struct {
 // inputs: the sorted reference slices by backing identity — a hit of the
 // sort caches returns the very slice the rebuild kept — the snapshot's
 // remotes and stashes, the collapse flags of the sections, the revision of
-// the collapsed folder set, the repository's presence, the selection, and
-// the selected stash row.
+// the collapsed folder set, the repository's presence, the selection, the
+// selected stash row, and the normalized filter text. Typing that changes
+// only what normalization folds away — case, surrounding space — rebuilds
+// nothing: the rows it produces are the rows already cached.
 func (rc *sidebarRowCache) sameSidebarInputs(
 	localSorted, remoteSorted []git.Branch, tagSorted []git.Tag,
 	remotes []string, stashes []git.Stash,
 	branchesColl, remotesColl, tagsColl, stashesColl bool, closedRev uint64, hasRepo bool,
-	pickVersion uint64, pickLen int, stashSelKey string,
+	pickVersion uint64, pickLen int, stashSelKey string, filter string,
 ) bool {
 	return rc.valid &&
 		sameBackingSlice(rc.localSorted, localSorted) &&
@@ -156,7 +164,8 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 		rc.hasRepo == hasRepo &&
 		rc.pickVersion == pickVersion &&
 		rc.pickLen == pickLen &&
-		rc.stashSelKey == stashSelKey
+		rc.stashSelKey == stashSelKey &&
+		rc.filter == filter
 }
 
 // sidebarRows is the sidebar's row table, rebuilt when any of its inputs
@@ -180,11 +189,19 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	remoteSorted := a.sortedRemoteBranches(refs.Remote)
 	tagSorted := a.sortedTags(refs.Tags)
 
+	// The input box above the list has already committed this frame's
+	// typing into the state, so the selection pruning and the row table
+	// of one frame filter by the text the box shows. The pruning runs
+	// before the cache check so a selection change it makes rebuilds the
+	// table in the same frame the filter changed.
+	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
+	a.pruneSidebarFilterSelection(stashes, filter)
+
 	rc := &a.refsView.sidebarRows
 	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes,
 		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed,
 		a.refsView.sidebarClosedRev, a.session.HasRepo(),
-		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey) {
+		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, filter) {
 		return rc.rows
 	}
 	a.rebuildSidebarRows(rc, refs, stashes, localSorted, remoteSorted, tagSorted, stash)
@@ -228,27 +245,43 @@ func sidebarTagFolderRow(item sidebarFolderItem[git.Tag], prefix string, closed 
 }
 
 // rebuildSidebarRows recomputes the cached row table from the current
-// inputs: the folder grouping of the references, the multi-select counts,
-// the remote-tracking branches grouped by their remote in one pass over the
-// sorted list, and the rows themselves in the order the sidebar shows them.
-// The stash selection prunes here: it is the only read of it that walks the
-// stash list, and the rebuild runs exactly when the list or the selection
-// changed. The row count is len(refs)+len(folders)+len(stashes)+a constant,
-// so the rebuild is proportional to the data once, not per frame.
+// inputs: the folder grouping of the references — or, while the filter box
+// holds text, the flat matching subset of every section — the multi-select
+// counts, the remote-tracking branches grouped by their remote in one pass
+// over the sorted list, and the rows themselves in the order the sidebar
+// shows them. The stash selection prunes here: it is the only read of it
+// that walks the stash list, and the rebuild runs exactly when the list or
+// the selection changed. The row count is len(refs)+len(folders)+
+// len(stashes)+a constant, so the rebuild is proportional to the data once,
+// not per frame. The filter is not a parameter: it is state of the view the
+// table belongs to, read here exactly as the selection and the collapsed
+// folders are, and the cache check ahead of the rebuild guarantees the text
+// the rebuild reads is the text the check compared.
 func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []git.Stash, localSorted, remoteSorted []git.Branch, tagSorted []git.Tag, stash *stashUIState) {
 	closed := a.refsView.sidebarClosed
 	if closed == nil {
 		closed = map[string]bool{}
 	}
+	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
+	filtering := filter != ""
 
 	// The grouping of every section flattens the sorted references into the
 	// folder and leaf rows in display order; the visible slices are the
 	// leaves of the open folders, the list range selections and the
-	// multi-select counts read.
-	localItems, localVisibleIdx := sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", closed)
-	localVisible := make([]git.Branch, 0, len(localVisibleIdx))
-	for _, i := range localVisibleIdx {
-		localVisible = append(localVisible, localSorted[i])
+	// multi-select counts read. Under a filter the sections flatten: no
+	// folder rows, every matching reference at the section's top depth in
+	// the same sorted order, and the visible slices are the matches.
+	var localItems []sidebarFolderItem[git.Branch]
+	var localVisible []git.Branch
+	if filtering {
+		localVisible = sidebarFilterRefs(localSorted, func(br git.Branch) string { return br.Name }, filter)
+	} else {
+		var localVisibleIdx []int
+		localItems, localVisibleIdx = sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", closed)
+		localVisible = make([]git.Branch, 0, len(localVisibleIdx))
+		for _, i := range localVisibleIdx {
+			localVisible = append(localVisible, localSorted[i])
+		}
 	}
 
 	// Group the remote-tracking branches by their remote in one pass over
@@ -260,10 +293,61 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		byRemote[rb.Remote] = append(byRemote[rb.Remote], rb)
 	}
 
-	tagItems, tagVisibleIdx := sidebarGroupRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
-	tagVisible := make([]git.Tag, 0, len(tagVisibleIdx))
-	for _, i := range tagVisibleIdx {
-		tagVisible = append(tagVisible, tagSorted[i])
+	// remoteGroup carries one remote's rows of the Rebuild: its folder
+	// grouping or its flat matches under the filter, the visible branches
+	// in display order, and how many of its branches match. The collapse
+	// of the section hides rows without changing what the flat display
+	// order would be, so the slices compute exactly the same either way.
+	type remoteGroup struct {
+		items   []sidebarFolderItem[git.Branch]
+		visible []git.Branch
+		matches int
+	}
+	groups := make(map[string]*remoteGroup, len(refs.Remotes))
+	var remoteVisible []git.Branch
+	for _, rem := range refs.Remotes {
+		g := &remoteGroup{}
+		if filtering {
+			g.visible = sidebarFilterRefs(byRemote[rem], func(rb git.Branch) string { return rb.Name }, filter)
+			g.matches = len(g.visible)
+		} else {
+			var visibleIdx []int
+			g.items, visibleIdx = sidebarGroupRefs(byRemote[rem], remoteBranchSortName, "remotes:"+rem+":", closed)
+			for _, i := range visibleIdx {
+				g.visible = append(g.visible, byRemote[rem][i])
+			}
+		}
+		groups[rem] = g
+		remoteVisible = append(remoteVisible, g.visible...)
+	}
+	remoteMatchCount := 0
+	for _, rem := range refs.Remotes {
+		if groups[rem].matches > 0 {
+			remoteMatchCount++
+		}
+	}
+
+	var tagItems []sidebarFolderItem[git.Tag]
+	var tagVisible []git.Tag
+	if filtering {
+		tagVisible = sidebarFilterRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, filter)
+	} else {
+		var tagVisibleIdx []int
+		tagItems, tagVisibleIdx = sidebarGroupRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
+		tagVisible = make([]git.Tag, 0, len(tagVisibleIdx))
+		for _, i := range tagVisibleIdx {
+			tagVisible = append(tagVisible, tagSorted[i])
+		}
+	}
+
+	// The stashes matching the filter by the text their rows show; without
+	// a filter every stash matches, exactly as the unfiltered list shows
+	// them all.
+	stashMatches := 0
+	for _, s := range stashes {
+		if sidebarFilterMatch(sidebarStashFilterText(s), filter) {
+			stashMatches++
+		}
 	}
 
 	pick := a.refsView.pick
@@ -302,8 +386,16 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		sidebarRowEntry{kind: sidebarRowSpacer, key: "nav-gap"},
 	)
 
+	// The section counts are the matching counts while the filter narrows
+	// the list — the count of the remotes holding a match for Remotes —
+	// and exactly the counts they always were without it: the references
+	// of the whole section, collapsed folders included.
+	branchCount := len(refs.Branches)
+	if filtering {
+		branchCount = len(localVisible)
+	}
 	rows = append(rows, sidebarRowEntry{
-		kind: sidebarRowSection, key: "sec-Branches", title: "Branches", count: len(refs.Branches),
+		kind: sidebarRowSection, key: "sec-Branches", title: "Branches", count: branchCount,
 		collapsed: &a.branchesCollapsed, menu: a.branchesSectionContextMenu,
 		toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionBranches, collapsed) },
 	})
@@ -311,9 +403,20 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		if a.session.HasRepo() {
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowNewBranch, key: "row-new-branch"})
 		}
-		if len(refs.Branches) == 0 {
+		switch {
+		case len(refs.Branches) == 0:
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-branches", text: "No branches"})
-		} else {
+		case filtering:
+			if len(localVisible) == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-branches", text: "No matches"})
+			}
+			for _, br := range localVisible {
+				rows = append(rows, sidebarRowEntry{
+					kind: sidebarRowBranch, key: "br-" + br.FullName,
+					branch: br, depth: 0, padLeft: 10, fullName: true,
+				})
+			}
+		default:
 			for _, item := range localItems {
 				if item.folder {
 					rows = append(rows, sidebarBranchFolderRow(item, "branches:", "", closed, 10))
@@ -327,26 +430,45 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	remoteCount := len(refs.Remotes)
+	if filtering {
+		remoteCount = remoteMatchCount
+	}
 	rows = append(rows, sidebarRowEntry{
-		kind: sidebarRowSection, key: "sec-Remotes", title: "Remotes", count: len(refs.Remotes),
+		kind: sidebarRowSection, key: "sec-Remotes", title: "Remotes", count: remoteCount,
 		collapsed: &a.remotesCollapsed, menu: a.remotesSectionContextMenu,
 		toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionRemotes, collapsed) },
 	})
-	var remoteVisible []git.Branch
 	if !a.remotesCollapsed {
 		if a.session.HasRepo() {
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowNewRemote, key: "row-new-remote"})
 		}
-		if len(refs.Remotes) == 0 {
+		switch {
+		case len(refs.Remotes) == 0:
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-remotes", text: "No remotes"})
-		} else {
+		case filtering:
+			// A remote whose branches all fall out of the filter loses its
+			// row entirely; the section says so when none survived at all.
+			if remoteMatchCount == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-remotes", text: "No matches"})
+			}
+			for _, rem := range refs.Remotes {
+				g := groups[rem]
+				if g.matches == 0 {
+					continue
+				}
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowRemote, key: "rem-" + rem, remote: rem})
+				for _, rb := range g.visible {
+					rows = append(rows, sidebarRowEntry{
+						kind: sidebarRowRemoteBranch, key: "rem-br-" + rb.FullName,
+						branch: rb, depth: 0, padLeft: 29, fullName: true,
+					})
+				}
+			}
+		default:
 			for _, rem := range refs.Remotes {
 				rows = append(rows, sidebarRowEntry{kind: sidebarRowRemote, key: "rem-" + rem, remote: rem})
-				remoteItems, remoteVisibleIdx := sidebarGroupRefs(byRemote[rem], remoteBranchSortName, "remotes:"+rem+":", closed)
-				for _, i := range remoteVisibleIdx {
-					remoteVisible = append(remoteVisible, byRemote[rem][i])
-				}
-				for _, item := range remoteItems {
+				for _, item := range groups[rem].items {
 					if item.folder {
 						rows = append(rows, sidebarBranchFolderRow(item, "remotes:"+rem+":", rem+"/", closed, 29))
 					} else {
@@ -358,21 +480,15 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				}
 			}
 		}
-	} else {
-		// The remote grouping still computes the visible slice for the
-		// counts and ranges: collapsing the section hides rows without
-		// changing what the flat display order would be.
-		for _, rem := range refs.Remotes {
-			_, remoteVisibleIdx := sidebarGroupRefs(byRemote[rem], remoteBranchSortName, "remotes:"+rem+":", closed)
-			for _, i := range remoteVisibleIdx {
-				remoteVisible = append(remoteVisible, byRemote[rem][i])
-			}
-		}
 	}
 	remotePicks := sidebarRemotePickCount(pick, remoteVisible)
 
+	tagCount := len(refs.Tags)
+	if filtering {
+		tagCount = len(tagVisible)
+	}
 	rows = append(rows, sidebarRowEntry{
-		kind: sidebarRowSection, key: "sec-Tags", title: "Tags", count: len(refs.Tags),
+		kind: sidebarRowSection, key: "sec-Tags", title: "Tags", count: tagCount,
 		collapsed: &a.tagsCollapsed, menu: a.tagsSectionContextMenu,
 		toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionTags, collapsed) },
 	})
@@ -383,9 +499,23 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		if a.session.HasRepo() && len(refs.Tags) > 0 && len(refs.Remotes) > 0 {
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowPushAllTags, key: "row-push-all-tags"})
 		}
-		if len(refs.Tags) == 0 {
+		switch {
+		case len(refs.Tags) == 0:
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-tags", text: "No tags"})
-		} else {
+		case filtering:
+			if len(tagVisible) == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-tags", text: "No matches"})
+			}
+			for _, tag := range tagVisible {
+				rows = append(rows, sidebarRowEntry{
+					kind: sidebarRowTag, key: "tag-" + tag.Name,
+					tag: tag, depth: 0, padLeft: 10, fullName: true,
+				})
+				if tag.Name == expandedTag {
+					rows = append(rows, sidebarRowEntry{kind: sidebarRowTagActions, key: "tagrow-actions-" + tag.Name, tag: tag})
+				}
+			}
+		default:
 			for _, item := range tagItems {
 				if item.folder {
 					rows = append(rows, sidebarTagFolderRow(item, "tags:", closed, 10))
@@ -403,22 +533,35 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	stashCount := len(stashes)
+	if filtering {
+		stashCount = stashMatches
+	}
 	rows = append(rows, sidebarRowEntry{
-		kind: sidebarRowSection, key: "sec-Stashes", title: "Stashes", count: len(stashes), collapsed: &stash.collapsed,
+		kind: sidebarRowSection, key: "sec-Stashes", title: "Stashes", count: stashCount, collapsed: &stash.collapsed,
 		toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionStashes, collapsed) },
 	})
 	if !stash.collapsed {
 		if a.session.HasRepo() {
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowSaveStash, key: "row-save-stash"})
 		}
-		if len(stashes) == 0 {
+		switch {
+		case len(stashes) == 0:
 			rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-stashes", text: "No stashes"})
-		} else {
+		default:
+			shown := 0
 			for _, s := range stashes {
+				if !sidebarFilterMatch(sidebarStashFilterText(s), filter) {
+					continue
+				}
+				shown++
 				rows = append(rows, sidebarRowEntry{kind: sidebarRowStash, key: "stashrow-" + stashRowKey(s), stash: s})
 				if stash.selectedKey != "" && stashRowKey(s) == stash.selectedKey {
 					rows = append(rows, sidebarRowEntry{kind: sidebarRowStashActions, key: "stashrow-actions-" + stashRowKey(s), stash: s})
 				}
+			}
+			if filtering && shown == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-stashes", text: "No matches"})
 			}
 		}
 	}
@@ -439,6 +582,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		pickVersion:   a.refsView.pickVersion,
 		pickLen:       len(pick),
 		stashSelKey:   stash.selectedKey,
+		filter:        filter,
 		rows:          rows,
 		localVisible:  localVisible,
 		remoteVisible: remoteVisible,
@@ -476,15 +620,15 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 		a.sidebarFolderRow(c, entry)
 	case sidebarRowBranch:
 		inflight := a.refsView.delOpen && a.refsView.delChecking
-		a.branchRow(c, entry.branch, inflight, rc.localVisible, rc.localPicks, entry.padLeft)
+		a.branchRow(c, entry.branch, inflight, rc.localVisible, rc.localPicks, entry.padLeft, entry.fullName)
 	case sidebarRowRemoteBranch:
-		a.remoteBranchRow(c, entry.branch, a.session.Snapshot().Refs, rc.remoteVisible, rc.remotePicks, entry.padLeft)
+		a.remoteBranchRow(c, entry.branch, a.session.Snapshot().Refs, rc.remoteVisible, rc.remotePicks, entry.padLeft, entry.fullName)
 	case sidebarRowNewTag:
 		a.tagsSidebarHeaderActions(c)
 	case sidebarRowPushAllTags:
 		a.pushAllTagsSidebarEntry(c)
 	case sidebarRowTag:
-		a.tagRow(c, entry.tag, rc.tagVisible, rc.tagPicks, entry.padLeft)
+		a.tagRow(c, entry.tag, rc.tagVisible, rc.tagPicks, entry.padLeft, entry.fullName)
 	case sidebarRowTagActions:
 		a.tagRowActions(c, entry.tag)
 	case sidebarRowSaveStash:
