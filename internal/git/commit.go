@@ -38,7 +38,12 @@ func (r *Repo) CommitWith(message string, amend bool, o CommitOptions) error {
 			signoff = true
 		}
 	}
-	args := []string{"commit", "-F", "-", "--cleanup=strip"}
+	// No --cleanup flag: git treats '#' lines as comments only when it
+	// seeds an editor itself. A message fed through -F is finished text,
+	// so its hash lines — issue references, markdown headings — are
+	// content. Leaving the flag out applies git's default cleanup
+	// (whitespace for -F) and honors a repository's commit.cleanup.
+	args := []string{"commit", "-F", "-"}
 	if amend {
 		args = append(args, "--amend")
 	}

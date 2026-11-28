@@ -76,9 +76,11 @@ func (r *Repo) StashSave(message string) (bool, error) {
 // if git stash push fails afterwards, the deletions remain unstaged with
 // no file contents lost, and the returned error states this.
 func (r *Repo) StashPaths(message string, paths []string) error {
+	// The paths are used exactly as given: a leading or trailing space is
+	// part of a legal file name, and trimming it would stash a different
+	// file or none at all. Only empty strings are skipped.
 	var chosen []string
 	for _, path := range paths {
-		path = strings.TrimSpace(path)
 		if path != "" {
 			chosen = append(chosen, path)
 		}
