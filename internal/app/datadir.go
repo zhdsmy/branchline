@@ -1,7 +1,9 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -101,6 +103,28 @@ func openUserStoreWith(lookupEnv func(string) (string, bool), defaultDir func() 
 		return nil, err
 	}
 	return store.Open(filepath.Join(dir, "repositories.json"))
+}
+
+// openUserStoreNotice opens the user store as openUserStoreWith does and
+// turns a corrupt repositories.json into the one-time startup notice:
+// a moved-aside file names its backup, a file that could not move aside
+// warns that the changes of this run will not be saved. Any other open
+// failure falls back to an in-memory store without a notice, as before.
+func openUserStoreNotice(lookupEnv func(string) (string, bool), defaultDir func() (string, error)) (s *store.Store, notice string, err error) {
+	s, err = openUserStoreWith(lookupEnv, defaultDir)
+	if err == nil {
+		return s, "", nil
+	}
+	var ce *store.CorruptError
+	if errors.As(err, &ce) && s != nil {
+		if ce.Backup != "" {
+			return s, "The repository list was corrupt, so it was backed up to " + ce.Backup + " and starts empty.", nil
+		}
+		return s, "The repository list at " + ce.Path + " is corrupt and could not be backed up. It opens empty, and changes will not be saved.", nil
+	}
+	log.Printf("branchline: open store: %v", err)
+	fallback, _ := store.Open("")
+	return fallback, "", nil
 }
 
 // errDataDirSingleInstance formats the startup error when BRANCHLINE_DATA_DIR
