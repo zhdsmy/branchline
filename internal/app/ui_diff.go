@@ -271,9 +271,14 @@ func (d *diffPanel) Load(s *repoSession, scope string, req diffRequest) bool {
 }
 
 // Refresh behaves like Load, except when req updates the same file that is
-// already displayed without an error: it keeps the current diff visible
-// while the replacement reads in the background, avoiding a loading flash on
-// working-tree refreshes.
+// already displayed without an error: it is the passive refresh, which keeps
+// the current diff visible while the replacement reads in the background,
+// avoiding a loading flash on working-tree refreshes. The read applies only
+// when its content differs from what the panel shows — an identical patch
+// leaves the DiffState object, its scroll position and its selection
+// untouched — and a failed read keeps the content on display instead of
+// replacing it with the error, which only user-triggered reads (Load,
+// Reload) surface. The next passive refresh retries either way.
 func (d *diffPanel) Refresh(s *repoSession, scope string, req diffRequest) bool {
 	if s == nil || !s.HasRepo() || !req.valid() {
 		d.Clear(s, scope)
@@ -334,6 +339,13 @@ func (d *diffPanel) resetContent() {
 	d.deleted = 0
 }
 
+// startLoad begins the background read of req. keepExisting marks the
+// passive refresh of a diff already on display: the panel's content is not
+// reset while the read runs, and the read's completion applies only a real
+// change — an identical re-read keeps the displayed diff state object, and a
+// failure keeps the whole diff, errors being for the user-triggered reads
+// alone. Every other load resets the panel up front and shows whatever the
+// read returns.
 func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key string, gen uint64, keepExisting bool) bool {
 	captured := req
 	captured.Commit.Parents = slices.Clone(req.Commit.Parents)
@@ -354,42 +366,25 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 			return
 		}
 		d.loading = false
-		d.err = nil
-		d.binary = false
-		d.tooLarge = false
-		d.empty = false
-		d.rawBytes = 0
-		d.patch = editor.FilePatch{}
-		d.state = nil
-		d.added = 0
-		d.deleted = 0
+		if keepExisting {
+			// The passive refresh never destroys what the user is reading:
+			// its failure is silent — the next refresh retries — and a
+			// re-read identical to the content on display applies nothing,
+			// so the diff state object survives with its scroll position
+			// and selection.
+			if err != nil || diffResultUnchanged(d, res) {
+				return
+			}
+			d.applyRefreshResult(s, res)
+			return
+		}
 		if err != nil {
+			// The reset up front cleared the content already; only the
+			// error is still to show.
 			d.err = err
 			return
 		}
-		d.rawBytes = res.rawBytes
-		if res.tooLarge {
-			d.tooLarge = true
-			return
-		}
-		if res.binary {
-			d.binary = true
-			return
-		}
-		if !res.hasPatch || len(res.patch.Hunks) == 0 {
-			d.patch = res.patch
-			d.empty = true
-			return
-		}
-		st := &editor.DiffState{
-			Layout:         d.layout,
-			KeepScrollbars: true,
-		}
-		st.SetPatch(res.patch)
-		applyDiffDisplayPrefs(st, s.Settings(), s.DiffWrap())
-		d.patch = res.patch
-		d.state = st
-		d.added, d.deleted = st.Stats()
+		d.applyRefreshResult(s, res)
 	})
 	if !started {
 		d.loading = false

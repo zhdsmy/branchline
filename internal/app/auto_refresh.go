@@ -229,10 +229,16 @@ func finishAutoRefreshCheck(a *app, st *autoRefreshState, polled repository.Stat
 	}
 	// The state reads as unchanged, but a modified file may have changed
 	// content without changing its status letter: a hint or an activation
-	// re-reads the diff on display so it does not stay stale. The interval
-	// alone cannot tell content churn apart, so it never re-reads.
+	// re-reads the diffs on display so they do not stay stale — the Local
+	// Changes page's always, and the History page's while its comparison
+	// against the working tree is open. The interval alone cannot tell
+	// content churn apart, so it never re-reads.
 	if check.fromHint {
 		a.changesView.diff.RefreshIfChanged(a.session, changesDiffScope)
+		hv := &a.historyView
+		if hv.mode == historyCompareLocal {
+			hv.diff.RefreshIfChanged(a.session, "history-diff")
+		}
 	}
 }
 
