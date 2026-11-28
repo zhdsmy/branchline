@@ -27,6 +27,13 @@ type palette struct {
 	press    ui.Color
 	accent   ui.Color
 	onAccent ui.Color
+	// accentFill fills primary buttons, checked controls and the selection
+	// highlight through the theme's Accent role. It splits from accent —
+	// the text and icon shade — because no single blue reaches WCAG AA
+	// both as colored text on the dark window and with white text on it as
+	// a button fill: the text shade is too light, the fill shade too dark.
+	// In the light theme one shade does both jobs and the two are the same.
+	accentFill ui.Color
 	// listSelected is the filled background of the chosen row of the commit
 	// list, aligned with the macOS selectedContentBackgroundColor blue; it is
 	// stronger than the neutral selected wash the other rows use because the
@@ -37,8 +44,17 @@ type palette struct {
 	// primary text.
 	onAccentMuted ui.Color
 	danger        ui.Color
-	popoverBg     ui.Color
-	popoverEdge   ui.Color
+	// dangerFill fills destructive primary buttons through the theme's
+	// Danger role, split from the text shade danger for the same reason as
+	// accentFill: in the dark theme a red white button text can read on is
+	// far darker than one that reads as text on the dark window.
+	dangerFill ui.Color
+	// success is the green of what went well: the diff statistics' +N
+	// counts (through the theme's Success role), the comparison target's
+	// hash, the SSH connection test result and the added-file status letter.
+	success     ui.Color
+	popoverBg   ui.Color
+	popoverEdge ui.Color
 }
 
 // colorAnimKey scopes AnimateColor transitions to the current theme polarity
@@ -57,8 +73,8 @@ func paletteForTheme(t *ui.Theme) palette {
 			sidebar:       ui.Hex("#1c1d22"),
 			surface:       ui.Hex("#202229"),
 			text:          ui.Hex("#f1f3f8"),
-			muted:         ui.RGBA(224, 229, 240, 0.64),
-			faint:         ui.RGBA(224, 229, 240, 0.36),
+			muted:         ui.RGBA(224, 229, 240, 0.74),
+			faint:         ui.RGBA(224, 229, 240, 0.56),
 			hairline:      ui.RGBA(255, 255, 255, 0.10),
 			border:        ui.Hex("#363842"),
 			hover:         ui.RGBA(255, 255, 255, 0.09),
@@ -66,30 +82,38 @@ func paletteForTheme(t *ui.Theme) palette {
 			press:         ui.RGBA(255, 255, 255, 0.21),
 			accent:        ui.Oklch(0.68, 0.15, 252),
 			onAccent:      ui.Hex("#ffffff"),
+			accentFill:    ui.Hex("#0073d1"),
 			listSelected:  ui.Oklch(0.52, 0.16, 255),
 			onAccentMuted: ui.RGBA(255, 255, 255, 0.88),
 			danger:        ui.Hex("#f06b6f"),
+			dangerFill:    ui.Hex("#cd3d49"),
+			success:       ui.Hex("#22c55e"),
 			popoverBg:     ui.Hex("#24262d"),
 			popoverEdge:   ui.RGBA(255, 255, 255, 0.14),
 		}
 	}
+	accent := ui.Hex("#005bbc")
+	danger := ui.Hex("#b61724")
 	return palette{
 		bg:            ui.Hex("#fbfbfc"),
 		sidebar:       ui.Hex("#f1f2f5"),
 		surface:       ui.Hex("#ffffff"),
 		text:          ui.Hex("#18191d"),
-		muted:         ui.RGBA(52, 56, 66, 0.66),
-		faint:         ui.RGBA(52, 56, 66, 0.36),
+		muted:         ui.RGBA(52, 56, 66, 0.80),
+		faint:         ui.RGBA(52, 56, 66, 0.74),
 		hairline:      ui.RGBA(15, 18, 28, 0.08),
 		border:        ui.Hex("#d8dae2"),
 		hover:         ui.RGBA(15, 18, 28, 0.045),
 		selected:      ui.RGBA(15, 18, 28, 0.09),
 		press:         ui.RGBA(15, 18, 28, 0.12),
-		accent:        ui.Oklch(0.56, 0.17, 256),
+		accent:        accent,
 		onAccent:      ui.Hex("#ffffff"),
+		accentFill:    accent,
 		listSelected:  ui.Oklch(0.53, 0.17, 256),
 		onAccentMuted: ui.RGBA(255, 255, 255, 0.88),
-		danger:        ui.Hex("#d13438"),
+		danger:        danger,
+		dangerFill:    danger,
+		success:       ui.Hex("#006e20"),
 		popoverBg:     ui.Hex("#ffffff"),
 		popoverEdge:   ui.RGBA(15, 18, 28, 0.12),
 	}
@@ -107,16 +131,17 @@ func applyPalette(c *ui.Context, gen int) palette {
 	t.Border = p.border
 	t.Text = p.text
 	t.TextMuted = p.muted.Over(p.bg)
-	t.Danger = p.danger
-	t.Accent, t.AccentText = p.accent, p.onAccent
+	t.Danger = p.dangerFill
+	t.Success = p.success
+	t.Accent, t.AccentText = p.accentFill, p.onAccent
 	if p.dark {
-		t.AccentHover = p.accent.MixOklab(white, 0.14)
-		t.AccentPressed = p.accent.MixOklab(black, 0.14)
+		t.AccentHover = p.accentFill.MixOklab(white, 0.14)
+		t.AccentPressed = p.accentFill.MixOklab(black, 0.14)
 	} else {
-		t.AccentHover = p.accent.MixOklab(black, 0.10)
-		t.AccentPressed = p.accent.MixOklab(black, 0.20)
+		t.AccentHover = p.accentFill.MixOklab(black, 0.10)
+		t.AccentPressed = p.accentFill.MixOklab(black, 0.20)
 	}
-	t.Selection = p.accent.Alpha(0.26)
+	t.Selection = p.accentFill.Alpha(0.26)
 	c.SetTheme(&t)
 	return p
 }
