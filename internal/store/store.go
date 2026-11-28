@@ -912,7 +912,37 @@ func (s *Store) SetAppearance(appearance string) error {
 // Path returns the JSON file this store writes, or an empty path for an in-memory store.
 func (s *Store) Path() string { return s.path }
 
-// Open reads the store saved at path, or starts an empty one.
+// CorruptError says the store file at Path could not be read as JSON. The
+// corrupt file is never overwritten: Open moves it aside to Backup, which
+// is empty when even that move failed. Either way the returned store holds
+// an empty list — saved at Path again when the move succeeded, in memory
+// only when it did not — so the caller can keep working and must tell the
+// user what happened.
+type CorruptError struct {
+	Path   string // the store file that is not valid JSON
+	Backup string // where the corrupt file was moved, empty when the move failed
+	Err    error  // the JSON error
+}
+
+func (e *CorruptError) Error() string {
+	if e.Backup != "" {
+		return fmt.Sprintf("%s is not valid JSON (%v); moved to %s", e.Path, e.Err, e.Backup)
+	}
+	return fmt.Sprintf("%s is not valid JSON and could not be moved aside: %v", e.Path, e.Err)
+}
+
+func (e *CorruptError) Unwrap() error { return e.Err }
+
+// timeNow is the clock the backup names are taken from, replaceable in tests.
+var timeNow = time.Now
+
+// Open reads the store saved at path, or starts an empty one. A file that
+// is not valid JSON is moved aside next to the original — the first free
+// name of repositories.json.corrupt-<timestamp>, -2, -3 and so on — and
+// the open answers a CorruptError with the empty store, which saves at
+// path as usual from then on. When the move fails, the corrupt file stays
+// untouched and the empty store is in memory, so nothing can overwrite the
+// data the user may still rescue.
 func Open(path string) (*Store, error) {
 	s := &Store{path: path}
 	b, err := os.ReadFile(path)
@@ -923,9 +953,35 @@ func Open(path string) (*Store, error) {
 		return s, err
 	}
 	if err := json.Unmarshal(b, &s.data); err != nil {
-		return s, fmt.Errorf("%s: %v", path, err)
+		ce := &CorruptError{Path: path, Err: err}
+		if backup, renameErr := backupCorruptFile(path); renameErr == nil {
+			ce.Backup = backup
+			s.data = file{}
+			return s, ce
+		}
+		// The corrupt file could not move aside: never write over it.
+		return &Store{}, ce
 	}
 	return s, nil
+}
+
+// backupCorruptFile renames the corrupt store file at path to the first
+// free backup name next to it, never overwriting a file already there.
+func backupCorruptFile(path string) (string, error) {
+	stamp := timeNow().UTC().Format("20060102-150405")
+	for i := 1; ; i++ {
+		backup := path + ".corrupt-" + stamp
+		if i > 1 {
+			backup = fmt.Sprintf("%s-%d", backup, i)
+		}
+		if _, err := os.Lstat(backup); err == nil || !errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := os.Rename(path, backup); err != nil {
+			return "", err
+		}
+		return backup, nil
+	}
 }
 
 // Repos returns the repositories, the last opened first.
@@ -977,7 +1033,11 @@ func (s *Store) Get(id string) (Repo, bool) {
 }
 
 // Add adds r, or returns the repository it is already as, which it
-// updates with r's name and identity. Either is marked opened now.
+// updates with r's identity. Either is marked opened now. The display
+// name is the exception: when the entry's name is not the one its path
+// derives — the user renamed it — the rename is kept over whatever the
+// re-add carries, since the add flows all derive their name from the
+// folder and would erase the user's choice.
 func (s *Store) Add(r Repo) (Repo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -991,6 +1051,9 @@ func (s *Store) Add(r Repo) (Repo, error) {
 		if o.Same(r) {
 			r.ID = o.ID
 			r.Local = o.Local
+			if o.Name != DefaultName(o.Path) {
+				r.Name = o.Name
+			}
 			if r.Workspace == "" {
 				r.Workspace = o.Workspace
 			}

@@ -370,7 +370,7 @@ func (a *app) runClone(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		err := cloneInto(ctx, url, parentInput, name, prefs, ask)
+		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask)
 		a.post(func() {
 			if !st.open || st.gen != gen {
 				return
@@ -384,35 +384,41 @@ func (a *app) runClone(st *cloneUIState) {
 				return
 			}
 			parent := expandCloneHome(parentInput)
-			target := filepath.Join(parent, name)
 			lastCloneParent = parent
 			st.open = false
-			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: target, Name: store.DefaultName(target)})
+			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})
 }
 
 // cloneInto is the worker half of the clone: validate the parent folder,
 // refuse an existing target without touching it, create the parent folder,
-// and clone through an executor running in it. The returned error already
-// reads for the user; the caller decides how much of it to show.
-func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.Settings, ask *git.AskPass) error {
+// and clone through an executor running in it. The answer is the clone's
+// working tree root, rather than the target as typed: git resolves the
+// symlinks of the parent folder, so adding the same repository through its
+// canonical path afterwards finds the clone's entry. The returned error
+// already reads for the user; the caller decides how much of it to show.
+func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.Settings, ask *git.AskPass) (string, error) {
 	parent := expandCloneHome(parentInput)
 	if !filepath.IsAbs(parent) {
-		return fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
+		return "", fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
 	}
 	target := filepath.Join(parent, name)
 	if _, err := os.Lstat(target); err == nil {
-		return fmt.Errorf("%s already exists", target)
+		return "", fmt.Errorf("%s already exists", target)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("cannot look at %s: %w", target, err)
+		return "", fmt.Errorf("cannot look at %s: %w", target, err)
 	}
 	ex := store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)
 	if err := git.EnsureDir(ex); err != nil {
-		return err
+		return "", err
 	}
 	repo := repoWithAskPass(git.New(ex), ask)
-	return repo.CloneInto(ctx, git.CloneOptions{URL: url, Name: name, Recurse: prefs.UpdateSubmodules})
+	if err := repo.CloneInto(ctx, git.CloneOptions{URL: url, Name: name, Recurse: prefs.UpdateSubmodules}); err != nil {
+		return "", err
+	}
+	topRepo := repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: target}.ExecutorFor(prefs)), ask)
+	return topRepo.TopLevel()
 }
 
 // runCloneSSH starts the clone of the dialog's server draft in a background

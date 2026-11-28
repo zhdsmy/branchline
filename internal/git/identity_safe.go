@@ -108,14 +108,17 @@ func (r *Repo) readGlobalIdentityStrict() (Identity, error) {
 }
 
 // writeGlobalKey sets key to value in the global git configuration, or unsets
-// it when value is empty. Unsetting a key already gone (git exits 5) is not
-// an error: the wanted state is already there.
+// it when value is empty. The unset takes every value: a key the configuration
+// holds twice answers a plain --unset with exit code 5 and keeps them all,
+// which is exactly the "already gone" the code tolerates. Unsetting a key
+// already gone (git exits 5) is not an error: the wanted state is already
+// there.
 func (r *Repo) writeGlobalKey(key, value string) error {
 	if value != "" {
 		_, err := r.run(quick, "config", "--global", key, value)
 		return err
 	}
-	if _, err := r.run(quick, "config", "--global", "--unset", key); err != nil && ExitCode(err) != 5 {
+	if _, err := r.run(quick, "config", "--global", "--unset-all", key); err != nil && ExitCode(err) != 5 {
 		return err
 	}
 	return nil
