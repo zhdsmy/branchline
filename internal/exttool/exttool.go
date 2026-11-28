@@ -69,7 +69,11 @@ func executable(path string) bool {
 // its diff and merge commands are built. Each command is the shape of the
 // matching script in git's own mergetool helpers, including the parts that
 // keep the process alive until the user closes the window: FileMerge's
-// "| cat" and Visual Studio Code's "--wait".
+// "| cat" and Visual Studio Code's "--wait". A pipe decides the exit status
+// of its last command, so FileMerge's pipe would answer with cat's status —
+// always zero — even when opendiff never started. The command therefore
+// echoes opendiff's own status onto a file descriptor the shell captures
+// while cat copies the data stream, and the command exits with that status.
 type preset struct {
 	name       string
 	candidates []string
@@ -83,8 +87,12 @@ var presets = []preset{
 		name:       "FileMerge",
 		candidates: []string{"/usr/bin/opendiff"},
 		program:    "opendiff",
-		diff:       func(p string) string { return p + ` "$LOCAL" "$REMOTE" | cat` },
-		merge:      func(p string) string { return p + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED" | cat` },
+		diff: func(p string) string {
+			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE"; echo "$?" >&4; } | cat >&3 ); exit "$rc"; } 3>&1`
+		},
+		merge: func(p string) string {
+			return `{ rc=$( exec 4>&1; { ` + p + ` "$LOCAL" "$REMOTE" -ancestor "$BASE" -merge "$MERGED"; echo "$?" >&4; } | cat >&3 ); exit "$rc"; } 3>&1`
+		},
 	},
 	{
 		name: "Kaleidoscope",
