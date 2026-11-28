@@ -63,6 +63,13 @@ type searchUIState struct {
 	loadingMore bool
 	moreErr     string
 
+	// searchedOptions are the search parameters the results belong to: the
+	// controls at the moment the search ran. More Results pages with them,
+	// never with the controls as retyped since — a half-typed query or In
+	// path filter the user has not submitted yet must not leak into the next
+	// page of the results she reads.
+	searchedOptions git.SearchOptions
+
 	// selHash is the hash of the chosen result, "" for none. commit is a
 	// copy of the chosen git.Commit captured on the UI thread (with cloned
 	// Parents), passed to background reads so workers never read live UI
@@ -113,8 +120,10 @@ func (st *searchUIState) pageLimit() int {
 // searchOptions assembles the git.SearchOptions of the current controls.
 // Regex is meaningless for hash and file searches — the control is disabled
 // for them — and is forced off here as well, so the options never carry a
-// combination the UI cannot produce.
-func (st *searchUIState) searchOptions(branch string) git.SearchOptions {
+// combination the UI cannot produce. The current-branch scope is HEAD itself:
+// the branch checked out when there is one, the commit HEAD is detached at
+// otherwise, as the History filter of the same name scopes it.
+func (st *searchUIState) searchOptions() git.SearchOptions {
 	o := git.SearchOptions{
 		Field:       searchFieldDefs[st.field].field,
 		Query:       st.query,
@@ -128,7 +137,7 @@ func (st *searchUIState) searchOptions(branch string) git.SearchOptions {
 	if p := strings.TrimSpace(st.path); p != "" {
 		o.Paths = []string{p}
 	}
-	if st.current && branch != "" {
+	if st.current {
 		o.Revs = []string{"HEAD"}
 	}
 	return o
@@ -261,8 +270,10 @@ func (a *app) searchControls(c *ui.Context, p palette, st *searchUIState) {
 			if ui.Checkbox(c.Key("search-regex"), &st.regex, "Regex").Disabled(regexOff).Changed() {
 				a.researchIfQuery()
 			}
-			detached := a.session.Snapshot().Status.Branch == ""
-			if ui.Checkbox(c.Key("search-current"), &st.current, "Current branch").Disabled(detached).Changed() {
+			// Current branch stays usable on a detached HEAD: checked, the
+			// search walks what HEAD reaches, the same scope the History
+			// filter of the same name applies there.
+			if ui.Checkbox(c.Key("search-current"), &st.current, "Current branch").Changed() {
 				a.researchIfQuery()
 			}
 			if searchFieldDefs[st.field].field == git.SearchContent {
@@ -306,13 +317,14 @@ func (a *app) runCommitSearch() {
 	if strings.TrimSpace(st.query) == "" {
 		return
 	}
-	opts := st.searchOptions(a.session.Snapshot().Status.Branch)
+	opts := st.searchOptions()
 	st.searched = true
 	st.searching = true
 	st.err = nil
 	st.more = false
 	st.moreErr = ""
 	st.results = nil
+	st.searchedOptions = opts
 	a.session.cancelRead("commit-search-more")
 	st.loadingMore = false
 	a.clearSearchSelection(st)
@@ -344,7 +356,7 @@ func (a *app) loadMoreSearchResults() {
 	if !st.more || st.loadingMore || st.searching || len(st.results) == 0 {
 		return
 	}
-	opts := st.searchOptions(a.session.Snapshot().Status.Branch)
+	opts := st.searchedOptions
 	opts.Skip = len(st.results)
 	have := len(st.results)
 	st.loadingMore = true
