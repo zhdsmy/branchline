@@ -60,14 +60,32 @@ func (a *app) gitVersionBanner(c *ui.Context) {
 	}
 }
 
+// gitVersionBannerColors are the colors of the compatibility banner for one
+// state: hue tints the banner's wash, border and button backgrounds, and
+// buttonFg colors the button labels. The labels cannot share the hue: the
+// button's own tint of the hue darkens (in the light theme) or lightens (in
+// the dark theme) the banner wash underneath, and on that double tint the
+// hue itself falls short of WCAG AA, so the labels take a deeper shade of
+// the same hue in the light theme and a lighter one in the dark theme.
+func gitVersionBannerColors(p palette, isErr bool) (hue, buttonFg ui.Color) {
+	if isErr {
+		hue = p.dangerFill
+		if p.dark {
+			return hue, ui.Hex("#ffc4c4")
+		}
+		return hue, ui.Hex("#8e0e1c")
+	}
+	hue = p.warning
+	if p.dark {
+		return hue, ui.Hex("#ffc35c")
+	}
+	return hue, ui.Hex("#6e4300")
+}
+
 func (a *app) gitVersionBannerBox(c *ui.Context, probeErr error) {
 	p := a.pal
-	t := c.Theme()
 	isErr := probeErr != nil
-	color := t.Warning
-	if isErr {
-		color = t.Danger
-	}
+	hue, buttonFg := gitVersionBannerColors(p, isErr)
 
 	msg := ""
 	if isErr {
@@ -90,8 +108,8 @@ func (a *app) gitVersionBannerBox(c *ui.Context, probeErr error) {
 				Gap(8).
 				AlignItems(ui.Center).
 				Radius(8).
-				Background(color.Alpha(0.14)).
-				Border(1, color.Alpha(0.5)).
+				Background(hue.Alpha(0.14)).
+				Border(1, hue.Alpha(0.5)).
 				Children(func() {
 					ui.Text(c, msg).FontSize(12.5).TextColor(p.text).Grow(1)
 
@@ -100,13 +118,13 @@ func (a *app) gitVersionBannerBox(c *ui.Context, probeErr error) {
 						if retrying {
 							retryLabel = "Checking…"
 						}
-						retry := a.gitVersionBannerButton(c, "git-version-retry", retryLabel, "Retry Git Version Check", color, p, retrying)
+						retry := a.gitVersionBannerButton(c, "git-version-retry", retryLabel, "Retry Git Version Check", hue, buttonFg, p, retrying)
 						if retry.Clicked() {
 							a.session.RetryGitCapabilities()
 						}
 					}
 
-					dismiss := a.gitVersionBannerButton(c, "git-version-dismiss", "Dismiss", "Dismiss Git Version Warning", color, p, false)
+					dismiss := a.gitVersionBannerButton(c, "git-version-dismiss", "Dismiss", "Dismiss Git Version Warning", hue, buttonFg, p, false)
 					if dismiss.Clicked() {
 						a.gitVersionUI().dismissedGen = a.session.Generation()
 					}
@@ -116,8 +134,11 @@ func (a *app) gitVersionBannerBox(c *ui.Context, probeErr error) {
 
 // gitVersionBannerButton builds one small banner action whose accessible
 // label differs from its visible text, so tests and assistive technology
-// activate it by the full action name while the banner stays compact.
-func (a *app) gitVersionBannerButton(c *ui.Context, key, text, accessLabel string, color ui.Color, p palette, disabled bool) ui.Element {
+// activate it by the full action name while the banner stays compact. The
+// background tints the banner's hue, the label reads in buttonFg — the
+// deeper or lighter shade of the hue gitVersionBannerColors picks, because
+// the hue itself is unreadable on its own double tint.
+func (a *app) gitVersionBannerButton(c *ui.Context, key, text, accessLabel string, hue, buttonFg ui.Color, p palette, disabled bool) ui.Element {
 	b := ui.ButtonBase(c.Key(key)).
 		Height(24).
 		PaddingX(10).
@@ -125,16 +146,16 @@ func (a *app) gitVersionBannerButton(c *ui.Context, key, text, accessLabel strin
 		AlignItems(ui.Center).
 		Label(accessLabel).
 		Disabled(disabled)
-	fg := color
-	bg := color.Alpha(0.10)
+	fg := buttonFg
+	bg := hue.Alpha(0.10)
 	if disabled {
 		fg = p.muted
 	}
 	if !disabled {
 		if b.Pressed() {
-			bg = color.Alpha(0.22)
+			bg = hue.Alpha(0.22)
 		} else if b.Hovered() {
-			bg = color.Alpha(0.18)
+			bg = hue.Alpha(0.18)
 		}
 	}
 	b.Background(b.AnimateColor(colorAnimKey{"git-banner-btn", p.gen}, bg, ui.Animation{Duration: 110 * time.Millisecond}))

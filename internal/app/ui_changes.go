@@ -244,10 +244,7 @@ func changeDisplayName(f git.FileChange) string {
 func changeStatusColor(p palette, status byte) ui.Color {
 	switch status {
 	case 'A', '?':
-		if p.dark {
-			return ui.Oklch(0.66, 0.13, 145)
-		}
-		return ui.Oklch(0.56, 0.13, 145)
+		return p.success
 	case 'D', 'U':
 		return p.danger
 	case 'R', 'C', 'T':
