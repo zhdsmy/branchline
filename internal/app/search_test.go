@@ -405,7 +405,7 @@ func TestCommitSearchMatchCaseAndRegex(t *testing.T) {
 
 // The Current branch checkbox limits the search to HEAD: a commit only on
 // another branch drops out of the results, and on a detached HEAD the
-// checkbox is disabled.
+// checkbox stays enabled and scopes the search to what HEAD reaches.
 func TestCommitSearchCurrentBranchScope(t *testing.T) {
 	repo := newGitRepo(t, "search-branch")
 	repo.CommitFile("a.txt", "a\n", "needle on main")
@@ -435,13 +435,18 @@ func TestCommitSearchCurrentBranchScope(t *testing.T) {
 		t.Fatalf("current-branch results = %q, want [needle on main]", searchResultSubjects(st))
 	}
 
-	// Detached HEAD: the checkbox is disabled.
+	// Detached HEAD: the checkbox stays enabled, and still checked it keeps
+	// the search to what HEAD reaches — the side branch's commit stays out.
 	detach := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 	repo.Git("checkout", "--detach", detach)
 	h.app.session.Reload()
 	h.drain()
-	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Current branch"); !ok || !cb.Disabled {
-		t.Fatalf("Current branch checkbox on detached HEAD = %+v (found=%v), want disabled", cb, ok)
+	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Current branch"); !ok || cb.Disabled {
+		t.Fatalf("Current branch checkbox on detached HEAD = %+v (found=%v), want present and enabled", cb, ok)
+	}
+	submitSearchQuery(t, h, "needle")
+	if len(st.results) != 1 || st.results[0].Subject != "needle on main" {
+		t.Fatalf("detached current-branch results = %q, want [needle on main]", searchResultSubjects(st))
 	}
 }
 
