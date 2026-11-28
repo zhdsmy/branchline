@@ -37,11 +37,13 @@ type refBatchRow struct {
 
 // refBatchRows captures the dialog rows of refs in the order given, every
 // one checked: the name, the commit the reference points at now, and for
-// remote branches the remote and branch parts.
+// remote branches the remote and branch parts. The branch part is the name
+// past its whole remote: a remote whose own name holds a slash, team/x,
+// would otherwise see its branches misread as x/… of the truncated team.
 func refBatchRows(refs []git.Branch) []refBatchRow {
 	rows := make([]refBatchRow, 0, len(refs))
 	for _, rb := range refs {
-		_, branch, _ := strings.Cut(rb.Name, "/")
+		branch := strings.TrimPrefix(rb.Name, rb.Remote+"/")
 		rows = append(rows, refBatchRow{
 			key:     remoteBranchPickKey(rb.FullName),
 			name:    rb.Name,

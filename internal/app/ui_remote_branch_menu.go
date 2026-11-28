@@ -117,8 +117,7 @@ func (a *app) openRemoteBranchCheckout(rb git.Branch) {
 	snap := a.session.Snapshot()
 	st.coOpen = true
 	st.coRemote = rb.Name
-	_, after, _ := strings.Cut(rb.Name, "/")
-	st.coName = after
+	st.coName = strings.TrimPrefix(rb.Name, rb.Remote+"/")
 	st.coNameChanged = false
 	st.coExpectOID = rb.Hash
 	st.coExpectHead = snap.Status.Head
@@ -337,14 +336,15 @@ func remoteCheckoutWithGuard(repo *git.Repo, remoteBranch, local, expectOID, exp
 // openRemoteBranchDelete opens the Delete Remote Branch confirmation for the
 // remote-tracking branch, capturing on the UI thread the remote and branch
 // names and the commit the branch pointed at — the lease the delete is
-// confirmed against.
+// confirmed against. The branch name is what the whole remote leaves of the
+// branch's name, so a remote whose own name holds a slash deletes alpha of
+// team/x, never x/alpha of a truncated team.
 func (a *app) openRemoteBranchDelete(rb git.Branch) {
 	st := remoteBranchMenuUI(a)
 	st.rdOpen = true
 	st.rdFull = rb.Name
 	st.rdRemote = rb.Remote
-	_, after, _ := strings.Cut(rb.Name, "/")
-	st.rdBranch = after
+	st.rdBranch = strings.TrimPrefix(rb.Name, rb.Remote+"/")
 	st.rdExpectOID = rb.Hash
 }
 
@@ -435,7 +435,11 @@ func (a *app) submitRemoteBranchDelete() {
 // the server keeps the branch. Push errors are redacted before returning so
 // embedded remote URL credentials never reach any error display.
 func deleteRemoteBranchWithGuard(repo *git.Repo, remote, branch, expectOID string) error {
-	if remote == "" || branch == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, " \t\r\n\x00") || strings.HasPrefix(branch, "-") || strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, " \t\r\n\x00") {
+	// The branch name is never an option the push could misread: the
+	// deletion names it only inside the full reference refs/heads/<branch>,
+	// so a name starting with a dash deletes as any other. The remote name
+	// still sits ahead of the refspecs, so a dash-leading one is refused.
+	if remote == "" || branch == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, " \t\r\n\x00") || strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, " \t\r\n\x00") {
 		return fmt.Errorf("cannot delete the remote branch: invalid branch")
 	}
 	if expectOID == "" {
