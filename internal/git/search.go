@@ -33,8 +33,11 @@ type SearchOptions struct {
 	Limit int
 	// Skip leaves out the first matches, for the next page.
 	Skip int
-	// Paths keep the commits that changed one of them, git log -- paths,
-	// whatever the field.
+	// Paths keep the commits that changed one of them, git log -- paths.
+	// For a file search they narrow it instead: a commit matches only when
+	// it changed a file both inside one of them and named for the query —
+	// when a path names a file, that file itself, its own name holding the
+	// query.
 	Paths []string
 	// Occurrences finds content as git log -S does, the commits that
 	// change how many times the text is there, instead of -G.
@@ -103,27 +106,204 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 		args = append(args, searchRevs(nil)...)
 	}
 	args = append(args, "--")
-	queryPaths := paths
-	paths = cleanPaths(o.Paths)
-	if o.Field == SearchPath {
-		for i, path := range paths {
-			paths[i] = ":(literal)" + path
+	filterPaths := cleanPaths(o.Paths)
+	if o.Field == SearchPath && len(filterPaths) > 0 {
+		// The filter narrows the file search instead of widening it: every
+		// pathspec holds the filter path and the query glob together, so the
+		// union git makes of them is still the intersection of both.
+		var specs []string
+		for _, filter := range filterPaths {
+			specs = append(specs, searchPathIntersection(filter, q, o.MatchCase)...)
+		}
+		if len(specs) > 0 {
+			paths = specs
 		}
 	}
-	args = append(args, queryPaths...)
 	args = append(args, paths...)
+	if o.Field != SearchPath {
+		// For every other field the filter paths keep their plain meaning:
+		// the commits that changed one of them, whatever the query matched.
+		args = append(args, filterPaths...)
+	}
 	out, err := r.run(slow, args...)
 	if err != nil {
 		if strings.Contains(err.Error(), "does not have any commits") {
 			return nil, nil
 		}
-		return nil, err
+		if ExitCode(err) == 128 {
+			retried, retryErr, done := r.searchUnbornRetry(args, o.Revs)
+			if done {
+				out, err = retried, retryErr
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	return ParseLog(out), nil
 }
 
+// searchUnbornRetry answers a history walk that failed with exit code 128
+// while HEAD is unborn — an empty repository or a not yet committed --orphan
+// branch — the way Log does. When the walk uses the default revision set, it
+// is retried without HEAD: the explicit --branches --remotes --tags keep git
+// from falling back to HEAD, so the branches, remote branches and tags of
+// the repository still answer. A walk of HEAD alone reaches nothing when
+// HEAD is unborn, so its answer is no output at all, not a failure. The
+// probe is structured: a corrupt ref, a missing commit object or an SSH
+// failure is never mistaken for an unborn HEAD, and every such failure — as
+// well as any failure of revisions the caller chose — is returned unchanged.
+// revs are the caller-chosen revisions the walk used, empty for the default
+// set. The third return value reports whether the case was handled: the
+// output is the retried walk's, nil for no commits, and the caller parses it
+// the way its own walk formats it.
+func (r *Repo) searchUnbornRetry(args, revs []string) ([]byte, error, bool) {
+	switch {
+	case len(revs) == 0:
+		if !r.isUnbornHEAD() {
+			return nil, nil, false
+		}
+		out, err := r.run(slow, dropRevBeforeSeparator(args, "HEAD")...)
+		if err != nil {
+			if strings.Contains(err.Error(), "does not have any commits") {
+				return nil, nil, true
+			}
+			return nil, err, true
+		}
+		return out, nil, true
+	case len(revs) == 1 && revs[0] == "HEAD":
+		if !r.isUnbornHEAD() {
+			return nil, nil, false
+		}
+		return nil, nil, true
+	default:
+		return nil, nil, false
+	}
+}
+
+// dropRevBeforeSeparator removes the rev argument from the arguments of a
+// git log invocation ahead of the "--" separator. Only that span is looked
+// at: a pathspec behind "--" may itself be named like the revision and stays
+// the literal path it is.
+func dropRevBeforeSeparator(args []string, rev string) []string {
+	out := make([]string, 0, len(args))
+	before := true
+	for _, a := range args {
+		switch {
+		case a == "--":
+			before = false
+			out = append(out, a)
+		case before && a == rev:
+		default:
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func escapeGlobPath(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `*`, `\*`, `?`, `\?`, `[`, `\[`, `]`, `\]`).Replace(text)
+}
+
+// searchPathIntersection is the pathspec pair of one In path filter of a
+// file search: the commits that changed a file both inside the filter path
+// and named for the query. Git ORs the pathspecs after "--", so the query
+// glob and the filter cannot arrive as two of them — the filter would widen
+// the search instead of narrowing it. Each pathspec here holds both halves
+// instead, keeping their union the intersection:
+//
+//   - ":(glob)<filter>/**/*<query>*" covers the filter as a directory: every
+//     depth below it, basenames holding the query. "**/" matches zero
+//     directories, so the filter's immediate children are in.
+//   - ":(glob)<filter>" with one character as a bracket class covers the
+//     filter as a file, itself the only file inside it. The class keeps the
+//     pattern a real glob: a wildcard-free glob degrades to a literal
+//     pathspec, which matches everything below a directory, and a plain
+//     trailing pathspec of a file filter would then wrongly widen a
+//     directory filter of the same name. The file's own name must hold the
+//     query — decided here in Go, as no pathspec can express it — matching
+//     case the way the query glob does.
+//
+// Everything of the filter and the query is escaped: spaces, asterisks and
+// brackets in either are the characters of the path, never glob syntax.
+// Trailing slashes of the filter are dropped; a filter of slashes alone is
+// the repository root and returns nothing, leaving the unfiltered query
+// glob, which is the intersection for it. With matchCase off git's icase
+// spans the whole pathspec, the filter portion included — under LC_ALL=C, as
+// every command here runs, that folding is ASCII-only, and the Go half of
+// the file case folds the same ASCII-only way.
+func searchPathIntersection(filter, query string, matchCase bool) []string {
+	magic := ":(glob)"
+	if !matchCase {
+		magic = ":(glob,icase)"
+	}
+	trimmed := strings.TrimRight(filter, "/")
+	if trimmed == "" {
+		return nil
+	}
+	f := escapeGlobPath(trimmed)
+	specs := []string{magic + f + "/**/*" + escapeGlobPath(query) + "*"}
+	base := trimmed
+	if i := strings.LastIndex(trimmed, "/"); i >= 0 {
+		base = trimmed[i+1:]
+	}
+	holds := strings.Contains(base, query)
+	if !matchCase {
+		holds = strings.Contains(asciiLower(base), asciiLower(query))
+	}
+	if exact := exactFileGlob(f, matchCase); exact != "" && holds {
+		specs = append(specs, magic+exact)
+	}
+	return specs
+}
+
+// exactFileGlob is the path of a pathspec that matches itself and nothing
+// else: exactFileGlob("src/note.txt") is "src/note.tx[t]". One character is
+// written as a bracket class so the pattern stays a glob — wildcard-free
+// glob pathspecs degrade to literals, and literal pathspecs match everything
+// below a directory of the name. git's icase does not fold letters inside a
+// bracket class, so the class spells both cases itself when the match is
+// insensitive; digits and dots need neither. Only letters, digits, dot and
+// underscore are safe inside a bracket without more escaping; a path without
+// one — no ASCII in it at all — returns "" and the file case of the filter
+// goes unmatched, a corner no ordinary file name reaches.
+func exactFileGlob(escapedPath string, matchCase bool) string {
+	runes := []rune(escapedPath)
+	for i := len(runes) - 1; i >= 0; i-- {
+		c := runes[i]
+		var class string
+		switch {
+		case c >= 'a' && c <= 'z':
+			if matchCase {
+				class = "[" + string(c) + "]"
+			} else {
+				class = "[" + string(c) + string(c-'a'+'A') + "]"
+			}
+		case c >= 'A' && c <= 'Z':
+			if matchCase {
+				class = "[" + string(c) + "]"
+			} else {
+				class = "[" + string(c) + string(c-'A'+'a') + "]"
+			}
+		case (c >= '0' && c <= '9') || c == '.' || c == '_':
+			class = "[" + string(c) + "]"
+		default:
+			continue
+		}
+		return string(runes[:i]) + class + string(runes[i+1:])
+	}
+	return ""
+}
+
+// asciiLower folds ASCII letters only, the folding git's icase performs
+// under the LC_ALL=C locale every command here runs with.
+func asciiLower(s string) string {
+	return strings.Map(func(c rune) rune {
+		if c >= 'A' && c <= 'Z' {
+			return c - 'A' + 'a'
+		}
+		return c
+	}, s)
 }
 
 func searchRevs(revs []string) []string {
@@ -164,7 +344,18 @@ func (r *Repo) searchHash(prefix string, revs, paths []string, skip, limit int) 
 		if strings.Contains(err.Error(), "does not have any commits") {
 			return nil, nil
 		}
-		return nil, err
+		// An unborn HEAD fails the hash listing the same way it fails the
+		// other searches: the default revision set retries without HEAD, and
+		// HEAD alone answers no hashes at all.
+		if ExitCode(err) == 128 {
+			retried, retryErr, done := r.searchUnbornRetry(args, revs)
+			if done {
+				out, err = retried, retryErr
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	var hits []string
 	for _, h := range strings.Fields(string(out)) {
