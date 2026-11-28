@@ -632,7 +632,11 @@ func TestSidebarPickOtherKindReplacesSelection(t *testing.T) {
 	shiftClickRefRow(t, h, "rel-2")
 	wantPickedRefs(t, h, nil, nil, []string{"rel-2"})
 
-	// Two tags selected; a plain click on a local branch replaces them.
+	// Two tags selected; a plain click on a local branch replaces them. The
+	// rel-3 row sits below the fold of this fixture's sidebar — deeper still
+	// since the filter box took a row of the scroll area — so it scrolls
+	// into view first, exactly as a user scrolls before clicking.
+	scrollSidebarRowIntoView(t, h, "tag-rel-3")
 	cmdClickRefRow(t, h, "rel-3")
 	wantPickedRefs(t, h, nil, nil, []string{"rel-2", "rel-3"})
 	clickBranchRow(t, h, "alpha")
