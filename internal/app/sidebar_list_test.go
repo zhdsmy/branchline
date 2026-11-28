@@ -356,6 +356,7 @@ func sidebarTabFocus(t *testing.T, h *testHarness) (string, bool) {
 // sequence exactly.
 var sidebarTabBaseline = []string{
 	"Repository Switcher",
+	"Filter Sidebar",
 	"Changes",
 	"History",
 	"Branches",
