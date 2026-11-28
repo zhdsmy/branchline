@@ -529,8 +529,11 @@ func TestDialogBatch7CloneEnterSubmitsOnce(t *testing.T) {
 	if got := strings.TrimSpace(runGitCommand(t, target, "rev-parse", "HEAD")); got != wantHead {
 		t.Fatalf("clone HEAD = %q, want %q", got, wantHead)
 	}
-	if meta := h.app.session.Meta(); meta.Path != target || meta.Kind != store.Local {
-		t.Fatalf("session meta = %+v, want local repo at %q", meta, target)
+	// The clone is saved under the working tree root git reports, which
+	// resolves the symlinks of the target as typed.
+	canonical := strings.TrimSpace(runGitCommand(t, target, "rev-parse", "--show-toplevel"))
+	if meta := h.app.session.Meta(); meta.Path != canonical || meta.Kind != store.Local {
+		t.Fatalf("session meta = %+v, want local repo at %q", meta, canonical)
 	}
 	if repos := h.store.Repos(); len(repos) != 1 {
 		t.Fatalf("store repos = %+v, want exactly one entry", repos)

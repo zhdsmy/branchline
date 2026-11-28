@@ -1,7 +1,6 @@
 package app
 
 import (
-	"log"
 	"os"
 	"reflect"
 	"strings"
@@ -255,15 +254,14 @@ func (a *app) showMainWindow() {
 	mygo.App.Focus()
 }
 
-func openUserStore() *store.Store {
-	s, err := openUserStoreWith(os.LookupEnv, func() (string, error) {
+// openUserStore opens the user's repository list. notice is the startup
+// message the user must see when the file was corrupt: where its backup
+// is, or that the changes of this run will not be saved.
+func openUserStore() (s *store.Store, notice string) {
+	s, notice, _ = openUserStoreNotice(os.LookupEnv, func() (string, error) {
 		return mygo.App.Path(mygo.PathUserData)
 	})
-	if err != nil {
-		log.Printf("branchline: open store: %v", err)
-		s, _ = store.Open("")
-	}
-	return s
+	return s, notice
 }
 
 // Run starts the Branchline desktop application and blocks until it quits.
@@ -281,7 +279,11 @@ func Run() error {
 	var mainApp *app
 	menubar := appMenuBar(func() *app { return mainApp })
 	mygo.App.WhenReady(func() {
-		a := newApp(openUserStore())
+		s, notice := openUserStore()
+		a := newApp(s)
+		if notice != "" {
+			a.toast = notice
+		}
 		a.menubar = menubar
 		a.applyStartupAppearance()
 		a.win = mygo.NewWindow(mygo.WindowOptions{
