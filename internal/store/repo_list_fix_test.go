@@ -70,6 +70,60 @@ func TestRepoListFixReaddingSSHKeepsNameUpdatesIdentity(t *testing.T) {
 	}
 }
 
+// A renamed SSH entry keeps the rename even when the re-add carries a name
+// the user typed into the dialog rather than the folder-derived default:
+// the typed name describes the add, never the repository the user already
+// named.
+func TestRepoListFixReaddingRenamedSSHKeepsRenameOverTypedName(t *testing.T) {
+	s, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Add(Repo{Kind: SSH, Host: "box", User: "me", Path: "/srv/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Rename(r.ID, "Server Box"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	again, err := s.Add(Repo{Kind: SSH, Host: "box", User: "me", Path: "/srv/app", Name: "Typed Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != r.ID {
+		t.Fatalf("re-add made a new entry: %+v", again)
+	}
+	if again.Name != "Server Box" {
+		t.Fatalf("display name after re-adding with a typed name = %q, want the rename %q kept", again.Name, "Server Box")
+	}
+}
+
+// An entry still showing the folder-derived default name takes the name the
+// re-add carries: it was never the user's choice, so the typed name is the
+// better one.
+func TestRepoListFixReaddingDefaultNameTakesTypedName(t *testing.T) {
+	s, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Add(Repo{Kind: SSH, Host: "box", User: "me", Path: "/srv/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := s.Add(Repo{Kind: SSH, Host: "box", User: "me", Path: "/srv/app", Name: "Typed Name"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID != r.ID {
+		t.Fatalf("re-add made a new entry: %+v", again)
+	}
+	if again.Name != "Typed Name" {
+		t.Fatalf("display name after re-adding with a typed name = %q, want the typed %q", again.Name, "Typed Name")
+	}
+}
+
 // A store file that is not valid JSON is moved aside into a timestamped
 // backup instead of silently dropping the user's data: opening starts an
 // empty list at the original path, the backup holds the corrupt bytes
@@ -149,9 +203,11 @@ func TestRepoListFixCorruptFileBackedUp(t *testing.T) {
 
 // When a backup of the same second already exists, the corrupt file moves
 // to the first free suffix instead of overwriting it, and the earlier
-// backup keeps its exact bytes.
+// backup keeps its exact bytes. The name carries the local time — here a
+// fixed zone away from UTC proves the digits are not UTC's.
 func TestRepoListFixCorruptBackupNameCollision(t *testing.T) {
-	stamp := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
+	zone := time.FixedZone("test zone", 7*60*60)
+	stamp := time.Date(2026, 1, 2, 15, 4, 5, 0, zone)
 	prev := timeNow
 	timeNow = func() time.Time { return stamp }
 	t.Cleanup(func() { timeNow = prev })
@@ -196,6 +252,48 @@ func TestRepoListFixCorruptBackupNameCollision(t *testing.T) {
 	}
 	if string(earlier) != "earlier backup\n" {
 		t.Fatalf("earlier backup overwritten: %q", earlier)
+	}
+}
+
+// When even looking at the backup name fails — here because the name it
+// would carry is longer than a file name may be — the open must not keep
+// trying further names forever: it falls back to the in-memory list as a
+// failed move does, and the corrupt file stays untouched.
+func TestRepoListFixCorruptBackupNameTooLongOpensInMemory(t *testing.T) {
+	dir := t.TempDir()
+	// The longest valid file name here is 255 bytes; the corrupt file's own
+	// name fits, but appending the backup suffix overflows it, so looking up
+	// the backup name fails with something other than "not there".
+	name := strings.Repeat("x", 240)
+	path := filepath.Join(dir, name)
+	corrupt := []byte("not json\n")
+	if err := os.WriteFile(path, corrupt, 0o600); err != nil {
+		t.Fatalf("seed corrupt file: %v — the name already overflows", err)
+	}
+
+	s, err := Open(path)
+	if err == nil {
+		t.Fatal("opening a corrupt store reported no error")
+	}
+	var ce *CorruptError
+	if !errors.As(err, &ce) {
+		t.Fatalf("error = %v, want a CorruptError", err)
+	}
+	if ce.Backup != "" {
+		t.Fatalf("backup path = %q, want empty when even the lookup fails", ce.Backup)
+	}
+	if s == nil {
+		t.Fatal("no store returned")
+	}
+	if s.Path() != "" {
+		t.Fatalf("store path = %q, want an in-memory store without a path", s.Path())
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read corrupt file: %v", err)
+	}
+	if string(after) != string(corrupt) {
+		t.Fatalf("corrupt file changed: %q", after)
 	}
 }
 

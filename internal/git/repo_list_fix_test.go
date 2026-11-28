@@ -1,6 +1,7 @@
 package git
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,13 +93,31 @@ func TestRepoListFixInitNewKeepsForeignContent(t *testing.T) {
 	}
 
 	ex := &LocalExecutor{Dir: parent, Git: fake, NoGlobalConfig: true}
-	if _, err := InitNew(ex, "fresh", "main"); err == nil {
+	_, err = InitNew(ex, "fresh", "main")
+	if err == nil {
 		t.Fatal("fixture: InitNew did not fail with the broken git")
-	} else if !strings.Contains(err.Error(), "init is broken here") {
+	}
+	folder := filepath.Join(parent, "fresh")
+	if !strings.Contains(err.Error(), "init is broken here") {
 		t.Fatalf("error = %q, want git init's own failure reported", err)
 	}
+	// The folder stays, and the error says so: the user retrying the create
+	// would otherwise read a bare "already exists" without learning why.
+	if !strings.Contains(err.Error(), folder) {
+		t.Fatalf("error = %q, want the leftover folder %q named", err, folder)
+	}
+	if !strings.Contains(err.Error(), "is still there") {
+		t.Fatalf("error = %q, want the leftover folder explained as still there", err)
+	}
+	if !strings.Contains(err.Error(), "git init did not write") {
+		t.Fatalf("error = %q, want the reason the folder stays", err)
+	}
+	// The init's own error stays matchable through the appended explanation.
+	var ge *Error
+	if !errors.As(err, &ge) {
+		t.Fatalf("error = %q, want the git init error still matchable", err)
+	}
 
-	folder := filepath.Join(parent, "fresh")
 	kept, err := os.ReadFile(filepath.Join(folder, "keep.txt"))
 	if err != nil {
 		t.Fatalf("keep.txt of the failed create is gone: %v", err)
@@ -147,6 +166,63 @@ func TestRepoListFixInitNewSSHRetryAfterInitFailure(t *testing.T) {
 	}
 	if got := initBranchIn(t, top); got != "refs/heads/main" {
 		t.Fatalf("HEAD of the retried create = %q, want refs/heads/main", got)
+	}
+}
+
+// On the server the folder stays for the same reason: when something other
+// than git init wrote into it — here a file planted just before the init
+// runs — the failed create leaves the folder and the file, and the error
+// says where the folder stayed and why.
+func TestRepoListFixInitNewSSHKeepsForeignContent(t *testing.T) {
+	srv := startSSHD(t)
+	parent := filepath.Join(t.TempDir(), "server parent")
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A wrapper around the loopback ssh: when the remote command is the git
+	// init, it plants keep.txt into the folder first — on the server, which
+	// is this machine — as the foreign content a busy broken toolchain
+	// leaves. Everything else hands through unchanged.
+	wrapper := filepath.Join(t.TempDir(), "planting-ssh")
+	script := "#!/bin/sh\n" +
+		"for last do :; done\n" +
+		"case \" $last \" in *\" init \"*) echo keep > " + ShellQuote(filepath.Join(parent, "fresh", "keep.txt")) + " ;; esac\n" +
+		"exec " + ShellQuote(srv.ssh) + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	ex := srv.executor(t, parent)
+	ex.SSH = wrapper
+	ex.NoGlobalConfig = true
+	// The server's git reads every -c the executor carries; a sharing value
+	// it cannot parse fails git init itself, after keep.txt was planted.
+	ex.Config = []string{"-c", "core.sharedRepository=bogus"}
+
+	_, err := InitNew(ex, "fresh", "main")
+	if err == nil {
+		t.Fatal("fixture: InitNew did not fail with the sabotaged configuration")
+	}
+	serverFolder := parent + "/fresh"
+	if !strings.Contains(err.Error(), "core.sharedrepository") {
+		t.Fatalf("error = %q, want the injected init failure", err)
+	}
+	if !strings.Contains(err.Error(), serverFolder) {
+		t.Fatalf("error = %q, want the leftover folder %q named as the server spells it", err, serverFolder)
+	}
+	if !strings.Contains(err.Error(), "is still there") {
+		t.Fatalf("error = %q, want the leftover folder explained as still there", err)
+	}
+
+	kept, err := os.ReadFile(filepath.Join(parent, "fresh", "keep.txt"))
+	if err != nil {
+		t.Fatalf("keep.txt of the failed create is gone: %v", err)
+	}
+	if string(kept) != "keep\n" {
+		t.Fatalf("keep.txt = %q, want intact", kept)
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "fresh", ".git")); !os.IsNotExist(err) {
+		t.Fatalf("the partial .git of the failed init survived: %v", err)
 	}
 }
 

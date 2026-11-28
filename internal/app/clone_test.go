@@ -390,8 +390,11 @@ func TestCloneCreatesMissingParentFolder(t *testing.T) {
 	if got != wantHead {
 		t.Fatalf("clone HEAD = %q, want %q", got, wantHead)
 	}
-	if got := h.app.session.Meta().Path; got != target {
-		t.Fatalf("opened path = %q, want %q", got, target)
+	// The clone is saved under the working tree root git reports, which
+	// resolves the symlinks of the target as typed.
+	canonical := strings.TrimSpace(runGitCommand(t, target, "rev-parse", "--show-toplevel"))
+	if got := h.app.session.Meta().Path; got != canonical {
+		t.Fatalf("opened path = %q, want %q", got, canonical)
 	}
 }
 
@@ -903,8 +906,11 @@ func TestCloneRemembersLastParent(t *testing.T) {
 	if h.app.cloneUI().open {
 		t.Fatalf("first clone failed: err %q", h.app.cloneUI().err)
 	}
-	if got := h.app.session.Meta().Path; got != filepath.Join(parentA, "up") {
-		t.Fatalf("opened path = %q, want %q", got, filepath.Join(parentA, "up"))
+	// The clone is saved under the working tree root git reports, which
+	// resolves the symlinks of the target as typed.
+	canonicalA := strings.TrimSpace(runGitCommand(t, filepath.Join(parentA, "up"), "rev-parse", "--show-toplevel"))
+	if got := h.app.session.Meta().Path; got != canonicalA {
+		t.Fatalf("opened path = %q, want %q", got, canonicalA)
 	}
 	if lastCloneParent != parentA {
 		t.Fatalf("remembered parent = %q, want %q", lastCloneParent, parentA)
@@ -931,8 +937,9 @@ func TestCloneRemembersLastParent(t *testing.T) {
 	if lastCloneParent != parentB {
 		t.Fatalf("remembered parent after second clone = %q, want %q", lastCloneParent, parentB)
 	}
-	if got := h.app.session.Meta().Path; got != filepath.Join(parentB, "secondcopy") {
-		t.Fatalf("opened path after second clone = %q", got)
+	canonicalB := strings.TrimSpace(runGitCommand(t, filepath.Join(parentB, "secondcopy"), "rev-parse", "--show-toplevel"))
+	if got := h.app.session.Meta().Path; got != canonicalB {
+		t.Fatalf("opened path after second clone = %q, want %q", got, canonicalB)
 	}
 }
 

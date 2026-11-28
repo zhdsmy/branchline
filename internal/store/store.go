@@ -967,15 +967,19 @@ func Open(path string) (*Store, error) {
 
 // backupCorruptFile renames the corrupt store file at path to the first
 // free backup name next to it, never overwriting a file already there.
+// A lookup failure other than the name being free is the error: the
+// corrupt file cannot be moved aside, as a failed rename means.
 func backupCorruptFile(path string) (string, error) {
-	stamp := timeNow().UTC().Format("20060102-150405")
+	stamp := timeNow().Format("20060102-150405")
 	for i := 1; ; i++ {
 		backup := path + ".corrupt-" + stamp
 		if i > 1 {
 			backup = fmt.Sprintf("%s-%d", backup, i)
 		}
-		if _, err := os.Lstat(backup); err == nil || !errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(backup); err == nil {
 			continue
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", err
 		}
 		if err := os.Rename(path, backup); err != nil {
 			return "", err
@@ -1036,8 +1040,9 @@ func (s *Store) Get(id string) (Repo, bool) {
 // updates with r's identity. Either is marked opened now. The display
 // name is the exception: when the entry's name is not the one its path
 // derives — the user renamed it — the rename is kept over whatever the
-// re-add carries, since the add flows all derive their name from the
-// folder and would erase the user's choice.
+// re-add carries; an entry still showing the folder-derived default takes
+// the name the re-add carries, such as the one typed into Add SSH
+// Repository.
 func (s *Store) Add(r Repo) (Repo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
