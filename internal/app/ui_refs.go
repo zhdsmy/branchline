@@ -337,34 +337,34 @@ func (a *app) newBranchDialog(c *ui.Context) {
 	if !st.newOpen {
 		return
 	}
-	ui.Modal(c, &st.newOpen, func() {
-		ui.Column(c).Width(440).Padding(4).Gap(10).Children(func() {
-			ui.Text(c, "New Branch").FontSize(16).FontWeight(600).TextColor(p.text)
-			ui.Field(c, "Name:", func() {
-				in := ui.TextInput(c, &st.newName).FillWidth().AutoFocus().Placeholder("Branch name").Label("Branch name")
-				if in.Changed() {
-					st.newNameChanged = true
-				}
-				if in.Submitted() && a.newBranchCanSubmit() {
-					a.submitNewBranch()
-				}
-			})
-			if problem := a.newBranchProblem(st.newName); problem != "" && (st.newNameChanged || strings.TrimSpace(st.newName) != "") {
-				ui.Text(c, problem).FontSize(12).TextColor(p.danger)
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "new-branch-modal", &st.newOpen, "New Branch", 440, func() {
+		ui.Field(c, "Name:", func() {
+			in := ui.TextInput(c, &st.newName).FillWidth().AutoFocus().Placeholder("Branch name").Label("Branch name")
+			if in.Changed() {
+				st.newNameChanged = true
 			}
-			ui.Checkbox(c, &st.newCheckout, "Checkout after create")
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				cancel := ui.Button(c.Key("br-new-cancel"), "Cancel")
-				if cancel.Clicked() {
-					st.newOpen = false
-				}
-				create := ui.Button(c.Key("br-new-create"), "Create Branch").Disabled(!a.newBranchCanSubmit())
-				if create.Clicked() {
-					a.submitNewBranch()
-				}
-			})
+			// Enter in the input submits here, never twice: a focused
+			// single-line input takes the key before every window shortcut,
+			// so the frame's Enter cannot fire for the same press.
+			if in.Submitted() && a.newBranchCanSubmit() {
+				a.submitNewBranch()
+			}
 		})
-	})
+		if problem := a.newBranchProblem(st.newName); problem != "" && (st.newNameChanged || strings.TrimSpace(st.newName) != "") {
+			ui.Text(c, problem).FontSize(12).TextColor(p.danger)
+		}
+		ui.Checkbox(c, &st.newCheckout, "Checkout after create")
+	},
+		dialogAction{key: "br-new-cancel", text: "Cancel", label: "Cancel"},
+		dialogAction{key: "br-new-create", text: "Create Branch", label: "Create Branch", disabled: !a.newBranchCanSubmit()})
+	if cancelled || dismissed {
+		// Closing keeps the typed draft, exactly as the Cancel button always
+		// did: the entry row resets every field on the next open.
+		st.newOpen = false
+	}
+	if confirmed {
+		a.submitNewBranch()
+	}
 }
 
 func (a *app) newBranchCanSubmit() bool {
@@ -424,46 +424,50 @@ func (a *app) deleteBranchDialog(c *ui.Context) {
 	if !st.delOpen {
 		return
 	}
-	ui.Modal(c, &st.delOpen, func() {
-		ui.Column(c).Width(460).Padding(4).Gap(10).Children(func() {
-			ui.Text(c, "Delete Branch").FontSize(16).FontWeight(600).TextColor(p.text)
-			ui.Field(c, "Branch:", func() {
-				ui.Text(c, st.delTarget).Font("monospace").FontSize(12).TextColor(p.text)
-			})
-			switch {
-			case st.delChecking:
-				ui.Text(c, "Checking whether the branch is merged…").FontSize(12).TextColor(p.muted)
-			case st.delErr != nil:
-				ui.Text(c, "Cannot verify whether this branch is merged. The branch will not be deleted.").FontSize(12).TextColor(p.danger)
-				ui.Text(c, st.delErr.Error()).FontSize(12).TextColor(p.danger)
-			case st.delMerged:
-				ui.Text(c, "This branch is fully merged into the current HEAD. Deleting it loses no commits.").FontSize(12).TextColor(p.muted)
-			default:
-				ui.Text(c, "This branch has commits not merged into the current HEAD. Force deleting it will lose those commits.").FontSize(12).TextColor(p.danger)
-				ui.Checkbox(c, &st.delForceAgreed, "I understand, force delete this branch")
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				cancel := ui.Button(c.Key("br-del-cancel"), "Cancel")
-				if cancel.Clicked() {
-					a.closeDeleteBranchDialog()
-				}
-				switch {
-				case st.delChecking || st.delErr != nil:
-					// No confirm button: an unverified branch is never deleted.
-				case st.delMerged:
-					confirm := ui.Button(c.Key("br-del-confirm"), "Confirm Delete").Disabled(a.session.Busy())
-					if confirm.Clicked() {
-						a.submitDeleteBranch(false)
-					}
-				default:
-					force := ui.Button(c.Key("br-del-force"), "Force Delete").Disabled(!st.delForceAgreed || a.session.Busy())
-					if force.Clicked() && st.delForceAgreed {
-						a.submitDeleteBranch(true)
-					}
-				}
-			})
+	force := false
+	primary := dialogAction{}
+	switch {
+	case st.delChecking || st.delErr != nil:
+		// No confirm button: an unverified branch is never deleted. The frame
+		// draws the footer with cancel alone, its focus on it.
+	case st.delMerged:
+		// Deleting a branch discards what only it holds, so both answers are
+		// destructive: red, never armed by Enter, the focus on cancel. The
+		// frame ignores autoFocus on them; the field only says what the button
+		// would be were the delete safe.
+		primary = dialogAction{key: "br-del-confirm", text: "Confirm Delete", label: "Confirm Delete", disabled: a.session.Busy(), destructive: true, autoFocus: true}
+	default:
+		force = true
+		primary = dialogAction{key: "br-del-force", text: "Force Delete", label: "Force Delete", disabled: !st.delForceAgreed || a.session.Busy(), destructive: true, autoFocus: true}
+	}
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "delete-branch-modal", &st.delOpen, "Delete Branch", 460, func() {
+		ui.Field(c, "Branch:", func() {
+			ui.Text(c, st.delTarget).Font("monospace").FontSize(12).TextColor(p.text)
 		})
-	})
+		switch {
+		case st.delChecking:
+			ui.Text(c, "Checking whether the branch is merged…").FontSize(12).TextColor(p.muted)
+		case st.delErr != nil:
+			ui.Text(c, "Cannot verify whether this branch is merged. The branch will not be deleted.").FontSize(12).TextColor(p.danger)
+			ui.Text(c, st.delErr.Error()).FontSize(12).TextColor(p.danger)
+		case st.delMerged:
+			ui.Text(c, "This branch is fully merged into the current HEAD. Deleting it loses no commits.").FontSize(12).TextColor(p.muted)
+		default:
+			ui.Text(c, "This branch has commits not merged into the current HEAD. Force deleting it will lose those commits.").FontSize(12).TextColor(p.danger)
+			ui.Checkbox(c, &st.delForceAgreed, "I understand, force delete this branch")
+		}
+	},
+		dialogAction{key: "br-del-cancel", text: "Cancel", label: "Cancel"},
+		primary)
+	if cancelled {
+		a.closeDeleteBranchDialog()
+	}
+	if confirmed && (!force || st.delForceAgreed) {
+		a.submitDeleteBranch(force)
+	}
+	if dismissed {
+		a.closeDeleteBranchDialog()
+	}
 	if !st.delOpen {
 		a.closeDeleteBranchDialog()
 	}

@@ -572,32 +572,31 @@ func (a *app) applyStashDialog(c *ui.Context) {
 		return
 	}
 	tgt := st.applyTarget
-	ui.Modal(c.Key("stash-apply-modal"), &st.applyOpen, func() {
-		ui.Column(c).Width(440).Padding(4).Gap(10).Children(func() {
-			ui.Text(c, "Apply Stash").FontSize(16).FontWeight(600).TextColor(p.text)
-			ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
-			if message := strings.TrimSpace(tgt.message); message != "" {
-				ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
-			}
-			ui.Checkbox(c.Key("stash-apply-index"), &st.applyIndex, "Restore staged changes (--index)")
-			if st.applyIndex {
-				ui.Text(c, "When the index cannot be restored, the changes are applied unstaged.").FontSize(12).TextColor(p.muted)
-			}
-			ui.Checkbox(c.Key("stash-apply-pop"), &st.applyPop, "Delete stash after applying")
-			if st.applyPop {
-				ui.Text(c, "The stash will not be deleted if a conflict occurs.").FontSize(12).TextColor(p.muted)
-			}
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c.Key("stash-apply-cancel"), "Cancel").Clicked() {
-					a.closeApplyStashDialog()
-				}
-				confirm := ui.Button(c.Key("stash-apply-confirm"), "Apply Stash").Label("Confirm Apply Stash").Disabled(a.session.Busy())
-				if confirm.Clicked() {
-					a.submitApplyStash()
-				}
-			})
-		})
-	})
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "stash-apply-modal", &st.applyOpen, "Apply Stash", 440, func() {
+		ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
+		if message := strings.TrimSpace(tgt.message); message != "" {
+			ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
+		}
+		ui.Checkbox(c.Key("stash-apply-index"), &st.applyIndex, "Restore staged changes (--index)")
+		if st.applyIndex {
+			ui.Text(c, "When the index cannot be restored, the changes are applied unstaged.").FontSize(12).TextColor(p.muted)
+		}
+		ui.Checkbox(c.Key("stash-apply-pop"), &st.applyPop, "Delete stash after applying")
+		if st.applyPop {
+			ui.Text(c, "The stash will not be deleted if a conflict occurs.").FontSize(12).TextColor(p.muted)
+		}
+	},
+		dialogAction{key: "stash-apply-cancel", text: "Cancel", label: "Cancel"},
+		dialogAction{key: "stash-apply-confirm", text: "Apply Stash", label: "Confirm Apply Stash", disabled: a.session.Busy(), autoFocus: true})
+	if cancelled {
+		a.closeApplyStashDialog()
+	}
+	if confirmed {
+		a.submitApplyStash()
+	}
+	if dismissed {
+		a.closeApplyStashDialog()
+	}
 	if !st.applyOpen {
 		a.closeApplyStashDialog()
 	}
@@ -641,25 +640,28 @@ func (a *app) dropStashDialog(c *ui.Context) {
 		return
 	}
 	tgt := st.dropTarget
-	ui.Modal(c.Key("stash-drop-modal"), &st.dropOpen, func() {
-		ui.Column(c).Width(440).Padding(4).Gap(10).Children(func() {
-			ui.Text(c, "Drop Stash").FontSize(16).FontWeight(600).TextColor(p.text)
-			ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
-			if message := strings.TrimSpace(tgt.message); message != "" {
-				ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
-			}
-			ui.Text(c, "Dropping permanently deletes this stash. This cannot be undone.").FontSize(12).TextColor(p.danger)
-			ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
-				if ui.Button(c.Key("stash-drop-cancel"), "Cancel").Clicked() {
-					a.closeDropStashDialog()
-				}
-				confirm := ui.Button(c.Key("stash-drop-confirm"), "Drop Stash").Label("Confirm Drop Stash").Disabled(a.session.Busy())
-				if confirm.Clicked() {
-					a.submitDropStash()
-				}
-			})
-		})
-	})
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "stash-drop-modal", &st.dropOpen, "Drop Stash", 440, func() {
+		ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
+		if message := strings.TrimSpace(tgt.message); message != "" {
+			ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
+		}
+		ui.Text(c, "Dropping permanently deletes this stash. This cannot be undone.").FontSize(12).TextColor(p.danger)
+	},
+		dialogAction{key: "stash-drop-cancel", text: "Cancel", label: "Cancel"},
+		// Dropping is the one irreversible operation of the stash sidebar:
+		// destructive — red, never armed by Enter, the focus on cancel. The
+		// frame ignores autoFocus on it; the field only says what the button
+		// would be were the drop safe.
+		dialogAction{key: "stash-drop-confirm", text: "Drop Stash", label: "Confirm Drop Stash", disabled: a.session.Busy(), destructive: true, autoFocus: true})
+	if cancelled {
+		a.closeDropStashDialog()
+	}
+	if confirmed {
+		a.submitDropStash()
+	}
+	if dismissed {
+		a.closeDropStashDialog()
+	}
 	if !st.dropOpen {
 		a.closeDropStashDialog()
 	}
