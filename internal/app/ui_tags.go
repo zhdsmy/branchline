@@ -105,8 +105,11 @@ func (a *app) tagsSidebarHeaderActions(c *ui.Context) {
 // carries the wash and reads selected to assistive technology, no action
 // bar unfolds, and the row's right-click menu becomes the batch menu of the
 // selection. A right click on a row outside the selection narrows the
-// selection to it first.
-func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount int, padLeft float32) {
+// selection to it first. fullName asks the row to show the whole name — the
+// filtered sidebar's flat rows have no folders ahead of them to shorten
+// against — and then carries no tooltip: the visible text already is the
+// name.
+func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount int, padLeft float32, fullName bool) {
 	p := a.pal
 	key := tagPickKey(tag.Name)
 	picked := a.refsView.pick[key]
@@ -120,7 +123,7 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 		Role(ui.RoleListItem).
 		Label(tag.Name).
 		AccessSelected(picked)
-	if tip := sidebarRefTooltip(tag.Name); tip != "" {
+	if tip := sidebarRefTooltip(tag.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -131,7 +134,11 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 	}
 	row.Children(func() {
 		symbolIcon(c, "tag", fallbackTag, 13, p.faint)
-		ui.Text(c, sidebarLastSegment(tag.Name)).FontSize(12.5).FontWeight(400).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		text := sidebarLastSegment(tag.Name)
+		if fullName {
+			text = tag.Name
+		}
+		ui.Text(c, text).FontSize(12.5).FontWeight(400).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 	})
 	row.ContextMenu(func(m *ui.Menu) {
 		pick := a.refsView.pick

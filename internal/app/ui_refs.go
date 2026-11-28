@@ -75,6 +75,14 @@ type refsState struct {
 	sidebarClosedRev    uint64
 	sidebarClosedLoaded bool
 
+	// sidebarFilter is the raw text of the sidebar's filter box, and
+	// sidebarFilterNorm the normalized form the selection pruning last
+	// ran against. Both reset with the repository generation: a filter
+	// typed in one repository never narrows another, and the text is
+	// never written to the settings.
+	sidebarFilter     string
+	sidebarFilterNorm string
+
 	// sidebarList is the scroll state of the sidebar's virtual row list, and
 	// sidebarRows the cached row table it shows: the rows in display order,
 	// the sorted reference slices they were built from, and the multi-select
@@ -167,8 +175,10 @@ func (a *app) newBranchRow(c *ui.Context) {
 // narrows the selection to it first, so the batch menu only ever shows what
 // the user sees selected. ordered is the visible display-order slice the
 // cached row table was built with; reading it here never re-sorts or
-// allocates.
-func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []git.Branch, pickedCount int, padLeft float32) {
+// allocates. fullName asks the row to show the whole name — the filtered
+// sidebar's flat rows have no folders ahead of them to shorten against —
+// and then carries no tooltip: the visible text already is the name.
+func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []git.Branch, pickedCount int, padLeft float32, fullName bool) {
 	p := a.pal
 	iconColor := p.faint
 	weight := 400
@@ -188,7 +198,7 @@ func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []g
 		Role(ui.RoleListItem).
 		Label(br.Name).
 		AccessSelected(br.Current || (multi && picked))
-	if tip := sidebarRefTooltip(br.Name); tip != "" {
+	if tip := sidebarRefTooltip(br.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -199,7 +209,11 @@ func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []g
 	}
 	row.Children(func() {
 		symbolIcon(c, "arrow.triangle.branch", fallbackBr, 13, iconColor)
-		ui.Text(c, sidebarLastSegment(br.Name)).FontSize(12.5).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		text := sidebarLastSegment(br.Name)
+		if fullName {
+			text = br.Name
+		}
+		ui.Text(c, text).FontSize(12.5).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 		ui.Spacer(c)
 		if !br.Current {
 			delColor := p.faint
@@ -259,8 +273,11 @@ func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []g
 // of the selection. A right click on a row outside the selection narrows
 // the selection to it first. sorted is the visible display-order slice the
 // cached row table was built with; reading it here never re-sorts or
-// allocates.
-func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorted []git.Branch, pickedCount int, padLeft float32) {
+// allocates. fullName asks the row to show the whole branch path without
+// its remote — the filtered sidebar's flat rows have no folders ahead of
+// them to shorten against — and then carries no tooltip: the visible text
+// already is the path.
+func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorted []git.Branch, pickedCount int, padLeft float32, fullName bool) {
 	p := a.pal
 	multi := pickedCount >= 2
 	picked := a.refsView.pick[remoteBranchPickKey(rb.FullName)]
@@ -273,7 +290,7 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 		Role(ui.RoleListItem).
 		Label(rb.Name).
 		AccessSelected(multi && picked)
-	if tip := sidebarRefTooltip(rb.Name); tip != "" {
+	if tip := sidebarRefTooltip(rb.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -284,7 +301,11 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 	}
 	row.Children(func() {
 		symbolIcon(c, "arrow.triangle.branch", fallbackBr, 12, p.faint)
-		ui.Text(c, sidebarLastSegment(rb.Name)).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
+		text := sidebarLastSegment(rb.Name)
+		if fullName {
+			text = remoteBranchSortName(rb)
+		}
+		ui.Text(c, text).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 	})
 	if row.Clicked() {
 		a.clickSidebarRemoteBranch(rb, row.ClickModifiers(), sorted)
