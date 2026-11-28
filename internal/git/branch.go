@@ -7,11 +7,45 @@ import (
 	"time"
 )
 
+// SplitRemoteName splits a remote-tracking branch name such as
+// "team/x/alpha" into its remote and branch against the repository's
+// configured remotes, preferring the longest matching remote name so a
+// remote whose own name holds a slash resolves unambiguously: with team
+// and team/x both configured, team/x/alpha is alpha of team/x. ok is false
+// when no configured remote prefixes the name; a tracking reference whose
+// remote is no longer configured never resolves here, and its callers fall
+// back to the name's first segment.
+func SplitRemoteName(name string, remotes []string) (remote, branch string, ok bool) {
+	if name == "" {
+		return "", "", false
+	}
+	best := ""
+	for _, r := range remotes {
+		if r == "" || len(r) <= len(best) {
+			continue
+		}
+		if strings.HasPrefix(name, r+"/") && len(name) > len(r)+1 {
+			best = r
+		}
+	}
+	if best == "" {
+		return "", "", false
+	}
+	return best, name[len(best)+1:], true
+}
+
 // Refs returns the branches, remote branches and tags. References are
 // scanned in two passes: branches and remote branches without peeling, then
 // tags peeling each annotated tag to the commit it names. for-each-ref
 // prints references ordered by full name, so heads, remotes and tags read
-// in the same order one scan would print them.
+// in the same order one scan would print them. Every remote-tracking branch
+// is then attributed to its configured remote by the longest remote name
+// that prefixes it, so a remote whose own name holds a slash keeps its
+// branches whole; a reference whose remote is no longer configured keeps
+// the first-segment attribution the scan gave it. The remotes list is the
+// real remotes only: first in the order their tracking references appear,
+// then the configured remotes no reference names yet — never a truncated
+// segment of a longer remote name.
 func (r *Repo) Refs() (Refs, error) {
 	out, err := r.run(quick, "for-each-ref", "--format="+refFormatBranches, "refs/heads", "refs/remotes")
 	if err != nil {
@@ -25,18 +59,33 @@ func (r *Repo) Refs() (Refs, error) {
 		out = append(out, '\n')
 	}
 	refs := ParseRefs(append(out, tags...))
-	// Remotes without branches fetched yet show too.
+	var configured []string
 	if out, err := r.run(quick, "remote"); err == nil {
-		have := map[string]bool{}
-		for _, n := range refs.Remotes {
-			have[n] = true
-		}
-		for _, n := range strings.Fields(string(out)) {
-			if !have[n] {
-				refs.Remotes = append(refs.Remotes, n)
-			}
+		configured = strings.Fields(string(out))
+	}
+	for i := range refs.Remote {
+		if remote, _, ok := SplitRemoteName(refs.Remote[i].Name, configured); ok {
+			refs.Remote[i].Remote = remote
 		}
 	}
+	// The scan's remotes list keyed on the first segment: rebuild it on the
+	// attributed remotes, in the order their references appear, and append
+	// the configured remotes no branch was fetched from yet.
+	var remotes []string
+	have := map[string]bool{}
+	for _, b := range refs.Remote {
+		if !have[b.Remote] {
+			have[b.Remote] = true
+			remotes = append(remotes, b.Remote)
+		}
+	}
+	for _, n := range configured {
+		if !have[n] {
+			have[n] = true
+			remotes = append(remotes, n)
+		}
+	}
+	refs.Remotes = remotes
 	if name := r.originDefault(); name != "" {
 		refs.Default = name
 	}

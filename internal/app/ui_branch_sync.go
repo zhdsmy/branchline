@@ -3,7 +3,6 @@ package app
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -13,24 +12,10 @@ import (
 // splitBranchUpstream splits a short upstream name such as "origin/feature/x"
 // into its remote and remote branch name against the repository's configured
 // remotes, preferring the longest matching remote prefix so names containing
-// slashes resolve unambiguously.
+// slashes resolve unambiguously. The split itself is git.SplitRemoteName, the
+// same attribution the reference scan gives every remote-tracking branch.
 func splitBranchUpstream(upstream string, remotes []string) (remote, remoteBranch string, ok bool) {
-	if upstream == "" {
-		return "", "", false
-	}
-	best := ""
-	for _, r := range remotes {
-		if r == "" || len(r) <= len(best) {
-			continue
-		}
-		if strings.HasPrefix(upstream, r+"/") && len(upstream) > len(r)+1 {
-			best = r
-		}
-	}
-	if best == "" {
-		return "", "", false
-	}
-	return best, upstream[len(best)+1:], true
+	return git.SplitRemoteName(upstream, remotes)
 }
 
 // branchSyncMenuItems adds Pull, Checkout, Checkout and… and Push to entries
