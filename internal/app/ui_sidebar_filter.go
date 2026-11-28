@@ -35,10 +35,9 @@ import (
 // and the sidebar's row list: a full-width input whose text the reference
 // and stash sections filter by, with a Clear button while it holds any
 // text. With no repository open there is nothing to filter, so the row is
-// hidden entirely. The input takes clicks but not the focus with Tab: the
-// sidebar's tab order is a fixed sequence the row list's rows already
-// answer to in order, and a stop ahead of the navigation rows would move
-// every one of them.
+// hidden entirely. The input is an ordinary stop of the keyboard's focus
+// order, exactly as the filter box of the Changes page is: Tab reaches it
+// from the repository switcher and moves on into the list's rows.
 func (a *app) sidebarFilterRow(c *ui.Context) {
 	if !a.session.HasRepo() {
 		return
@@ -48,8 +47,7 @@ func (a *app) sidebarFilterRow(c *ui.Context) {
 		ui.TextInput(c.Key("sidebar-filter-input"), &st.sidebarFilter).
 			Grow(1).
 			Placeholder("Filter").
-			Label("Filter Sidebar").
-			TabStop(false)
+			Label("Filter Sidebar")
 		if st.sidebarFilter != "" {
 			if ui.Button(c.Key("sidebar-filter-clear"), "Clear").Label("Clear Sidebar Filter").FontSize(11).Padding(2, 6).Clicked() {
 				st.sidebarFilter = ""
@@ -75,6 +73,21 @@ func sidebarRefFilterName(kind sidebarRefKind, name string) string {
 		name = strings.TrimPrefix(name, "refs/remotes/")
 	}
 	return strings.ToLower(name)
+}
+
+// sidebarFilterRefs is sorted reduced to the references the normalized
+// filter keeps, in their original order, matched by the case-folded name
+// name gives: the full name of a local branch or tag, the remote-included
+// short name of a remote-tracking branch. The one loop serves the three
+// reference sections of the filtered sidebar alike.
+func sidebarFilterRefs[T any](sorted []T, name func(T) string, filter string) []T {
+	var kept []T
+	for _, ref := range sorted {
+		if sidebarFilterMatch(strings.ToLower(name(ref)), filter) {
+			kept = append(kept, ref)
+		}
+	}
+	return kept
 }
 
 // sidebarStashFilterText is the matching form of one stash row's text:

@@ -444,6 +444,49 @@ func TestSidebarFilterClearAndRepoSwitch(t *testing.T) {
 	}
 }
 
+// The filter box is an ordinary stop of the keyboard's focus order: Tab
+// from the repository switcher lands on it, typing there narrows the list,
+// and the next Tab moves on into the navigation rows instead of trapping
+// the focus inside the input.
+func TestSidebarFilterTabFocusAndTyping(t *testing.T) {
+	repo := sidebarFilterFixture(t, "filter-tab")
+
+	h := newTestApp(t)
+	pinAlphabeticalSortOrders(t, h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if name, ok := sidebarTabFocus(t, h); !ok || name != "Repository Switcher" {
+		t.Fatalf("first Tab focused %q (focused %v), want Repository Switcher", name, ok)
+	}
+	if name, ok := sidebarTabFocus(t, h); !ok || name != "Filter Sidebar" {
+		t.Fatalf("second Tab focused %q (focused %v), want Filter Sidebar", name, ok)
+	}
+
+	// Typing goes into the focused box and the list narrows with it.
+	h.ui.Type("feat")
+	h.ui.Frame()
+	if got := h.app.refsView.sidebarFilter; got != "feat" {
+		t.Fatalf("typed sidebar filter = %q, want feat", got)
+	}
+	wantSidebarRefRows(t, h, []sidebarRefRowSummary{
+		{kind: "branch", name: "feature/a", depth: 0},
+		{kind: "branch", name: "feature/ui/menu", depth: 0},
+		{kind: "remotebranch", name: "origin/feature/a", depth: 0},
+		{kind: "remotebranch", name: "upstream/feature/b", depth: 0},
+	})
+
+	// Tab leaves the input for the row's own Clear button — present while
+	// the box holds the typed text — and on into the first navigation row,
+	// instead of inserting a tab character or trapping the focus.
+	if name, ok := sidebarTabFocus(t, h); !ok || name != "Clear Sidebar Filter" {
+		t.Fatalf("Tab out of the filter box focused %q (focused %v), want the row's Clear Sidebar Filter", name, ok)
+	}
+	if name, ok := sidebarTabFocus(t, h); !ok || name != "Changes" {
+		t.Fatalf("Tab past the Clear button focused %q (focused %v), want Changes", name, ok)
+	}
+}
+
 // Frames of an unchanged filter never rebuild the row table: typing one
 // letter into a 2000-branch sidebar rebuilds it once, the frames after it
 // not at all, and the one filtered rebuild itself is measured. Keystrokes

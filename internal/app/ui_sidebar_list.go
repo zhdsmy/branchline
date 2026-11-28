@@ -20,7 +20,6 @@ package app
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -275,11 +274,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	var localItems []sidebarFolderItem[git.Branch]
 	var localVisible []git.Branch
 	if filtering {
-		for _, br := range localSorted {
-			if sidebarFilterMatch(strings.ToLower(br.Name), filter) {
-				localVisible = append(localVisible, br)
-			}
-		}
+		localVisible = sidebarFilterRefs(localSorted, func(br git.Branch) string { return br.Name }, filter)
 	} else {
 		var localVisibleIdx []int
 		localItems, localVisibleIdx = sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", closed)
@@ -313,11 +308,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	for _, rem := range refs.Remotes {
 		g := &remoteGroup{}
 		if filtering {
-			for _, rb := range byRemote[rem] {
-				if sidebarFilterMatch(strings.ToLower(rb.Name), filter) {
-					g.visible = append(g.visible, rb)
-				}
-			}
+			g.visible = sidebarFilterRefs(byRemote[rem], func(rb git.Branch) string { return rb.Name }, filter)
 			g.matches = len(g.visible)
 		} else {
 			var visibleIdx []int
@@ -339,11 +330,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	var tagItems []sidebarFolderItem[git.Tag]
 	var tagVisible []git.Tag
 	if filtering {
-		for _, tag := range tagSorted {
-			if sidebarFilterMatch(strings.ToLower(tag.Name), filter) {
-				tagVisible = append(tagVisible, tag)
-			}
-		}
+		tagVisible = sidebarFilterRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, filter)
 	} else {
 		var tagVisibleIdx []int
 		tagItems, tagVisibleIdx = sidebarGroupRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
