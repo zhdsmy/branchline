@@ -220,15 +220,15 @@ type diffPanel struct {
 	// most content changes, so it keeps a content token instead — the
 	// unchanged comparison of a passive refresh must not read two different
 	// image pairs as the same diff.
-	rawBytes  int
+	rawBytes int
 	// images is the image pair or placeholder state of a binary image
 	// file's diff, tied to the patch on display by its token; nil for
 	// textual diffs, non-image binary files and while nothing applies yet.
-	images    *diffImages
-	patch     editor.FilePatch
-	state     *editor.DiffState
-	added     int
-	deleted   int
+	images  *diffImages
+	patch   editor.FilePatch
+	state   *editor.DiffState
+	added   int
+	deleted int
 	// discard is the discard confirmation open over the panel, nil while
 	// none is. It lives beside the diff rather than in it so a reload of
 	// the diff neither drops nor answers it.
