@@ -1,0 +1,647 @@
+package app
+
+// UI tests of the commit template seeding and the GPG signing controls of
+// the commit box, driven through the real controls: typing in the message
+// box, the Amend and Sign checkboxes, the Signing Key dialog and the
+// Commit button. Every test uses a fake gpg written by the test itself;
+// nothing touches a real gpg, a keyring or a keychain.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
+)
+
+const commitSignKeyID = "AB12CD34EF567890"
+
+// commitSignFakeGPGScript is the same POSIX sh fake the git-layer tests
+// use: it logs every invocation's arguments, lists one usable and one
+// expired key, signs with a fixed armored block reporting SIG_CREATED on
+// stderr, and fails every signing while the failure marker exists.
+func commitSignFakeGPGScript(logFile, failFile string) string {
+	return `#!/bin/sh
+printf 'invocation: %s\n' "$*" >> ` + git.ShellQuote(logFile) + `
+if [ -e ` + git.ShellQuote(failFile) + ` ]; then
+  cat >/dev/null 2>&1 || :
+  printf '%s\n' 'fake gpg: forced failure' >&2
+  exit 2
+fi
+case " $* " in
+  *--list-secret-keys*)
+    cat <<'KEYS'
+sec:u:255:22:AB12CD34EF567890:1700000000:::u:::scESC:::+:::ed25519:::0:
+fpr:::::::::0123456789ABCDEF0123AB12CD34EF567890:
+uid:u::::1700000000::HASH::Ada Lovelace <ada@example.com>::::::::::0:
+sec:e:255:22:9999888877776666:1500000000:1600000000::u:::sc:::+:::ed25519:::0:
+uid:e::::1500000000::HASH2::Old Key \x3a expired::::::::::0:
+KEYS
+    ;;
+  *)
+    cat >/dev/null 2>&1 || :
+    printf '%s\n' '-----BEGIN PGP SIGNATURE-----' '' 'fake-test-signature' '-----END PGP SIGNATURE-----'
+    printf '\n[GNUPG:] SIG_CREATED D 1 8 00 1700000000 0123456789ABCDEF0123AB12CD34EF567890\n' >&2
+    ;;
+esac
+exit 0
+`
+}
+
+// commitSignInstallLocalFakeGPG writes the fake gpg for a local fixture
+// repository, points the repository's gpg.program at it and returns the
+// paths of the invocation log and the failure marker.
+func commitSignInstallLocalFakeGPG(t *testing.T, f *gitRepoFixture) (logFile, failFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	program := filepath.Join(dir, "fake gpg")
+	logFile = filepath.Join(dir, "gpg.log")
+	failFile = filepath.Join(dir, "gpg.fail")
+	if err := os.WriteFile(program, []byte(commitSignFakeGPGScript(logFile, failFile)), 0o755); err != nil {
+		t.Fatalf("write fake gpg: %v", err)
+	}
+	f.Git("config", "gpg.program", program)
+	return logFile, failFile
+}
+
+// commitSignLocalLog reads the fake gpg's invocation log, empty when no
+// invocation was recorded yet.
+func commitSignLocalLog(t *testing.T, logFile string) string {
+	t.Helper()
+	out, err := os.ReadFile(logFile)
+	if os.IsNotExist(err) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read fake gpg log: %v", err)
+	}
+	return string(out)
+}
+
+// commitSignCheckbox reads the Sign checkbox's accessibility state.
+func commitSignCheckbox(t *testing.T, h *testHarness) ui.AccessInfo {
+	t.Helper()
+	info, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Sign Commit")
+	if !ok {
+		t.Fatalf("no Sign Commit checkbox; texts=%q", h.ui.Texts())
+	}
+	return info
+}
+
+// Opening a repository seeds the message box from its commit template —
+// comments and trailing blanks stripped — blocks Commit while the text is
+// the unedited template, lets an edited template commit, and seeds the box
+// again afterwards.
+func TestCommitTemplateSeedsAndBlocksUnedited(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "ctpl-seed")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	template := filepath.Join(t.TempDir(), "template.txt")
+	if err := os.WriteFile(template, []byte("# a comment\nSubject seed\n\nseed body\n# another\n\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo.Git("config", "commit.template", template)
+	repo.WriteFile("work.txt", "work\n")
+
+	h := openChangesHarness(t, repo)
+
+	// The seed arrived with comments stripped and trailing blank lines out.
+	if want := "Subject seed\n\nseed body"; h.app.changesView.message != want {
+		t.Fatalf("seeded message = %q, want %q", h.app.changesView.message, want)
+	}
+
+	// Unedited, with a file staged so only the template can block: Commit
+	// stays disabled and the grey line explains.
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	if info := changesAccessButton(t, h, "Commit"); !info.Disabled {
+		t.Fatalf("Commit enabled for the unedited template: %+v", info)
+	}
+	if !h.ui.HasText("Edit the commit template before committing.") {
+		t.Fatalf("no unedited-template hint; texts=%q", h.ui.Texts())
+	}
+
+	// Typing over the box lifts the block, and the commit carries what the
+	// user wrote.
+	typeCommitMessage(t, h, "Subject seed\n\nseed body\n\nmy addition")
+	if info := changesAccessButton(t, h, "Commit"); info.Disabled {
+		t.Fatal("Commit still disabled after editing the template")
+	}
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("commit failed: %v", err)
+	}
+	body := repo.Git("log", "-1", "--format=%B")
+	if !strings.Contains(body, "my addition") || !strings.Contains(body, "Subject seed") {
+		t.Fatalf("committed message missing the edited template:\n%s", body)
+	}
+
+	// The cleared draft seeds again from the template.
+	h.ui.Frame()
+	if want := "Subject seed\n\nseed body"; h.app.changesView.message != want {
+		t.Fatalf("message after the commit = %q, want the template seed %q", h.app.changesView.message, want)
+	}
+}
+
+// commitSignStageFileForTest stages one file of the fixture through the
+// real UI row button.
+func commitSignStageFileForTest(t *testing.T, repo *gitRepoFixture, h *testHarness, path string) {
+	t.Helper()
+	h.app.session.Reload()
+	h.drain()
+	mustClick(t, h, "Stage "+path)
+	h.drain()
+}
+
+// A template that is set but unreadable leaves the box empty, shows the
+// read failure in grey, and blocks nothing.
+func TestCommitTemplateReadFailureDoesNotBlock(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "ctpl-broken")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	repo.Git("config", "commit.template", filepath.Join(t.TempDir(), "no such template.txt"))
+	repo.WriteFile("work.txt", "work\n")
+
+	h := openChangesHarness(t, repo)
+
+	if h.app.changesView.message != "" {
+		t.Fatalf("the broken template seeded the box: %q", h.app.changesView.message)
+	}
+	if !h.ui.HasText("Commit template: ") {
+		t.Fatalf("no template failure line; texts=%q", h.ui.Texts())
+	}
+
+	// The commit path is untouched: stage, write, commit.
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	typeCommitMessage(t, h, "plain commit")
+	if info := changesAccessButton(t, h, "Commit"); info.Disabled {
+		t.Fatal("a broken template blocked the commit")
+	}
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("commit failed: %v", err)
+	}
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "plain commit" {
+		t.Fatalf("subject = %q, want plain commit", subject)
+	}
+}
+
+// A box the user already wrote in never receives the template seed; a box
+// under Amend never does either, and the seed already in it counts as empty
+// when Amend prefills the last message.
+func TestCommitTemplateNeverSeedsEditedBoxOrAmend(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "ctpl-guard")
+	repo.CommitFile("base.txt", "base\n", "original subject")
+	template := filepath.Join(t.TempDir(), "template.txt")
+	if err := os.WriteFile(template, []byte("template subject\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo.Git("config", "commit.template", template)
+
+	// The user types while the template read is still in flight — here held
+	// back by the paused workers — so the box is theirs when the read lands.
+	h := newTestApp(t)
+	h.queue.PauseWorkers()
+	h.openRepo(repo.StoreRepo())
+	loadWorker := h.queue.WaitWorker(t)
+	templateWorker := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(loadWorker)
+	h.queue.RunNext(t)
+	h.ui.Frame()
+	typeCommitMessage(t, h, "user draft")
+	h.queue.ReleaseWorker(templateWorker)
+	h.queue.ResumeWorkers()
+	h.drain()
+	if got := h.app.changesView.message; got != "user draft" {
+		t.Fatalf("the template overwrote the user's draft: %q", got)
+	}
+
+	// With the seed in place, ticking Amend replaces the unedited template
+	// with the last commit's message, as an empty draft would be.
+	repo2 := newGitRepo(t, "ctpl-amend")
+	repo2.CommitFile("base.txt", "base\n", "original subject")
+	repo2.Git("config", "commit.template", template)
+	h2 := openChangesHarness(t, repo2)
+	if got := h2.app.changesView.message; got != "template subject" {
+		t.Fatalf("second repository seeded %q, want template subject", got)
+	}
+	selectAmend(t, h2)
+	h2.drain()
+	if got := h2.app.changesView.message; got != "original subject" {
+		t.Fatalf("amend prefill = %q, want the last message replacing the template", got)
+	}
+
+	// Amend ticked while the template read is in flight: the template never
+	// fills, the prefill does. Holding the workers again, the template read
+	// completes first — nothing lands because Amend is on — and the prefill
+	// writes the message afterwards.
+	h3 := newTestApp(t)
+	h3.queue.PauseWorkers()
+	h3.openRepo(repo2.StoreRepo())
+	load3 := h3.queue.WaitWorker(t)
+	template3 := h3.queue.WaitWorker(t)
+	h3.queue.ReleaseWorker(load3)
+	h3.queue.RunNext(t)
+	h3.ui.Frame()
+	h3.queue.PauseWorkers()
+	selectAmend(t, h3)
+	prefill3 := h3.queue.WaitWorker(t)
+	// The prefill lands first, the template read second: an implementation
+	// filling the box regardless of Amend would overwrite the prefill here.
+	h3.queue.ReleaseWorker(prefill3)
+	h3.queue.RunNext(t)
+	h3.queue.ReleaseWorker(template3)
+	h3.queue.RunNext(t)
+	h3.queue.ResumeWorkers()
+	h3.drain()
+	got := h3.app.changesView.message
+	if !strings.Contains(got, "original subject") {
+		t.Fatalf("with Amend ticked the message = %q, want the prefill, never the template", got)
+	}
+	if strings.Contains(got, "template subject") {
+		t.Fatalf("the template seed landed under Amend: %q", got)
+	}
+}
+
+// The Sign checkbox starts from the repository's commit.gpgsign, signs
+// with gpg's default key when ticked, and passes --no-gpg-sign when the
+// user unticks it over a signing configuration.
+func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+
+	// Unset commit.gpgsign: the checkbox starts unticked.
+	repo := newGitRepo(t, "csign-ui-default")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	_, _ = commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+	h := openChangesHarness(t, repo)
+	if info := commitSignCheckbox(t, h); info.Checked {
+		t.Fatal("Sign starts ticked although commit.gpgsign is unset")
+	}
+
+	// Ticking it shows the key button with Default, and the commit signs.
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	if info := commitSignCheckbox(t, h); !info.Checked {
+		t.Fatal("clicking Sign Commit did not tick it")
+	}
+	if !h.ui.HasText("Key: Default") {
+		t.Fatalf("no key button after ticking Sign; texts=%q", h.ui.Texts())
+	}
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	typeCommitMessage(t, h, "signed with default key")
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("signing commit failed: %v", err)
+	}
+	if raw := repo.Git("cat-file", "commit", "HEAD"); !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("the commit carries no gpgsig header:\n%s", raw)
+	}
+	// The choice does not persist: after the commit the checkbox reads the
+	// configuration again, unset here.
+	if info := commitSignCheckbox(t, h); info.Checked {
+		t.Fatal("Sign stayed ticked after the commit although commit.gpgsign is unset")
+	}
+
+	// commit.gpgsign=true: the checkbox starts ticked, and unticking it
+	// keeps the commit unsigned.
+	repo2 := newGitRepo(t, "csign-ui-configured")
+	repo2.CommitFile("base.txt", "base\n", "initial commit")
+	commitSignInstallLocalFakeGPG(t, repo2)
+	repo2.Git("config", "commit.gpgsign", "true")
+	repo2.WriteFile("work2.txt", "work\n")
+	h2 := openChangesHarness(t, repo2)
+	if info := commitSignCheckbox(t, h2); !info.Checked {
+		t.Fatal("Sign does not start ticked with commit.gpgsign=true")
+	}
+	mustClick(t, h2, "Sign Commit")
+	h2.ui.Frame()
+	if info := commitSignCheckbox(t, h2); info.Checked {
+		t.Fatal("clicking Sign Commit did not untick it")
+	}
+	commitSignStageFileForTest(t, repo2, h2, "work2.txt")
+	typeCommitMessage(t, h2, "unsigned over the configuration")
+	mustClick(t, h2, "Commit")
+	h2.drain()
+	if err := h2.app.session.ActionErr(); err != nil {
+		t.Fatalf("unsigned commit failed: %v", err)
+	}
+	if raw := repo2.Git("cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig") {
+		t.Fatalf("an unticked Sign signed over commit.gpgsign=true:\n%s", raw)
+	}
+	// The commit is made, so the checkbox returns to commit.gpgsign=true
+	// even though the user unticked it for this one commit.
+	if info := commitSignCheckbox(t, h2); !info.Checked {
+		t.Fatal("Sign did not return to commit.gpgsign=true after the commit")
+	}
+}
+
+// The Signing Key dialog lists the keys of the repository's gpg, keeps the
+// expired one unselectable, signs with the chosen key, and remembers the
+// choice across reopening the repository.
+func TestCommitSignKeyPickerChoosesAndPersists(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-picker")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	logFile, _ := commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+	repoB := newGitRepo(t, "csign-picker-other")
+	repoB.CommitFile("b.txt", "b\n", "other initial")
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+
+	if h.ui.HasText("Loading keys…") {
+		t.Fatal("the key list never finished loading")
+	}
+	// The expired key is listed with its reason and cannot be chosen.
+	expired, ok := h.ui.AccessByRole(ui.RoleListItem, "Signing key Old Key : expired (9999888877776666), expired or revoked")
+	if !ok {
+		t.Fatalf("the expired key row is missing; texts=%q", h.ui.Texts())
+	}
+	if !expired.Disabled {
+		t.Fatalf("the expired key row is selectable: %+v", expired)
+	}
+	if !h.ui.HasText("(expired or revoked)") {
+		t.Fatalf("the expired key carries no reason; texts=%q", h.ui.Texts())
+	}
+
+	// Choosing the usable key closes the dialog and the button names it.
+	mustClick(t, h, "Signing key Ada Lovelace <ada@example.com> (AB12CD34EF567890)")
+	h.ui.Frame()
+	if h.app.changesView.signKeyOpen {
+		t.Fatal("choosing a key did not close the dialog")
+	}
+	if !h.ui.HasText("Key: " + commitSignKeyID) {
+		t.Fatalf("the key button does not name the chosen key; texts=%q", h.ui.Texts())
+	}
+
+	// The commit signs with it.
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	typeCommitMessage(t, h, "signed with the chosen key")
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("signing commit failed: %v", err)
+	}
+	if raw := repo.Git("cat-file", "commit", "HEAD"); !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("the commit carries no gpgsig header:\n%s", raw)
+	}
+	if log := commitSignLocalLog(t, logFile); !strings.Contains(log, commitSignKeyID) {
+		t.Fatalf("the fake gpg invocations never name the chosen key:\n%s", log)
+	}
+
+	// Reopening the repository, the button still names the key: the choice
+	// persisted in the repository's settings.
+	if _, err := h.store.Add(repoB.StoreRepo()); err != nil {
+		t.Fatalf("add second repository: %v", err)
+	}
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "csign-picker-other")
+	h.drain()
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "csign-picker")
+	h.drain()
+	if !h.ui.HasText("Key: " + commitSignKeyID) {
+		// The button shows only while Sign is ticked; the persisted key is
+		// independent of it.
+		mustClick(t, h, "Sign Commit")
+		h.ui.Frame()
+		if !h.ui.HasText("Key: " + commitSignKeyID) {
+			t.Fatalf("the chosen key did not survive reopening the repository; texts=%q", h.ui.Texts())
+		}
+	}
+}
+
+// Without a gpg where the repository's git runs, the dialog says so and
+// only Default can be chosen.
+func TestCommitSignKeyDialogNoGPG(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-nogpg")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	repo.Git("config", "gpg.program", filepath.Join(t.TempDir(), "there is no gpg here"))
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+
+	if !h.ui.HasText("GPG is not installed where this repository's git runs.") {
+		t.Fatalf("no not-installed message; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Ada Lovelace") {
+		t.Fatalf("keys listed without a gpg; texts=%q", h.ui.Texts())
+	}
+	// Default is still there, and choosing it closes the dialog.
+	mustClick(t, h, "Signing key Default")
+	h.ui.Frame()
+	if h.app.changesView.signKeyOpen {
+		t.Fatal("choosing Default did not close the dialog")
+	}
+}
+
+// A failing gpg fails the commit with git's own error text, creates no
+// commit, and keeps the draft in the box.
+func TestCommitSignFailureKeepsDraftAndShowsError(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-fail")
+	head := repo.CommitFile("base.txt", "base\n", "initial commit")
+	_, failFile := commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	typeCommitMessage(t, h, "the draft survives")
+
+	if err := os.WriteFile(failFile, []byte("fail\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustClick(t, h, "Commit")
+	h.drain()
+
+	err := h.app.session.ActionErr()
+	if err == nil {
+		t.Fatal("a failing gpg produced no error")
+	}
+	if !strings.Contains(err.Error(), "gpg failed to sign the data") {
+		t.Fatalf("the error is not git's signing failure text: %q", err.Error())
+	}
+	if !h.ui.HasText("gpg failed to sign the data") {
+		t.Fatalf("the signing failure is not shown in the page; texts=%q", h.ui.Texts())
+	}
+	if got := h.app.changesView.message; got != "the draft survives" {
+		t.Fatalf("the failed commit lost the draft: %q", got)
+	}
+	if got := strings.TrimSpace(repo.Git("rev-parse", "HEAD")); got != head {
+		t.Fatalf("the failed signing still committed: HEAD %s, want %s", got, head)
+	}
+}
+
+// Amending with Sign ticked signs the replacement commit too.
+func TestCommitSignAmendSignsReplacement(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-amend")
+	repo.CommitFile("base.txt", "base\n", "original subject")
+	commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("base.txt", "base\namended\n")
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	commitSignStageFileForTest(t, repo, h, "base.txt")
+	selectAmend(t, h)
+	h.drain()
+	mustClick(t, h, "Commit message")
+	h.ui.Type("\n\namend note")
+	h.ui.Frame()
+	mustClick(t, h, "Commit")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("signed amend failed: %v", err)
+	}
+	raw := repo.Git("cat-file", "commit", "HEAD")
+	if !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("the amended commit carries no gpgsig header:\n%s", raw)
+	}
+	if body := repo.Git("log", "-1", "--format=%B"); !strings.Contains(body, "amend note") {
+		t.Fatalf("the amended message lost the note:\n%s", body)
+	}
+}
+
+// Nothing the app does on its own — opening the repository, refreshing it,
+// drawing the commit box — ever executes the repository's gpg.program.
+// Only the user asking for the keys, or committing, does.
+func TestCommitSignGPGRunsOnlyWhenAsked(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-d52")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	logFile, _ := commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+
+	h := openChangesHarness(t, repo)
+
+	// Opening is done; sixty frames of the commit box and a refresh follow.
+	for range 60 {
+		h.ui.Frame()
+	}
+	h.app.session.Reload()
+	h.drain()
+	for range 60 {
+		h.ui.Frame()
+	}
+	if log := commitSignLocalLog(t, logFile); log != "" {
+		t.Fatalf("gpg ran while opening, refreshing or drawing the repository:\n%s", log)
+	}
+
+	// Asking for the keys is the user's doing: exactly the listing runs.
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+	log := commitSignLocalLog(t, logFile)
+	if n := strings.Count(log, "invocation:"); n != 1 {
+		t.Fatalf("opening the key dialog ran gpg %d times, want 1:\n%s", n, log)
+	}
+	if !strings.Contains(log, "--list-secret-keys") {
+		t.Fatalf("the one invocation is not the key listing:\n%s", log)
+	}
+	mustClick(t, h, "Cancel")
+	h.ui.Frame()
+
+	// Committing signs through gpg — the second invocation — and nothing
+	// else runs it.
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "signed once")
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("commit failed: %v", err)
+	}
+	log = commitSignLocalLog(t, logFile)
+	if n := strings.Count(log, "invocation:"); n != 2 {
+		t.Fatalf("after the commit gpg ran %d times in total, want 2:\n%s", n, log)
+	}
+	for range 60 {
+		h.ui.Frame()
+	}
+	if log = commitSignLocalLog(t, logFile); strings.Count(log, "invocation:") != 2 {
+		t.Fatalf("drawing after the commit ran gpg again:\n%s", log)
+	}
+}
+
+// On a loopback SSH repository the template seeds the box and a signed
+// commit with the chosen key carries gpgsig — the template file, the fake
+// gpg and its log all on the server.
+func TestCommitSignTemplateAndKeyLoopbackSSH(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo, srv := loopbackSSHRepo(t)
+
+	srv.WriteFile(t, repo.Path, "template.txt", []byte("# server comment\nssh template subject\n\n"))
+	srv.RunGit(t, repo.Path, "config", "commit.template", "template.txt")
+	bin := srv.TempDir(t, "csign-app-bin")
+	program := bin + "/fake gpg"
+	logFile := bin + "/gpg.log"
+	srv.WriteFile(t, bin, "fake gpg", []byte(commitSignFakeGPGScript(logFile, bin+"/gpg.fail")))
+	srv.RunShell(t, "chmod 755 "+git.ShellQuote(program))
+	srv.RunGit(t, repo.Path, "config", "gpg.program", program)
+
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH initial load failed: %v", err)
+	}
+	if got := h.app.changesView.message; got != "ssh template subject" {
+		t.Fatalf("SSH template seed = %q, want ssh template subject", got)
+	}
+
+	// Sign with the usable key and commit the template, edited.
+	srv.WriteFile(t, repo.Path, "work.txt", []byte("work\n"))
+	h.app.session.Reload()
+	h.drain()
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+	mustClick(t, h, "Signing key Ada Lovelace <ada@example.com> (AB12CD34EF567890)")
+	h.ui.Frame()
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "ssh template subject\n\nssh addition")
+	mustClick(t, h, "Commit")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("SSH signing commit failed: %v", err)
+	}
+	if raw := srv.RunGit(t, repo.Path, "cat-file", "commit", "HEAD"); !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("the SSH commit carries no gpgsig header:\n%s", raw)
+	}
+	if body := srv.RunGit(t, repo.Path, "log", "-1", "--format=%B"); !strings.Contains(body, "ssh addition") {
+		t.Fatalf("the SSH commit lost the edited template:\n%s", body)
+	}
+	log := srv.RunShell(t, "cat "+git.ShellQuote(logFile)+" 2>/dev/null || true")
+	if !strings.Contains(log, commitSignKeyID) {
+		t.Fatalf("the server's fake gpg never saw the chosen key:\n%s", log)
+	}
+}

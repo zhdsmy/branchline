@@ -117,9 +117,9 @@ func (r *Repo) SetLocalUser(name, email string) error {
 	return nil
 }
 
-// CommitTemplate returns the text of git's commit.template, empty when
+// commitTemplatePath is where git's commit.template points, empty when
 // none is set.
-func (r *Repo) CommitTemplate() (string, error) {
+func (r *Repo) commitTemplatePath() (string, error) {
 	out, err := r.run(quick, "config", "--path", "--get", "commit.template")
 	if ExitCode(err) == 1 {
 		return "", nil
@@ -127,11 +127,90 @@ func (r *Repo) CommitTemplate() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := strings.TrimSpace(string(out))
-	if path == "" {
-		return "", nil
+	return strings.TrimSpace(string(out)), nil
+}
+
+// CommitTemplate returns the text of git's commit.template, empty when
+// none is set.
+func (r *Repo) CommitTemplate() (string, error) {
+	path, err := r.commitTemplatePath()
+	if err != nil || path == "" {
+		return "", err
 	}
 	return r.Script("cat -- " + ShellQuote(path))
+}
+
+// commentChar reads the repository's core.commentChar: the single
+// character comment lines of a commit template start with. Unset, auto
+// and anything longer than one character mean '#', as git's strip mode
+// treats them.
+func (r *Repo) commentChar() string {
+	out, err := r.run(quick, "config", "--get", "core.commentChar")
+	if err != nil {
+		return "#"
+	}
+	ch := strings.TrimSpace(string(out))
+	if ch == "" || strings.EqualFold(ch, "auto") || len([]rune(ch)) != 1 {
+		return "#"
+	}
+	return ch
+}
+
+// StripCommitTemplate renders a commit template the way git's cleanup
+// strip mode prepares it for editing: every line whose first character is
+// commentChar — before any whitespace — goes out, and the blank lines at
+// the end follow. A template that only carries comments comes back empty.
+func StripCommitTemplate(text, commentChar string) string {
+	if commentChar == "" {
+		commentChar = "#"
+	}
+	var lines []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, commentChar) {
+			continue
+		}
+		lines = append(lines, line)
+	}
+	// A line of whitespace alone is blank, as git counts it: the trailing
+	// run of them joins the real empty lines at the end.
+	for len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) == "" {
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// CommitTemplateText returns the text of git's commit.template processed
+// for editing: comment lines removed, trailing blank lines removed. The
+// three results are the empty string when no template is set, an error
+// when the template is set but cannot be read, and the processed text
+// otherwise. An empty result with no error means the template holds only
+// comments, and there is nothing to seed the message with.
+//
+// A failing configuration lookup is not an error here: git itself could
+// not say whether a template is set at all, so the answer is the same
+// empty one an unset template gives. Only a template that is set and then
+// cannot be read — a missing or unreadable file — reports its error.
+func (r *Repo) CommitTemplateText() (string, error) {
+	path, err := r.commitTemplatePath()
+	if err != nil || path == "" {
+		return "", nil
+	}
+	raw, err := r.Script("cat -- " + ShellQuote(path))
+	if err != nil {
+		return "", err
+	}
+	return StripCommitTemplate(raw, r.commentChar()), nil
+}
+
+// CommitGPGSign reports whether the repository's commit.gpgsign asks for
+// signed commits. Unset and unreadable configurations answer false, as
+// git does for any boolean it cannot read.
+func (r *Repo) CommitGPGSign() bool {
+	out, err := r.run(quick, "config", "--bool", "--get", "commit.gpgsign")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == "true"
 }
 
 // ReadFile returns a file of the working tree, relative to its top, or
