@@ -136,6 +136,7 @@ func screenshotStates() []screenshotState {
 		{name: "new-tag-dialog", setup: setupScreenshotNewTagDialog, crop: screenshotCropDialog},
 		{name: "file-reset-modal", setup: setupScreenshotFileResetModal, crop: screenshotCropDialog},
 		{name: "checkout-blocked-dialog", setup: setupScreenshotCheckoutBlockedDialog, crop: screenshotCropDialog},
+		{name: "apply-patch", setup: setupScreenshotApplyPatchDialog, crop: screenshotCropDialog},
 		{name: "activity-window", setup: setupScreenshotActivityWindow, windowView: func(a *app) func(*ui.Context) { return a.activityView }, windowWidth: 720, windowHeight: 440},
 	}
 }
@@ -1082,8 +1083,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 48 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 48", len(entries))
+	if len(entries) != 50 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 50", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
