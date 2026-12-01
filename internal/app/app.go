@@ -63,9 +63,12 @@ type app struct {
 	// settingsWin is the open Settings window, nil while closed.
 	// settingsOpen mirrors it for headless tests, whose window hook creates
 	// no window: both are set when the window opens and cleared by the
-	// window's OnClosed callback.
-	settingsWin  *mygo.Window
-	settingsOpen bool
+	// window's OnClosed callback. The Activity window pair follows the same
+	// contract.
+	settingsWin   *mygo.Window
+	settingsOpen  bool
+	activityWin   *mygo.Window
+	activityOpen  bool
 
 	toast string
 
@@ -92,8 +95,10 @@ type app struct {
 	menuSetEnabledFn func(it *mygo.MenuItem, enabled bool)
 
 	// Settings hooks: production implementations assigned in newApp,
-	// replaced by recorders in tests.
+	// replaced by recorders in tests. openActivityWindowFn is the same seam
+	// for the Activity window.
 	openSettingsWindowFn func()
+	openActivityWindowFn func()
 	applyAppearanceFn    func(mygo.ThemeSource)
 }
 
@@ -107,6 +112,16 @@ func newApp(s *store.Store) *app {
 	}
 	a.session = newRepoSession(a.post, a.spawn, a.buildGitRepo)
 	a.openSettingsWindowFn = a.createSettingsWindow
+	a.openActivityWindowFn = a.createActivityWindow
+	// An entry beginning, finishing or clearing must repaint the open
+	// Activity window: the write completions closing entries redraw the main
+	// window only, so without this the list would show a finished operation
+	// as Running until the next click.
+	a.session.activity.onChange = func() {
+		if a.activityWin != nil {
+			a.activityWin.Invalidate()
+		}
+	}
 	a.applyAppearanceFn = mygo.Theme.SetSource
 	a.session.settingsFn = s.Settings
 	a.session.ignoreSpace = s.Settings().IgnoreSpace
