@@ -32,6 +32,11 @@ type historyCompareLocalState struct {
 	// disappears across a refresh.
 	fileList ui.ListState
 
+	// tree is the comparison's own tree state: the rows and the folder
+	// focus of one comparison never leak into the single commit's tree or
+	// the other comparison's.
+	tree historyTreeView
+
 	// refresh counts the snapshot loads the comparison re-read for. It is
 	// the revision of the file's diff requests, so a refresh reloads the
 	// diff even when the same file stays selected.
@@ -227,7 +232,11 @@ func (a *app) historyCompareLocalInfo(c *ui.Context, p palette) {
 // file list. Clicking a file loads its worktree diff into the shared diff
 // panel. Rows carry no context menu: the entries of the other file lists —
 // the external diff of two commits, the file history and blame of one —
-// have no meaning for a comparison against uncommitted content.
+// have no meaning for a comparison against uncommitted content. The header
+// carries the icon button switching the list between the flat list and the
+// tree, the same choice the other file lists offer; the tree keys on the
+// commit alone, so a working-tree refresh of the same comparison keeps the
+// folder focus.
 func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	cl := &hv.compareLocal
@@ -236,6 +245,16 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 			ui.Text(c, "Changed files").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine()
 			if len(cl.files) > 0 {
 				ui.Text(c, fmt.Sprint(len(cl.files))).FontSize(11).TextColor(p.faint).SingleLine()
+			}
+			ui.Spacer(c)
+			label := "Show as Tree"
+			icon, fb := "list.bullet.indent", fallbackTreeList
+			if hv.treeMode {
+				label = "Show as List"
+				icon, fb = "list.bullet", fallbackFlatList
+			}
+			if iconBtn(c.Key("history-compare-local-files-view-toggle"), icon, fb, 13, p.muted, label, p).Clicked() {
+				a.toggleHistoryTree()
 			}
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
@@ -256,6 +275,14 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 			ui.Row(c.Key("compare-local-files-empty")).Padding(8, 14).FillWidth().Shrink(0).Children(func() {
 				ui.Text(c, "No differences").FontSize(11.5).TextColor(p.faint).SingleLine()
 			})
+		case hv.treeMode:
+			a.historyFileTreeList(c.Key("compare-local-files"), p, &cl.tree, cl.commit.Hash, cl.files, &cl.fileSel, &cl.fileList,
+				nil,
+				func(f git.FileChange) {
+					if cl.commit.Hash != "" {
+						hv.diff.Load(a.session, "history-diff", worktreeFileDiffRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
+					}
+				})
 		default:
 			changedFileList(c.Key("compare-local-files"), &cl.fileList, cl.files, p, &cl.fileSel,
 				nil,

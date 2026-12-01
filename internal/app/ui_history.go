@@ -102,25 +102,22 @@ type historyState struct {
 
 	// treeMode groups the changed files in folders; it is the repository's
 	// saved choice, read when the repository opens, independently of the
-	// Local Changes view choice. The collapse state of the folder rows lives
-	// in treeCollapsed keyed by the merged folder path, and treeCollapseRev
-	// is the version the row derivation rebuilds on. None of it persists,
-	// and treeCollapsed survives choosing another commit — paths repeat
-	// across the commits of one repository — but not the repository switch.
+	// Local Changes view choice, and shared by all three changed-file lists
+	// of the page — the commit's own and both comparisons'. The collapse
+	// state of the folder rows lives in treeCollapsed keyed by the merged
+	// folder path, shared by the three lists as well because paths repeat
+	// across the commits and comparisons of one repository, and
+	// treeCollapseRev is the version the row derivation rebuilds on. None
+	// of it persists: treeCollapsed survives choosing another commit or
+	// comparison but not the repository switch.
 	treeMode        bool
 	treeCollapsed   map[string]bool
 	treeCollapseRev uint64
-	// treeRows is the cached derivation of the tree rows, valid for one
-	// commit's files and one collapse revision.
-	treeRows historyTreeCache
-	// treeRowSel is the selected row of the tree, a row index rather than
-	// the file index fileSel is in the flat list. treeFocus is the merged
-	// path of the folder row the selection rests on, "" while it rests on
-	// the file fileSel names; treeCommit is the commit the focus belongs
-	// to, so choosing another commit drops it.
-	treeRowSel int
-	treeFocus  string
-	treeCommit string
+	// historyTreeView is the single commit's tree state: the cached row
+	// derivation, the selected tree row — a row index rather than the file
+	// index fileSel is in the flat list — and the folder focus with the
+	// commit it belongs to, so choosing another commit drops it.
+	historyTreeView
 
 	// mode is the detail pane's current mode; selection holds every chosen
 	// commit hash, as the list's multi-selection does. compare is the
