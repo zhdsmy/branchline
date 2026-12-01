@@ -91,16 +91,6 @@ func commitSignCheckbox(t *testing.T, h *testHarness) ui.AccessInfo {
 	return info
 }
 
-// commitSignStageAndCommit stages the fixture's file through the real row
-// button and commits the current draft through the real Commit button.
-func commitSignStageAndCommit(t *testing.T, h *testHarness, path string) {
-	t.Helper()
-	mustClick(t, h, "Stage "+path)
-	h.drain()
-	mustClick(t, h, "Commit")
-	h.drain()
-}
-
 // Opening a repository seeds the message box from its commit template —
 // comments and trailing blanks stripped — blocks Commit while the text is
 // the unedited template, lets an edited template commit, and seeds the box
