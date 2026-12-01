@@ -1,6 +1,8 @@
 package git_test
 
 import (
+	"bytes"
+	"path"
 	"strings"
 	"testing"
 
@@ -24,8 +26,9 @@ func binaryWorktreeCountObjects(t *testing.T, srv *sshtest.Target, dir string) s
 
 // TestConfiguredLinuxBinaryWorktree checks that the working tree side of a
 // binary file is read on the configured Linux targets (including older Git
-// 2.25 and BusyBox Alpine) from the file system alone: size and content are
-// right and the object store gains nothing.
+// 2.25 and BusyBox Alpine) from the file system alone: plain files, symlinks
+// (including dangling links), missing files, quoted/non-ASCII paths, and
+// directory errors behave consistently while the object store gains nothing.
 func TestConfiguredLinuxBinaryWorktree(t *testing.T) {
 	srv := sshtest.ConfiguredLinux(t)
 	workDir := srv.InitRepo(t, "binary-worktree")
@@ -38,6 +41,16 @@ func TestConfiguredLinuxBinaryWorktree(t *testing.T) {
 	modified := append(append([]byte{}, committed...), committed...)
 	srv.WriteFile(t, workDir, "logo.png", modified)
 
+	special := "sub dir/it's 图片.png"
+	specialData := []byte("\x89PNG quoted non-ascii\n")
+	srv.WriteFile(t, workDir, special, specialData)
+
+	danglingTarget := "missing '图'.png"
+	srv.RunShell(t, strings.Join([]string{
+		"ln -s logo.png " + git.ShellQuote(path.Join(workDir, "link.png")),
+		"ln -s " + git.ShellQuote(danglingTarget) + " " + git.ShellQuote(path.Join(workDir, "dangling.png")),
+	}, " && "))
+
 	before := binaryWorktreeCountObjects(t, srv, workDir)
 
 	info, err := repo.BinaryBlob(git.BlobSide{Rev: "worktree", Path: "logo.png"}, 0)
@@ -48,8 +61,53 @@ func TestConfiguredLinuxBinaryWorktree(t *testing.T) {
 		t.Errorf("hash of a working tree side: %q", info.Hash)
 	}
 	content, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: "logo.png"})
-	if err != nil || string(content) != string(modified) {
+	if err != nil || !bytes.Equal(content, modified) {
 		t.Fatalf("content: %q %v", content, err)
+	}
+
+	// Symlink (to existing file and dangling): size is the target text length,
+	// not the followed file's length.
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"link.png", "logo.png"},
+		{"dangling.png", danglingTarget},
+	} {
+		symInfo, err := repo.BinaryBlob(git.BlobSide{Rev: "worktree", Path: tc.name}, 0)
+		if err != nil || !symInfo.Exists || symInfo.Size != int64(len(tc.target)) {
+			t.Fatalf("%s size: %+v %v (want %d)", tc.name, symInfo, err, len(tc.target))
+		}
+		symContent, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: tc.name})
+		if err != nil || string(symContent) != tc.target {
+			t.Fatalf("%s content: %q %v (want %q)", tc.name, symContent, err, tc.target)
+		}
+	}
+
+	// Missing file reports Exists=false and empty content without error,
+	// exercising missingRemoteFile against each target's /bin/sh stderr.
+	missInfo, err := repo.BinaryBlob(git.BlobSide{Rev: "worktree", Path: "gone.png"}, 0)
+	if err != nil || missInfo.Exists {
+		t.Fatalf("missing size: %+v %v", missInfo, err)
+	}
+	missContent, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: "gone.png"})
+	if err != nil || len(missContent) != 0 {
+		t.Fatalf("missing content: %q %v", missContent, err)
+	}
+
+	// Quoted and non-ASCII path.
+	spInfo, err := repo.BinaryBlob(git.BlobSide{Rev: "worktree", Path: special}, 0)
+	if err != nil || !spInfo.Exists || spInfo.Size != int64(len(specialData)) {
+		t.Fatalf("special size: %+v %v", spInfo, err)
+	}
+	spContent, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: special})
+	if err != nil || !bytes.Equal(spContent, specialData) {
+		t.Fatalf("special content: %q %v", spContent, err)
+	}
+
+	// Directory returns an error rather than a false missing or zero size.
+	if _, err := repo.BinaryBlob(git.BlobSide{Rev: "worktree", Path: "sub dir"}, 0); err == nil {
+		t.Error("directory size succeeded, want error")
 	}
 
 	after := binaryWorktreeCountObjects(t, srv, workDir)

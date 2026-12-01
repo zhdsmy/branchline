@@ -129,7 +129,10 @@ func (r *Repo) worktreeSize(path string) (int64, bool, error) {
 	// of its target text, anything else the file's length. Only the count
 	// crosses the connection — wc runs on the server and prints nothing but
 	// the number — and wc -c < file is POSIX where stat's flags are not.
-	out, err := ssh.RunShell(ctx, "if [ -L "+full+" ]; then readlink -n -- "+full+" | wc -c; else wc -c < "+full+"; fi")
+	// Capturing readlink's output with a trailing sentinel preserves trailing
+	// newlines and propagates a readlink failure instead of letting wc exit 0
+	// with a count of 0.
+	out, err := ssh.RunShell(ctx, "if [ -L "+full+" ]; then t=$(readlink -n -- "+full+" && printf x) || exit 1; t=${t%x}; printf %s \"$t\" | wc -c; else wc -c < "+full+"; fi")
 	if ctx.Err() == context.DeadlineExceeded {
 		return 0, false, fmt.Errorf("read %s: timed out after %s", path, slow)
 	}
@@ -148,7 +151,8 @@ func (r *Repo) worktreeSize(path string) (int64, bool, error) {
 
 // localWorktreeSize is the size of one path inside a working tree reachable
 // through the file system. Lstat never follows a symlink: the size is the
-// length of its target text, the bytes the content read yields.
+// length of its target text, the bytes the content read yields. Directories
+// fail as they do over SSH and when reading content.
 func localWorktreeSize(full string) (int64, bool, error) {
 	info, err := os.Lstat(full)
 	switch {
@@ -156,6 +160,8 @@ func localWorktreeSize(full string) (int64, bool, error) {
 		return 0, false, nil
 	case err != nil:
 		return 0, false, err
+	case info.IsDir():
+		return 0, false, fmt.Errorf("read %s: is a directory", full)
 	}
 	return info.Size(), true, nil
 }

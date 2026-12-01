@@ -282,3 +282,244 @@ func TestBinaryWorktreeEscapingPath(t *testing.T) {
 		}
 	})
 }
+
+// TestBinaryWorktreeBoundaries checks the working tree binary read across
+// boundary states: unborn HEAD, detached HEAD, paths with spaces and non-ASCII
+// characters, a merge conflict in progress, directories, and dangling or
+// multi-byte symlink targets, ensuring local and SSH agree and never write
+// objects.
+func TestBinaryWorktreeBoundaries(t *testing.T) {
+	t.Run("unborn HEAD", func(t *testing.T) {
+		dir := t.TempDir()
+		binaryWorktreeGit(t, dir, "init", "-q", "-b", "main")
+		want := []byte{0x89, 'P', 'N', 'G', 9, 8, 7}
+		if err := os.WriteFile(filepath.Join(dir, "unborn.png"), want, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			loose0, packed0 := binaryWorktreeObjectCounts(t, r)
+			info, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "unborn.png"}, 0)
+			if err != nil || !info.Exists || info.Size != int64(len(want)) || info.Hash != "" {
+				t.Fatalf("unborn size: %+v %v", info, err)
+			}
+			got, err := r.BlobContent(BlobSide{Rev: "worktree", Path: "unborn.png"})
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("unborn content: %q %v", got, err)
+			}
+			loose1, packed1 := binaryWorktreeObjectCounts(t, r)
+			if loose0 != loose1 || packed0 != packed1 {
+				t.Errorf("unborn objects changed: loose %d→%d packed %d→%d", loose0, loose1, packed0, packed1)
+			}
+		})
+	})
+
+	t.Run("detached HEAD and non-ASCII path and directory", func(t *testing.T) {
+		dir, _, modified := binaryWorktreeFixture(t)
+		binaryWorktreeGit(t, dir, "checkout", "-q", "--detach", "HEAD")
+		nonASCII := "图 片/café '1'.png"
+		want := []byte("\x89PNG non-ascii bytes")
+		if err := os.MkdirAll(filepath.Join(dir, "图 片"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(nonASCII)), want, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Dangling symlink whose target carries multi-byte UTF-8 and quotes.
+		danglingTarget := "不存在的 '图'.png"
+		if err := os.Symlink(danglingTarget, filepath.Join(dir, "dangling.png")); err != nil {
+			t.Fatal(err)
+		}
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			loose0, packed0 := binaryWorktreeObjectCounts(t, r)
+
+			info, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "logo.png"}, 0)
+			if err != nil || !info.Exists || info.Size != int64(len(modified)) {
+				t.Fatalf("detached size: %+v %v", info, err)
+			}
+			info, err = r.BinaryBlob(BlobSide{Rev: "worktree", Path: nonASCII}, 0)
+			if err != nil || !info.Exists || info.Size != int64(len(want)) {
+				t.Fatalf("non-ASCII size: %+v %v", info, err)
+			}
+			got, err := r.BlobContent(BlobSide{Rev: "worktree", Path: nonASCII})
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("non-ASCII content: %q %v", got, err)
+			}
+
+			symInfo, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "dangling.png"}, 0)
+			if err != nil || !symInfo.Exists || symInfo.Size != int64(len(danglingTarget)) {
+				t.Fatalf("dangling symlink size: %+v %v (want %d)", symInfo, err, len(danglingTarget))
+			}
+			symGot, err := r.BlobContent(BlobSide{Rev: "worktree", Path: "dangling.png"})
+			if err != nil || string(symGot) != danglingTarget {
+				t.Fatalf("dangling symlink content: %q %v", symGot, err)
+			}
+
+			if _, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "图 片"}, 0); err == nil {
+				t.Error("directory size succeeded, want error")
+			}
+
+			loose1, packed1 := binaryWorktreeObjectCounts(t, r)
+			if loose0 != loose1 || packed0 != packed1 {
+				t.Errorf("detached objects changed: loose %d→%d packed %d→%d", loose0, loose1, packed0, packed1)
+			}
+		})
+	})
+
+	t.Run("merge conflict in progress", func(t *testing.T) {
+		dir := t.TempDir()
+		binaryWorktreeGit(t, dir, "init", "-q", "-b", "main")
+		base := []byte{0x89, 'P', 'N', 'G', 0, 0}
+		if err := os.WriteFile(filepath.Join(dir, "pic.png"), base, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		binaryWorktreeGit(t, dir, "add", "pic.png")
+		binaryWorktreeGit(t, dir, "commit", "-q", "-m", "base")
+
+		binaryWorktreeGit(t, dir, "checkout", "-q", "-b", "side")
+		theirs := []byte{0x89, 'P', 'N', 'G', 0, 2, 2, 2}
+		if err := os.WriteFile(filepath.Join(dir, "pic.png"), theirs, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		binaryWorktreeGit(t, dir, "commit", "-q", "-am", "theirs")
+
+		binaryWorktreeGit(t, dir, "checkout", "-q", "main")
+		ours := []byte{0x89, 'P', 'N', 'G', 0, 1, 1}
+		if err := os.WriteFile(filepath.Join(dir, "pic.png"), ours, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		binaryWorktreeGit(t, dir, "commit", "-q", "-am", "ours")
+
+		mergeCmd := exec.Command("git", "-C", dir, "merge", "side")
+		mergeCmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Ada", "GIT_AUTHOR_EMAIL=ada@example.com",
+			"GIT_COMMITTER_NAME=Ada", "GIT_COMMITTER_EMAIL=ada@example.com", "GIT_CONFIG_GLOBAL=/dev/null")
+		if err := mergeCmd.Run(); err == nil {
+			t.Fatal("expected binary merge conflict")
+		}
+
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			loose0, packed0 := binaryWorktreeObjectCounts(t, r)
+			info, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "pic.png"}, 0)
+			if err != nil || !info.Exists || info.Size != int64(len(ours)) {
+				t.Fatalf("conflict worktree size: %+v %v", info, err)
+			}
+			got, err := r.BlobContent(BlobSide{Rev: "worktree", Path: "pic.png"})
+			if err != nil || !bytes.Equal(got, ours) {
+				t.Fatalf("conflict worktree content: %q %v", got, err)
+			}
+			loose1, packed1 := binaryWorktreeObjectCounts(t, r)
+			if loose0 != loose1 || packed0 != packed1 {
+				t.Errorf("conflict objects changed: loose %d→%d packed %d→%d", loose0, loose1, packed0, packed1)
+			}
+		})
+	})
+}
+
+// TestBinaryWorktreeLoopbackSSH exercises the working tree binary read over a
+// real loopback sshd connection: modified/untracked files, read-only object
+// store, 17 MiB size-only round trip, regular and dangling UTF-8 symlinks,
+// missing files, quoted/non-ASCII paths, directories, and escaping paths.
+func TestBinaryWorktreeLoopbackSSH(t *testing.T) {
+	srv := startSSHD(t)
+	dir, _, modified := binaryWorktreeFixture(t)
+
+	untracked := []byte("untracked \x00 binary\n")
+	if err := os.WriteFile(filepath.Join(dir, "new.png"), untracked, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nonASCII := "图 片/café '1'.png"
+	nonASCIIData := []byte("\x89PNG loopback non-ascii\n")
+	if err := os.MkdirAll(filepath.Join(dir, "图 片"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(nonASCII)), nonASCIIData, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("logo.png", filepath.Join(dir, "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	danglingTarget := "不存在的 '图'.png"
+	if err := os.Symlink(danglingTarget, filepath.Join(dir, "dangling.png")); err != nil {
+		t.Fatal(err)
+	}
+	bigFile, err := os.Create(filepath.Join(dir, "big.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bigFile.Truncate(17 << 20); err != nil {
+		t.Fatal(err)
+	}
+	if err := bigFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	objects := filepath.Join(dir, ".git", "objects")
+	binaryWorktreeChmodDirs(t, objects, false)
+	t.Cleanup(func() { binaryWorktreeChmodDirs(t, objects, true) })
+
+	ex := srv.executor(t, dir)
+	r := New(ex)
+	loose0, packed0 := binaryWorktreeObjectCounts(t, r)
+
+	for _, tc := range []struct {
+		path string
+		want []byte
+	}{
+		{"logo.png", modified},
+		{"new.png", untracked},
+		{nonASCII, nonASCIIData},
+		{"link.png", []byte("logo.png")},
+		{"dangling.png", []byte(danglingTarget)},
+	} {
+		info, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: tc.path}, 4)
+		if err != nil || !info.Exists || info.Size != int64(len(tc.want)) || info.Hash != "" {
+			t.Fatalf("loopback %s size: %+v %v", tc.path, info, err)
+		}
+		if !bytes.Equal(info.Head, tc.want[:min(4, len(tc.want))]) {
+			t.Errorf("loopback %s head: %q", tc.path, info.Head)
+		}
+		got, err := r.BlobContent(BlobSide{Rev: "worktree", Path: tc.path})
+		if err != nil || !bytes.Equal(got, tc.want) {
+			t.Fatalf("loopback %s content: %q %v", tc.path, got, err)
+		}
+	}
+
+	// 17 MiB file must answer its size in one shell round trip without carrying
+	// the file body back over SSH.
+	rec := &binaryWorktreeRecording{SSHExecutor: ex}
+	recRepo := New(rec)
+	bigInfo, err := recRepo.BinaryBlob(BlobSide{Rev: "worktree", Path: "big.png"}, 64)
+	if err != nil || !bigInfo.Exists || bigInfo.Size != 17<<20 || len(bigInfo.Head) != 0 {
+		t.Fatalf("loopback big.png: %+v %v", bigInfo, err)
+	}
+	if rec.shellCalls != 1 || rec.shellBytes > 1024 {
+		t.Errorf("loopback big.png round trips=%d bytes=%d, want 1 and <=1024", rec.shellCalls, rec.shellBytes)
+	}
+
+	// Missing file reports Exists=false and empty content without error.
+	miss, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "gone.png"}, 64)
+	if err != nil || miss.Exists {
+		t.Fatalf("loopback missing: %+v %v", miss, err)
+	}
+	missContent, err := r.BlobContent(BlobSide{Rev: "worktree", Path: "gone.png"})
+	if err != nil || len(missContent) != 0 {
+		t.Fatalf("loopback missing content: %q %v", missContent, err)
+	}
+
+	// Directory and escaping paths fail cleanly.
+	if _, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: "图 片"}, 0); err == nil {
+		t.Error("loopback directory size succeeded, want error")
+	}
+	for _, bad := range []string{"../x.png", "/etc/passwd"} {
+		if _, err := r.BinaryBlob(BlobSide{Rev: "worktree", Path: bad}, 0); err == nil {
+			t.Errorf("loopback escaping size %q: no error", bad)
+		}
+		if _, err := r.BlobContent(BlobSide{Rev: "worktree", Path: bad}); err == nil {
+			t.Errorf("loopback escaping content %q: no error", bad)
+		}
+	}
+
+	loose1, packed1 := binaryWorktreeObjectCounts(t, r)
+	if loose0 != loose1 || packed0 != packed1 {
+		t.Errorf("loopback objects changed: loose %d→%d packed %d→%d", loose0, loose1, packed0, packed1)
+	}
+}
