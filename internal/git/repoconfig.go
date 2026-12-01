@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -156,10 +157,18 @@ func (r *Repo) commentChar() string {
 	return ch
 }
 
-// StripCommitTemplate renders a commit template the way git's cleanup
-// strip mode prepares it for editing: every line whose first character is
-// commentChar — before any whitespace — goes out, and the blank lines at
-// the end follow. A template that only carries comments comes back empty.
+// commitTemplateMaxBytes caps the size of a commit.template file read
+// automatically when a repository opens. Reading at most one byte past this
+// limit rejects oversized files instead of exhausting memory or truncating
+// a template into the commit box.
+const commitTemplateMaxBytes = 64 << 10
+
+// StripCommitTemplate prepares a commit template for the commit message box:
+// every line whose first character is commentChar — before any whitespace —
+// goes out, and the blank lines at the end follow. Leading and internal
+// blank lines stay so templates with an intentional blank subject line or
+// section spacing remain editable; git's default cleanup still runs on
+// commit. A template that only carries comments comes back empty.
 func StripCommitTemplate(text, commentChar string) string {
 	if commentChar == "" {
 		commentChar = "#"
@@ -179,6 +188,32 @@ func StripCommitTemplate(text, commentChar string) string {
 	return strings.Join(lines, "\n")
 }
 
+// readCommitTemplateFile reads a commit template file where git runs,
+// under the quick timeout. Only a regular file (following symlinks, as
+// test -f does) is opened: directories, FIFOs, devices and sockets fail
+// immediately without blocking or exhausting memory. At most one byte past
+// commitTemplateMaxBytes is read so oversized files fail fast instead of
+// being truncated or loaded whole.
+func (r *Repo) readCommitTemplateFile(path string) (string, error) {
+	if strings.ContainsAny(path, "\x00\n\r") {
+		return "", errors.New("commit template path contains control characters")
+	}
+	q := ShellQuote(path)
+	limit := strconv.Itoa(commitTemplateMaxBytes + 1)
+	script := `p=` + q + `; ` +
+		`if [ -f "$p" ]; then head -c ` + limit + ` < "$p"; ` +
+		`elif [ -e "$p" ]; then printf '%s: not a regular file\n' "$p" >&2; exit 1; ` +
+		`else printf '%s: no such file\n' "$p" >&2; exit 1; fi`
+	out, err := r.run(quick, "-c", "alias.branchlinescript=!"+script, "branchlinescript")
+	if err != nil {
+		return "", err
+	}
+	if len(out) > commitTemplateMaxBytes {
+		return "", fmt.Errorf("commit template exceeds %d KiB limit", commitTemplateMaxBytes>>10)
+	}
+	return string(out), nil
+}
+
 // CommitTemplateText returns the text of git's commit.template processed
 // for editing: comment lines removed, trailing blank lines removed. The
 // three results are the empty string when no template is set, an error
@@ -189,13 +224,14 @@ func StripCommitTemplate(text, commentChar string) string {
 // A failing configuration lookup is not an error here: git itself could
 // not say whether a template is set at all, so the answer is the same
 // empty one an unset template gives. Only a template that is set and then
-// cannot be read — a missing or unreadable file — reports its error.
+// cannot be read — a missing, unreadable, non-regular or oversized file —
+// reports its error.
 func (r *Repo) CommitTemplateText() (string, error) {
 	path, err := r.commitTemplatePath()
 	if err != nil || path == "" {
 		return "", nil
 	}
-	raw, err := r.Script("cat -- " + ShellQuote(path))
+	raw, err := r.readCommitTemplateFile(path)
 	if err != nil {
 		return "", err
 	}

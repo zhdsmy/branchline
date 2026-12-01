@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -530,7 +531,7 @@ func TestCommitSignAmendSignsReplacement(t *testing.T) {
 // Only the user asking for the keys, or committing, does.
 func TestCommitSignGPGRunsOnlyWhenAsked(t *testing.T) {
 	isolatedPrefsGitConfig(t)
-	repo := newGitRepo(t, "csign-d52")
+	repo := newGitRepo(t, "csign-on-demand")
 	repo.CommitFile("base.txt", "base\n", "initial commit")
 	logFile, _ := commitSignInstallLocalFakeGPG(t, repo)
 	repo.WriteFile("work.txt", "work\n")
@@ -643,5 +644,146 @@ func TestCommitSignTemplateAndKeyLoopbackSSH(t *testing.T) {
 	log := srv.RunShell(t, "cat "+git.ShellQuote(logFile)+" 2>/dev/null || true")
 	if !strings.Contains(log, commitSignKeyID) {
 		t.Fatalf("the server's fake gpg never saw the chosen key:\n%s", log)
+	}
+}
+
+// A commit.template pointing to a directory, a FIFO or an oversized file
+// reports a grey failure line without prefilling, stalling frames or blocking
+// ordinary commits.
+func TestCommitTemplateUnsafeTargetsFailFastInUI(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	tmp := t.TempDir()
+	subDir := filepath.Join(tmp, "tpl-dir")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(tmp, "tpl.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oversized := filepath.Join(tmp, "tpl-huge.txt")
+	if err := os.WriteFile(oversized, []byte(strings.Repeat("x", (64<<10)+512)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		target string
+	}{
+		{"dir", subDir},
+		{"fifo", fifo},
+		{"oversized", oversized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newGitRepo(t, "ctpl-unsafe-"+tc.name)
+			repo.CommitFile("base.txt", "base\n", "initial commit")
+			repo.Git("config", "commit.template", tc.target)
+			repo.WriteFile("work.txt", "work\n")
+
+			h := openChangesHarness(t, repo)
+			for range 10 {
+				h.ui.Frame()
+			}
+			if h.app.changesView.message != "" {
+				t.Fatalf("%s template prefilled the box (len=%d)", tc.name, len(h.app.changesView.message))
+			}
+			if !h.ui.HasText("Commit template: ") {
+				t.Fatalf("%s template showed no grey error; texts=%q", tc.name, h.ui.Texts())
+			}
+			commitSignStageFileForTest(t, repo, h, "work.txt")
+			typeCommitMessage(t, h, "commit despite unsafe template")
+			if info := changesAccessButton(t, h, "Commit"); info.Disabled {
+				t.Fatalf("%s template blocked Commit", tc.name)
+			}
+			mustClick(t, h, "Commit")
+			h.drain()
+			if err := h.app.session.ActionErr(); err != nil {
+				t.Fatalf("commit after %s template failed: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+// A non-missing gpg failure in the Signing Key dialog shows the error and a
+// Retry button that reloads the keys once gpg recovers; a stored key ID not
+// in the list still appears on the button and passes through to git.
+func TestCommitSignKeyDialogRetryAndMissingStoredKey(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-retry")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	logFile, failFile := commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+
+	if err := os.WriteFile(failFile, []byte("fail\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+
+	if !h.ui.HasText("fake gpg: forced failure") {
+		t.Fatalf("dialog did not show gpg failure text; texts=%q", h.ui.Texts())
+	}
+	if err := os.Remove(failFile); err != nil {
+		t.Fatal(err)
+	}
+	mustClick(t, h, "Retry")
+	h.ui.Frame()
+	h.drain()
+	mustClick(t, h, "Signing key Ada Lovelace <ada@example.com> (AB12CD34EF567890)")
+	h.ui.Frame()
+	if !h.ui.HasText("Key: " + commitSignKeyID) {
+		t.Fatalf("Retry did not allow choosing key; texts=%q", h.ui.Texts())
+	}
+
+	// Simulate a persisted key ID that is no longer in the gpg keyring: the
+	// button keeps displaying it and the commit passes it through to git.
+	repoID := h.app.session.Meta().ID
+	meta, ok := h.store.Get(repoID)
+	if !ok {
+		t.Fatal("open repository missing from store")
+	}
+	local := meta.Local
+	local.GPGKey = "DEAD0000BEEF1111"
+	if err := h.store.UpdateLocal(repoID, local); err != nil {
+		t.Fatalf("UpdateLocal: %v", err)
+	}
+	repoOther := newGitRepo(t, "csign-retry-other")
+	repoOther.CommitFile("o.txt", "o\n", "other")
+	repoOther.Git("config", "commit.gpgsign", "true")
+	if _, err := h.store.Add(repoOther.StoreRepo()); err != nil {
+		t.Fatal(err)
+	}
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "csign-retry-other")
+	h.drain()
+	if info := commitSignCheckbox(t, h); !info.Checked {
+		t.Fatal("switching to a commit.gpgsign=true repo did not tick Sign")
+	}
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "csign-retry")
+	h.drain()
+	if info := commitSignCheckbox(t, h); info.Checked {
+		t.Fatal("switching back to an unset commit.gpgsign repo kept Sign ticked")
+	}
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	if !h.ui.HasText("Key: DEAD0000BEEF1111") {
+		t.Fatalf("button did not display persisted unknown key ID; texts=%q", h.ui.Texts())
+	}
+	commitSignStageFileForTest(t, repo, h, "work.txt")
+	typeCommitMessage(t, h, "commit with missing key id")
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("commit with unknown key ID failed: %v", err)
+	}
+	if log := commitSignLocalLog(t, logFile); !strings.Contains(log, "DEAD0000BEEF1111") {
+		t.Fatalf("fake gpg log did not receive persisted key ID:\n%s", log)
 	}
 }

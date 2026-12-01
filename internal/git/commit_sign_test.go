@@ -7,10 +7,13 @@ package git_test
 // loopback server and on a configured Linux host.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
@@ -367,5 +370,223 @@ func TestCommitSignLoopbackSSH(t *testing.T) {
 	log := string(srv.ReadFile(t, bin, "gpg.log"))
 	if !strings.Contains(log, commitSignKeyID) {
 		t.Fatalf("the server's fake gpg invocations %q never name the chosen key", log)
+	}
+}
+
+// CommitTemplateText rejects directories, FIFOs, devices and oversized files
+// without blocking or truncating, while allowing regular files and symlinks
+// to regular files up to 64 KiB and treating shell metacharacters literally.
+func TestCommitSignTemplateRejectsNonRegularAndOversized(t *testing.T) {
+	dir, _ := initCommittedLocal(t, "csign-template-limits")
+	r := localRepo(dir)
+	tmp := t.TempDir()
+
+	// Helper runs CommitTemplateText under a bounded context so a hang on a
+	// FIFO or /dev/zero surfaces as a context timeout rather than stalling.
+	readBounded := func(target string) (string, error) {
+		t.Helper()
+		localGit(t, dir, "config", "commit.template", target)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		text, err := r.WithContext(ctx).CommitTemplateText()
+		if ctx.Err() != nil {
+			t.Fatalf("CommitTemplateText(%q) timed out instead of failing fast: %v", target, err)
+		}
+		return text, err
+	}
+
+	// Directory is rejected without prefill.
+	subDir := filepath.Join(tmp, "template-dir")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(subDir); err == nil || text != "" {
+		t.Fatalf("directory template = (%q, %v), want error and empty text", text, err)
+	}
+
+	// FIFO with no writer fails immediately instead of blocking.
+	fifo := filepath.Join(tmp, "template.fifo")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(fifo); err == nil || text != "" {
+		t.Fatalf("FIFO template = (%q, %v), want error and empty text", text, err)
+	}
+
+	// Symlink to FIFO is also rejected without opening the FIFO.
+	fifoLink := filepath.Join(tmp, "link-to-fifo")
+	if err := os.Symlink(fifo, fifoLink); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(fifoLink); err == nil || text != "" {
+		t.Fatalf("symlink-to-FIFO template = (%q, %v), want error and empty text", text, err)
+	}
+
+	// Character device (/dev/zero) fails immediately instead of exhausting memory.
+	if text, err := readBounded("/dev/zero"); err == nil || text != "" {
+		t.Fatalf("/dev/zero template = (%q, %v), want error and empty text", text, err)
+	}
+
+	// Regular file at exactly 64 KiB succeeds.
+	exactPath := filepath.Join(tmp, "exact-64k.txt")
+	exactBytes := strings.Repeat("a", 64<<10)
+	if err := os.WriteFile(exactPath, []byte(exactBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(exactPath); err != nil || len(text) != 64<<10 {
+		t.Fatalf("exact 64 KiB template = (len=%d, %v), want len=%d and nil err", len(text), err, 64<<10)
+	}
+
+	// Regular file 1 byte past 64 KiB fails without truncating.
+	overPath := filepath.Join(tmp, "over-64k.txt")
+	if err := os.WriteFile(overPath, []byte(strings.Repeat("b", (64<<10)+1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(overPath); err == nil || text != "" {
+		t.Fatalf("oversized template (64 KiB + 1) = (len=%d, %v), want error and empty text", len(text), err)
+	}
+
+	// Symlink to a regular file is accepted.
+	regTarget := filepath.Join(tmp, "real-template.txt")
+	if err := os.WriteFile(regTarget, []byte("# comment\nlinked subject\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regLink := filepath.Join(tmp, "link-to-regular.txt")
+	if err := os.Symlink(regTarget, regLink); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(regLink); err != nil || text != "linked subject" {
+		t.Fatalf("symlink-to-regular template = (%q, %v), want linked subject", text, err)
+	}
+
+	// Shell metacharacters in the template path are never evaluated.
+	markerName := "should-not-exist"
+	marker := filepath.Join(dir, markerName)
+	weird := filepath.Join(tmp, `$(touch `+markerName+`) 'quote'.txt`)
+	if err := os.WriteFile(weird, []byte("literal path\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if text, err := readBounded(weird); err != nil || text != "literal path" {
+		t.Fatalf("metacharacter template path = (%q, %v), want literal path", text, err)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("shell metacharacter in commit.template executed: %s exists", marker)
+	}
+
+	// Over loopback SSH the same command rejects a directory, a FIFO and an
+	// oversized file on the server.
+	srv := sshtest.StartLoopback(t)
+	sdir := srv.InitRepo(t, "csign-template-limits-ssh")
+	sr := srv.Repo(t, sdir)
+	srv.RunShell(t, "mkdir -p "+git.ShellQuote(sdir+"/tdir")+" && mkfifo "+git.ShellQuote(sdir+"/tfifo"))
+	srv.WriteFile(t, sdir, "big.txt", []byte(strings.Repeat("x", (64<<10)+1024)))
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{"dir", "tdir"},
+		{"fifo", "tfifo"},
+		{"oversized", "big.txt"},
+	} {
+		srv.RunGit(t, sdir, "config", "commit.template", tc.path)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		text, err := sr.WithContext(ctx).CommitTemplateText()
+		ctxErr := ctx.Err()
+		cancel()
+		if ctxErr != nil {
+			t.Fatalf("SSH CommitTemplateText(%s) timed out: %v", tc.name, err)
+		}
+		if err == nil || text != "" {
+			t.Fatalf("SSH CommitTemplateText(%s) = (len=%d, %v), want error and empty text", tc.name, len(text), err)
+		}
+	}
+}
+
+// CommitTemplateText, CommitGPGSign and CommitWith behave properly across
+// repository boundaries: unborn HEAD, detached HEAD, paths with spaces and
+// non-ASCII characters, and an in-progress merge conflict.
+func TestCommitSignBoundaries(t *testing.T) {
+	// 1. Empty repository with an unborn HEAD, plus paths with spaces and
+	// non-ASCII characters.
+	dir := initEmptyLocal(t, "模板 仓库 café")
+	r := localRepo(dir)
+	program, logFile, _ := commitSignWriteLocalFakeGPG(t)
+	localGit(t, dir, "config", "gpg.program", program)
+	localGit(t, dir, "config", "commit.gpgsign", "true")
+
+	tplDir := filepath.Join(t.TempDir(), "提交 模板 café")
+	if err := os.MkdirAll(tplDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tplPath := filepath.Join(tplDir, "模板 文件.txt")
+	if err := os.WriteFile(tplPath, []byte("# 注释\n初始提交 café\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	localGit(t, dir, "config", "commit.template", tplPath)
+
+	if text, err := r.CommitTemplateText(); err != nil || text != "初始提交 café" {
+		t.Fatalf("unborn non-ASCII template = (%q, %v), want 初始提交 café", text, err)
+	}
+	if !r.CommitGPGSign() {
+		t.Fatal("unborn CommitGPGSign = false, want true")
+	}
+
+	commitSignStageFile(t, dir, "文件 空格 café.txt", "first\n")
+	commitSignCommit(t, r, "first signed on unborn HEAD", git.CommitOptions{Sign: git.CommitSignYes, GPGKey: commitSignKeyID})
+	if raw := commitSignHEADCommit(t, dir); !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("first commit on unborn HEAD has no gpgsig:\n%s", raw)
+	}
+	if log := commitSignReadLog(t, logFile); !strings.Contains(log, commitSignKeyID) {
+		t.Fatalf("fake gpg log %q missing key %s", log, commitSignKeyID)
+	}
+
+	// 2. Detached HEAD: CommitTemplateText, CommitGPGSign, CommitSignNo and
+	// signed amend all work.
+	headSHA := strings.TrimSpace(localGit(t, dir, "rev-parse", "HEAD"))
+	localGit(t, dir, "checkout", "--detach", headSHA)
+	if text, err := r.CommitTemplateText(); err != nil || text != "初始提交 café" {
+		t.Fatalf("detached HEAD template = (%q, %v), want 初始提交 café", text, err)
+	}
+	if !r.CommitGPGSign() {
+		t.Fatal("detached HEAD CommitGPGSign = false, want true")
+	}
+	commitSignStageFile(t, dir, "detached.txt", "detached\n")
+	commitSignCommit(t, r, "unsigned on detached HEAD", git.CommitOptions{Sign: git.CommitSignNo})
+	if raw := commitSignHEADCommit(t, dir); strings.Contains(raw, "gpgsig") {
+		t.Fatalf("detached HEAD CommitSignNo produced gpgsig:\n%s", raw)
+	}
+	if err := r.CommitWith("signed amend on detached HEAD", true, git.CommitOptions{Sign: git.CommitSignYes, GPGKey: commitSignKeyID}); err != nil {
+		t.Fatalf("signed amend on detached HEAD: %v", err)
+	}
+	if raw := commitSignHEADCommit(t, dir); !strings.Contains(raw, "gpgsig") {
+		t.Fatalf("signed amend on detached HEAD has no gpgsig:\n%s", raw)
+	}
+
+	// 3. Conflict in progress: template and gpgsign reads still succeed, and
+	// CommitWith refuses to commit unresolved conflicts.
+	localGit(t, dir, "checkout", "-B", "base-branch")
+	commitSignStageFile(t, dir, "shared.txt", "base\n")
+	commitSignCommit(t, r, "base shared", git.CommitOptions{Sign: git.CommitSignNo})
+	localGit(t, dir, "checkout", "-b", "side-branch")
+	commitSignStageFile(t, dir, "shared.txt", "side\n")
+	commitSignCommit(t, r, "side change", git.CommitOptions{Sign: git.CommitSignNo})
+	localGit(t, dir, "checkout", "base-branch")
+	commitSignStageFile(t, dir, "shared.txt", "main\n")
+	commitSignCommit(t, r, "main change", git.CommitOptions{Sign: git.CommitSignNo})
+	preConflictHead := strings.TrimSpace(localGit(t, dir, "rev-parse", "HEAD"))
+	if err := r.Merge("side-branch", false); err == nil {
+		t.Fatal("expected merge conflict")
+	}
+	if text, err := r.CommitTemplateText(); err != nil || text != "初始提交 café" {
+		t.Fatalf("during conflict template = (%q, %v), want 初始提交 café", text, err)
+	}
+	if !r.CommitGPGSign() {
+		t.Fatal("during conflict CommitGPGSign = false, want true")
+	}
+	if err := r.CommitWith("cannot commit conflict", false, git.CommitOptions{Sign: git.CommitSignYes, GPGKey: commitSignKeyID}); err == nil {
+		t.Fatal("CommitWith succeeded with unresolved conflicts")
+	}
+	if got := strings.TrimSpace(localGit(t, dir, "rev-parse", "HEAD")); got != preConflictHead {
+		t.Fatalf("HEAD moved during unresolved conflict commit: %s != %s", got, preConflictHead)
 	}
 }

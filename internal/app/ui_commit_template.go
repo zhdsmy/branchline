@@ -43,12 +43,12 @@ func (a *app) readCommitBoxDefaults() {
 			return
 		}
 		if d.templateErr != nil {
-			s.templateErr = d.templateErr.Error()
+			s.templateErr = redactSessionError(d.templateErr).Error()
 		} else {
 			s.templateErr = ""
 		}
+		s.signConfig = d.gpgSign
 		if !s.signTouched {
-			s.signConfig = d.gpgSign
 			s.signCommit = d.gpgSign
 		}
 		if d.templateErr != nil || d.template == "" {

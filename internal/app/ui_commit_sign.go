@@ -42,7 +42,7 @@ func (a *app) loadSigningKeys() {
 			if errors.Is(err, git.ErrNoGPG) {
 				s.signKeysNoGPG = true
 			} else {
-				s.signKeysErr = err.Error()
+				s.signKeysErr = redactSessionError(err).Error()
 			}
 			return
 		}
@@ -58,6 +58,7 @@ func (a *app) chooseSigningKey(id string) {
 	s := &a.changesView
 	s.signKey = id
 	s.signKeyOpen = false
+	a.session.cancelRead("commit-sign-keys")
 	if a.store == nil {
 		return
 	}
@@ -89,7 +90,7 @@ func (a *app) signingKeyDialog(c *ui.Context) {
 	if !s.signKeyOpen {
 		return
 	}
-	_, cancelled, _ := dialogFrame(c, p, "sign-key-modal", &s.signKeyOpen, "Signing Key", 430, func() {
+	dismissed, cancelled, _ := dialogFrame(c, p, "sign-key-modal", &s.signKeyOpen, "Signing Key", 430, func() {
 		a.signingKeyRow(c, p, "Default", "", false)
 		switch {
 		case s.signKeysLoading:
@@ -110,9 +111,10 @@ func (a *app) signingKeyDialog(c *ui.Context) {
 		dialogAction{key: "sign-key-cancel", text: "Cancel", label: "Cancel"},
 		dialogAction{})
 	// A dismissal already closed the modal through its open flag; the
-	// cancel button closes it here.
-	if cancelled {
+	// cancel button closes it here, and either stops an in-flight read.
+	if cancelled || dismissed {
 		s.signKeyOpen = false
+		a.session.cancelRead("commit-sign-keys")
 	}
 }
 
