@@ -758,6 +758,7 @@ func openLoggedChangesHarness(t *testing.T, f *gitRepoFixture) (*testHarness, *g
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
 		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
+	mirrorActivityCommands(h.app, cmdLog)
 	h.openRepo(f.StoreRepo())
 	h.drain()
 	if h.app.route.page != pageChanges {

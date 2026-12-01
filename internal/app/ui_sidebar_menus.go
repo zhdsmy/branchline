@@ -93,7 +93,7 @@ func (a *app) fetchRemote(remote string) {
 	st.syncWorkerStarted()
 	if !a.session.doThen("Fetching", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
-		repo = repo.WithCommandLog(taskRepo.CommandLog())
+		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		liveURL, err := repo.RemoteURL(expectedRemote)
 		if err != nil {
 			return redactRemoteErr(fmt.Errorf("cannot fetch remote %s: reading its URL failed, so nothing was fetched: %w", expectedRemote, err))

@@ -151,9 +151,7 @@ func (l *activityLog) finishEntry(e *activityEntry, err error) {
 	l.changed()
 }
 
-// clearFinished drops every completed entry, keeping the running ones. It
-// reports whether the call had anything to remove, which is what enables the
-// button.
+// clearFinished drops every completed entry, keeping the running ones.
 func (l *activityLog) clearFinished() {
 	kept := make([]*activityEntry, 0, len(l.entries))
 	for _, e := range l.entries {

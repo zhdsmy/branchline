@@ -337,7 +337,7 @@ func (a *app) saveRemoteEdit(key remoteEditKey, entry *remoteEditEntry) {
 	var meta git.RemoteFileMeta
 	if !a.session.doThen("Save to Server", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
-		repo = repo.WithCommandLog(taskRepo.CommandLog())
+		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		var err error
 		meta, err = repo.SaveEdited(context.Background(), copy)
 		return err

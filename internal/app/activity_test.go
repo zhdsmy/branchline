@@ -44,6 +44,36 @@ func activityEntries(h *testHarness) []*activityEntry {
 	return h.app.session.activity.entries
 }
 
+// mirrorActivityCommands copies every command recorded in Activity write
+// entries into dst whenever entries change, so test helpers observing all Git
+// commands through one CommandLog see writes without the session sharing dst
+// across entries.
+func mirrorActivityCommands(a *app, dst *git.CommandLog) {
+	seen := map[*activityEntry]int{}
+	prev := a.session.activity.onChange
+	a.session.activity.onChange = func() {
+		for _, e := range a.session.activity.entries {
+			cmds, _ := e.commands()
+			for _, cmd := range cmds[seen[e]:] {
+				var err error
+				if cmd.ExitCode != 0 {
+					err = &git.Error{
+						Args:     cmd.Args,
+						ExitCode: cmd.ExitCode,
+						Stderr:   cmd.Stderr,
+						Stdout:   []byte(cmd.Stdout),
+					}
+				}
+				dst.Record(cmd.Args, []byte(cmd.Stdout), cmd.Stderr, err)
+			}
+			seen[e] = len(cmds)
+		}
+		if prev != nil {
+			prev()
+		}
+	}
+}
+
 // fixedActivityClock pins the records' clock so durations and timestamps
 // read exactly in assertions.
 func fixedActivityClock(h *testHarness, now time.Time) {
@@ -194,6 +224,7 @@ func TestActivityReadsProduceNoEntries(t *testing.T) {
 
 	h := newTestApp(t)
 	installActivityHooks(h)
+	rig := installMenuBar(h)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 	if len(activityEntries(h)) != 0 {
@@ -201,7 +232,7 @@ func TestActivityReadsProduceNoEntries(t *testing.T) {
 	}
 
 	// Refresh through the View menu's own entry point.
-	h.app.session.Reload()
+	clickMenuItem(t, rig, menuIDRefresh)
 	h.drain()
 	if len(activityEntries(h)) != 0 {
 		t.Fatalf("Refresh produced %d entries, want 0", len(activityEntries(h)))
@@ -671,7 +702,7 @@ func TestActivityRecordsStayInMemory(t *testing.T) {
 		if strings.Contains(string(data), uniqBranch) {
 			t.Fatalf("store file %s contains the record label: records must stay in memory", path)
 		}
-		if strings.Contains(string(data), "$ git branch") {
+		if strings.Contains(string(data), "$ git ") {
 			t.Fatalf("store file %s contains a command record: records must stay in memory", path)
 		}
 		return nil
@@ -861,10 +892,11 @@ func TestActivityDroppedCommandsShown(t *testing.T) {
 }
 
 // Every write operation callback passed to the session's write path must
-// name its repository parameter: an anonymous or blank parameter means the
-// closure cannot bind the operation's command log — the fetch/pull/push
-// regression this test exists to never let back in. The check parses the
-// package's non-test source with go/parser and reports file and line.
+// name its repository parameter and never assign to an outer captured
+// repository variable: an anonymous or blank parameter skips command-log
+// binding, and assigning to an outer repo mutates captured UI-thread state
+// from the worker goroutine. The check parses the package's non-test source
+// with go/parser and reports file and line.
 func TestActivityWriteCallbacksNameRepoParameter(t *testing.T) {
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(".")
@@ -881,49 +913,348 @@ func TestActivityWriteCallbacksNameRepoParameter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
+		failures = append(failures, checkWriteCallbacksInFile(fset, f)...)
+	}
+	if len(failures) > 0 {
+		t.Fatalf("write callback hygiene failures:\n%s", strings.Join(failures, "\n"))
+	}
+
+	// Self-check that the AST rule flags both an anonymous parameter and an
+	// assignment to an outer captured repo variable.
+	badSrc := `package app
+func bad(a *app) {
+	repo, _ := a.syncRepo()
+	a.session.doThen("Fetching", func(*git.Repo) error {
+		return repo.Fetch()
+	}, nil)
+	a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
+		return repo.Fetch()
+	}, nil)
+	a.session.do("Discard", func(taskRepo *git.Repo) error {
+		_ = taskRepo
+		return nil
+	})
+}
+`
+	badFset := token.NewFileSet()
+	badFile, err := parser.ParseFile(badFset, "bad_sample.go", badSrc, 0)
+	if err != nil {
+		t.Fatalf("parse sample: %v", err)
+	}
+	gotBad := checkWriteCallbacksInFile(badFset, badFile)
+	if len(gotBad) != 3 {
+		t.Fatalf("AST self-check reported %d failures, want 3:\n%s", len(gotBad), strings.Join(gotBad, "\n"))
+	}
+}
+
+// checkWriteCallbacksInFile validates every session.do and session.doThen
+// callback literal in f: the repository parameter must be named and used,
+// and the worker closure must bind a local variable with := rather than
+// mutating an outer captured repo variable with =.
+func checkWriteCallbacksInFile(fset *token.FileSet, f *ast.File) []string {
+	var failures []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "do" && sel.Sel.Name != "doThen") {
+			return true
+		}
+		recv, ok := sel.X.(*ast.SelectorExpr)
+		if !ok || recv.Sel.Name != "session" {
+			if ident, isIdent := sel.X.(*ast.Ident); !isIdent || ident.Name != "s" {
+				return true
+			}
+		}
+		// The operation is the second argument of both do and doThen.
+		if len(call.Args) < 2 {
+			return true
+		}
+		lit, ok := call.Args[1].(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		pos := fset.Position(call.Pos())
+		if len(lit.Type.Params.List) != 1 {
+			failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback does not declare exactly one parameter", pos.Filename, pos.Line))
+			return true
+		}
+		names := lit.Type.Params.List[0].Names
+		if len(names) == 0 {
+			failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback leaves its repository parameter anonymous, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
+			return true
+		}
+		paramName := ""
+		for _, nm := range names {
+			if nm.Name == "_" || nm.Name == "" {
+				failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback blanks its repository parameter, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
+			} else {
+				paramName = nm.Name
+			}
+		}
+		if paramName != "" {
+			failures = append(failures, checkWriteCallbackBody(fset, lit.Body, paramName)...)
+		}
+		return true
+	})
+	return failures
+}
+
+// checkWriteCallbackBody walks one write callback body with lexical scope
+// tracking and flags assignments that overwrite an outer captured repo
+// variable or discard the callback's repository parameter.
+func checkWriteCallbackBody(fset *token.FileSet, body *ast.BlockStmt, paramName string) []string {
+	var failures []string
+	cloneLocals := func(src map[string]bool) map[string]bool {
+		dst := make(map[string]bool, len(src))
+		for k, v := range src {
+			dst[k] = v
+		}
+		return dst
+	}
+	defineExprs := func(locals map[string]bool, exprs []ast.Expr) {
+		for _, expr := range exprs {
+			if id, ok := expr.(*ast.Ident); ok && id.Name != "_" {
+				locals[id.Name] = true
+			}
+		}
+	}
+	var walkBlock func(b *ast.BlockStmt, locals map[string]bool)
+	var walkExprs func(exprs []ast.Expr, locals map[string]bool)
+	var walkStmt func(s ast.Stmt, locals map[string]bool)
+	walkExprs = func(exprs []ast.Expr, locals map[string]bool) {
+		for _, expr := range exprs {
+			if expr == nil {
+				continue
+			}
+			ast.Inspect(expr, func(n ast.Node) bool {
+				nested, ok := n.(*ast.FuncLit)
+				if !ok {
+					return true
+				}
+				sub := cloneLocals(locals)
+				if nested.Type.Params != nil {
+					for _, field := range nested.Type.Params.List {
+						for _, nm := range field.Names {
+							if nm.Name != "_" {
+								sub[nm.Name] = true
+							}
+						}
+					}
+				}
+				walkBlock(nested.Body, sub)
+				return false
+			})
+		}
+	}
+	walkStmt = func(s ast.Stmt, locals map[string]bool) {
+		if s == nil {
+			return
+		}
+		switch st := s.(type) {
+		case *ast.BlockStmt:
+			walkBlock(st, cloneLocals(locals))
+		case *ast.DeclStmt:
+			if gd, ok := st.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+				for _, spec := range gd.Specs {
+					if vs, ok := spec.(*ast.ValueSpec); ok {
+						walkExprs(vs.Values, locals)
+						for _, nm := range vs.Names {
+							if nm.Name != "_" {
+								locals[nm.Name] = true
+							}
+						}
+					}
+				}
+			}
+		case *ast.AssignStmt:
+			walkExprs(st.Rhs, locals)
+			if st.Tok == token.DEFINE {
+				defineExprs(locals, st.Lhs)
+				return
+			}
+			if st.Tok == token.ASSIGN {
+				rhsBindsRepo := exprsCallRepoCopy(st.Rhs)
+				for i, lhs := range st.Lhs {
+					id, ok := lhs.(*ast.Ident)
+					if !ok {
+						continue
+					}
+					if id.Name == "_" {
+						if i < len(st.Rhs) {
+							if rhsID, ok := st.Rhs[i].(*ast.Ident); ok && rhsID.Name == paramName {
+								pos := fset.Position(st.Pos())
+								failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback discards its repository parameter %q with a blank assignment", pos.Filename, pos.Line, paramName))
+							}
+						}
+						continue
+					}
+					if !locals[id.Name] && (id.Name == "repo" || rhsBindsRepo) {
+						pos := fset.Position(st.Pos())
+						failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback assigns to outer captured variable %q; bind a local copy with := instead", pos.Filename, pos.Line, id.Name))
+					}
+				}
+			}
+		case *ast.ExprStmt:
+			walkExprs([]ast.Expr{st.X}, locals)
+		case *ast.DeferStmt:
+			walkExprs([]ast.Expr{st.Call}, locals)
+		case *ast.GoStmt:
+			walkExprs([]ast.Expr{st.Call}, locals)
+		case *ast.ReturnStmt:
+			walkExprs(st.Results, locals)
+		case *ast.IfStmt:
+			sub := cloneLocals(locals)
+			walkStmt(st.Init, sub)
+			walkExprs([]ast.Expr{st.Cond}, sub)
+			walkBlock(st.Body, cloneLocals(sub))
+			walkStmt(st.Else, sub)
+		case *ast.ForStmt:
+			sub := cloneLocals(locals)
+			walkStmt(st.Init, sub)
+			walkExprs([]ast.Expr{st.Cond}, sub)
+			walkStmt(st.Post, sub)
+			walkBlock(st.Body, cloneLocals(sub))
+		case *ast.RangeStmt:
+			sub := cloneLocals(locals)
+			walkExprs([]ast.Expr{st.X}, sub)
+			if st.Tok == token.DEFINE {
+				defineExprs(sub, []ast.Expr{st.Key, st.Value})
+			}
+			walkBlock(st.Body, cloneLocals(sub))
+		case *ast.SwitchStmt:
+			sub := cloneLocals(locals)
+			walkStmt(st.Init, sub)
+			walkExprs([]ast.Expr{st.Tag}, sub)
+			walkBlock(st.Body, cloneLocals(sub))
+		case *ast.TypeSwitchStmt:
+			sub := cloneLocals(locals)
+			walkStmt(st.Init, sub)
+			walkStmt(st.Assign, sub)
+			walkBlock(st.Body, cloneLocals(sub))
+		case *ast.SelectStmt:
+			walkBlock(st.Body, cloneLocals(locals))
+		case *ast.CaseClause:
+			sub := cloneLocals(locals)
+			walkExprs(st.List, sub)
+			for _, item := range st.Body {
+				walkStmt(item, sub)
+			}
+		case *ast.CommClause:
+			sub := cloneLocals(locals)
+			walkStmt(st.Comm, sub)
+			for _, item := range st.Body {
+				walkStmt(item, sub)
+			}
+		case *ast.LabeledStmt:
+			walkStmt(st.Stmt, locals)
+		}
+	}
+	walkBlock = func(b *ast.BlockStmt, locals map[string]bool) {
+		if b == nil {
+			return
+		}
+		for _, item := range b.List {
+			walkStmt(item, locals)
+		}
+	}
+	walkBlock(body, map[string]bool{paramName: true})
+	return failures
+}
+
+// exprsCallRepoCopy reports whether any expression invokes one of the
+// *git.Repo shallow-copy methods that rebind a repository's log, executor,
+// context, or prompt behavior.
+func exprsCallRepoCopy(exprs []ast.Expr) bool {
+	found := false
+	for _, expr := range exprs {
+		ast.Inspect(expr, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
 			if !ok {
 				return true
 			}
 			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || (sel.Sel.Name != "do" && sel.Sel.Name != "doThen") {
-				return true
-			}
-			recv, ok := sel.X.(*ast.SelectorExpr)
-			if !ok || recv.Sel.Name != "session" {
-				if ident, isIdent := sel.X.(*ast.Ident); !isIdent || ident.Name != "s" {
-					return true
-				}
-			}
-			// The operation is the second argument of both do and doThen.
-			if len(call.Args) < 2 {
-				return true
-			}
-			lit, ok := call.Args[1].(*ast.FuncLit)
 			if !ok {
 				return true
 			}
-			pos := fset.Position(call.Pos())
-			if len(lit.Type.Params.List) != 1 {
-				failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback does not declare exactly one parameter", pos.Filename, pos.Line))
-				return true
-			}
-			names := lit.Type.Params.List[0].Names
-			if len(names) == 0 {
-				failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback leaves its repository parameter anonymous, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
-				return true
-			}
-			for _, nm := range names {
-				if nm.Name == "_" || nm.Name == "" {
-					failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback blanks its repository parameter, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
-				}
+			switch sel.Sel.Name {
+			case "WithCommandLog", "WithExecutor", "WithContext", "WithoutPrompts":
+				found = true
+				return false
 			}
 			return true
 		})
+		if found {
+			return true
+		}
 	}
-	if len(failures) > 0 {
-		t.Fatalf("write callbacks with unnamed repository parameters:\n%s", strings.Join(failures, "\n"))
+	return false
+}
+
+// A clone of a remote URL carrying userinfo and query-parameter tokens redacts
+// both tokens from the entry label, command line, output, error text, and
+// everything rendered in the Activity window.
+func TestActivityCloneRedactsCredentials(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "clones")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatalf("mkdir parent: %v", err)
+	}
+	const (
+		userToken  = "s3cret-clone-user-tok"
+		queryToken = "s3cret-clone-query-tok"
+		secretURL  = "https://user:" + userToken + "@127.0.0.1:9/repo.git?access_token=" + queryToken
+	)
+
+	h := newTestApp(t)
+	installActivityHooks(h)
+	closeSync(t, h)
+
+	openCloneDialog(t, h)
+	cloningInto(t, h, secretURL, parent)
+
+	var entry *activityEntry
+	for _, e := range activityEntries(h) {
+		if strings.HasPrefix(e.label, "Cloning ") {
+			entry = e
+		}
+	}
+	if entry == nil {
+		t.Fatalf("no Cloning entry among %d entries", len(activityEntries(h)))
+	}
+	if entry.status() != activityFailed {
+		t.Fatalf("clone against discard port status = %q, want Failed", entry.status())
+	}
+	cmds, _ := entry.commands()
+	if len(cmds) == 0 {
+		t.Fatal("the failed clone recorded no commands")
+	}
+
+	tt := newActivityTester(t, h)
+	for _, secret := range []string{userToken, queryToken} {
+		if strings.Contains(entry.label, secret) {
+			t.Fatalf("clone entry label leaks %q: %q", secret, entry.label)
+		}
+		if strings.Contains(entry.err, secret) {
+			t.Fatalf("clone entry error leaks %q: %q", secret, entry.err)
+		}
+		for _, cmd := range cmds {
+			for _, text := range []string{cmd.Command, cmd.Stdout, cmd.Stderr} {
+				if strings.Contains(text, secret) {
+					t.Fatalf("clone command record leaks %q: %q", secret, text)
+				}
+			}
+		}
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, secret) {
+				t.Fatalf("Activity window leaks %q in %q", secret, text)
+			}
+		}
+	}
+	if !strings.Contains(entry.label, "127.0.0.1:9/repo.git") {
+		t.Fatalf("clone entry label dropped host/path: %q", entry.label)
 	}
 }
 

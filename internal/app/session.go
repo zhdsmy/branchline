@@ -479,13 +479,6 @@ func (s *repoSession) doThen(label string, fn func(*git.Repo) error, after func(
 		return false
 	}
 	entry := s.activity.begin(s.meta.Name, label)
-	// A repository already carrying a command log — a test observing every
-	// Git invocation through its own log — keeps it: replacing the binding
-	// would hide the write's commands from that log. Production repositories
-	// never carry one, so the entry's own log is what binds there.
-	if existing := s.repo.CommandLog(); existing != nil {
-		entry.log = existing
-	}
 	repo := s.repo.WithCommandLog(entry.log)
 	repoGen := s.repoGen
 	// Advance loadGen so an in-flight read started before this write cannot
