@@ -123,6 +123,7 @@ func newApp(s *store.Store) *app {
 		}
 	}
 	a.applyAppearanceFn = mygo.Theme.SetSource
+	a.session.onFirstLoad = a.onRepoFirstLoaded
 	a.session.settingsFn = s.Settings
 	a.session.ignoreSpace = s.Settings().IgnoreSpace
 	a.session.diffChangesOnly = s.Settings().DiffChangesOnly

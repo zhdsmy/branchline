@@ -18,6 +18,17 @@ type commitBoxDefaults struct {
 	gpgSign     bool
 }
 
+// onRepoFirstLoaded runs once per repository generation right after the
+// initial snapshot load succeeds. If the repository opened while another
+// page was active, resetChangesForRepo runs first so visiting Local Changes
+// later keeps the loaded template and signing defaults.
+func (a *app) onRepoFirstLoaded() {
+	if a.changesView.repoGen != a.session.Generation() {
+		a.resetChangesForRepo()
+	}
+	a.readCommitBoxDefaults()
+}
+
 // readCommitBoxDefaults loads the commit template and the repository's
 // commit.gpgsign in one background read, at the two moments the box seeds
 // itself: the repository opening, and a successful commit clearing the

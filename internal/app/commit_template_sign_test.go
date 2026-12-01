@@ -205,14 +205,15 @@ func TestCommitTemplateNeverSeedsEditedBoxOrAmend(t *testing.T) {
 	repo.Git("config", "commit.template", template)
 
 	// The user types while the template read is still in flight — here held
-	// back by the paused workers — so the box is theirs when the read lands.
+	// back by the paused workers after the initial snapshot load finishes —
+	// so the box is theirs when the read lands.
 	h := newTestApp(t)
 	h.queue.PauseWorkers()
 	h.openRepo(repo.StoreRepo())
 	loadWorker := h.queue.WaitWorker(t)
-	templateWorker := h.queue.WaitWorker(t)
 	h.queue.ReleaseWorker(loadWorker)
 	h.queue.RunNext(t)
+	templateWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	typeCommitMessage(t, h, "user draft")
 	h.queue.ReleaseWorker(templateWorker)
@@ -238,22 +239,19 @@ func TestCommitTemplateNeverSeedsEditedBoxOrAmend(t *testing.T) {
 	}
 
 	// Amend ticked while the template read is in flight: the template never
-	// fills, the prefill does. Holding the workers again, the template read
-	// completes first — nothing lands because Amend is on — and the prefill
-	// writes the message afterwards.
+	// fills, the prefill does. Holding the workers again, the prefill lands
+	// first and the template read second: an implementation filling the box
+	// regardless of Amend would overwrite the prefill here.
 	h3 := newTestApp(t)
 	h3.queue.PauseWorkers()
 	h3.openRepo(repo2.StoreRepo())
 	load3 := h3.queue.WaitWorker(t)
-	template3 := h3.queue.WaitWorker(t)
 	h3.queue.ReleaseWorker(load3)
 	h3.queue.RunNext(t)
+	template3 := h3.queue.WaitWorker(t)
 	h3.ui.Frame()
-	h3.queue.PauseWorkers()
 	selectAmend(t, h3)
 	prefill3 := h3.queue.WaitWorker(t)
-	// The prefill lands first, the template read second: an implementation
-	// filling the box regardless of Amend would overwrite the prefill here.
 	h3.queue.ReleaseWorker(prefill3)
 	h3.queue.RunNext(t)
 	h3.queue.ReleaseWorker(template3)
@@ -269,23 +267,39 @@ func TestCommitTemplateNeverSeedsEditedBoxOrAmend(t *testing.T) {
 	}
 }
 
-// The Sign checkbox starts from the repository's commit.gpgsign, signs
-// with gpg's default key when ticked, and passes --no-gpg-sign when the
-// user unticks it over a signing configuration.
+// The Sign checkbox starts from the repository's commit.gpgsign: leaving it
+// unticked when config does not require signing passes no signing flags at
+// all; ticking it signs with gpg's default key; and unticking it over
+// commit.gpgsign=true passes --no-gpg-sign so the commit stays unsigned.
 func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	isolatedPrefsGitConfig(t)
 
-	// Unset commit.gpgsign: the checkbox starts unticked.
+	// Unset commit.gpgsign: the checkbox starts unticked, and committing
+	// without ticking it passes no signing arguments at all.
 	repo := newGitRepo(t, "csign-ui-default")
 	repo.CommitFile("base.txt", "base\n", "initial commit")
 	_, _ = commitSignInstallLocalFakeGPG(t, repo)
-	repo.WriteFile("work.txt", "work\n")
+	repo.WriteFile("plain.txt", "plain\n")
 	h := openChangesHarness(t, repo)
 	if info := commitSignCheckbox(t, h); info.Checked {
 		t.Fatal("Sign starts ticked although commit.gpgsign is unset")
 	}
+	commitSignStageFileForTest(t, repo, h, "plain.txt")
+	typeCommitMessage(t, h, "unsigned with unset config")
+	mustClick(t, h, "Commit")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("plain commit failed: %v", err)
+	}
+	if raw := repo.Git("cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig") {
+		t.Fatalf("plain commit with unset commit.gpgsign carried gpgsig:\n%s", raw)
+	}
+	if cmds := commitSignLastCommitCommands(t, h); !commitSignHasExactCmd(cmds, "$ git commit -F -") {
+		t.Fatalf("plain commit with unset commit.gpgsign passed extra signing args; commands=%q", cmds)
+	}
 
 	// Ticking it shows the key button with Default, and the commit signs.
+	repo.WriteFile("work.txt", "work\n")
 	mustClick(t, h, "Sign Commit")
 	h.ui.Frame()
 	if info := commitSignCheckbox(t, h); !info.Checked {
@@ -311,7 +325,7 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	}
 
 	// commit.gpgsign=true: the checkbox starts ticked, and unticking it
-	// keeps the commit unsigned.
+	// passes --no-gpg-sign and keeps the commit unsigned.
 	repo2 := newGitRepo(t, "csign-ui-configured")
 	repo2.CommitFile("base.txt", "base\n", "initial commit")
 	commitSignInstallLocalFakeGPG(t, repo2)
@@ -336,11 +350,33 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	if raw := repo2.Git("cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig") {
 		t.Fatalf("an unticked Sign signed over commit.gpgsign=true:\n%s", raw)
 	}
+	if cmds := commitSignLastCommitCommands(t, h2); !commitSignHasExactCmd(cmds, "$ git commit -F - --no-gpg-sign") {
+		t.Fatalf("unticked Sign over commit.gpgsign=true did not pass --no-gpg-sign; commands=%q", cmds)
+	}
 	// The commit is made, so the checkbox returns to commit.gpgsign=true
 	// even though the user unticked it for this one commit.
 	if info := commitSignCheckbox(t, h2); !info.Checked {
 		t.Fatal("Sign did not return to commit.gpgsign=true after the commit")
 	}
+}
+
+func commitSignLastCommitCommands(t *testing.T, h *testHarness) []string {
+	t.Helper()
+	entries := activityEntries(h)
+	if len(entries) == 0 {
+		t.Fatal("no activity entries recorded for commit")
+	}
+	cmds, _ := entries[len(entries)-1].commands()
+	return commandLines(cmds)
+}
+
+func commitSignHasExactCmd(cmds []string, want string) bool {
+	for _, c := range cmds {
+		if c == want {
+			return true
+		}
+	}
+	return false
 }
 
 // The Signing Key dialog lists the keys of the repository's gpg, keeps the
@@ -785,5 +821,76 @@ func TestCommitSignKeyDialogRetryAndMissingStoredKey(t *testing.T) {
 	}
 	if log := commitSignLocalLog(t, logFile); !strings.Contains(log, "DEAD0000BEEF1111") {
 		t.Fatalf("fake gpg log did not receive persisted key ID:\n%s", log)
+	}
+}
+
+// Opening a repository spawns only the initial snapshot load worker on the
+// first frame; the commit template and commit.gpgsign read starts only once
+// that first snapshot load succeeds, and runs only once per repository open.
+func TestCommitTemplateReadStartsAfterInitialSnapshotLoad(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "ctpl-first-load")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	template := filepath.Join(t.TempDir(), "template.txt")
+	if err := os.WriteFile(template, []byte("# header\ndeferred template\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	repo.Git("config", "commit.template", template)
+	repo.Git("config", "commit.gpgsign", "true")
+
+	h := newTestApp(t)
+	h.queue.PauseWorkers()
+	h.openRepo(repo.StoreRepo())
+
+	// Only the snapshot load worker may exist after the opening frame.
+	h.queue.mu.Lock()
+	activeAfterOpen := h.queue.active
+	gatedAfterOpen := len(h.queue.gated)
+	h.queue.mu.Unlock()
+	if activeAfterOpen != 1 || gatedAfterOpen != 1 {
+		t.Fatalf("opening frame spawned %d active / %d gated workers, want exactly 1 (snapshot load only)", activeAfterOpen, gatedAfterOpen)
+	}
+
+	// Completing the initial snapshot load triggers the single defaults read.
+	loadWorker := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(loadWorker)
+	h.queue.RunNext(t)
+
+	h.queue.mu.Lock()
+	gatedAfterLoad := len(h.queue.gated)
+	h.queue.mu.Unlock()
+	if gatedAfterLoad != 1 {
+		t.Fatalf("after initial load completed, %d gated workers waiting, want 1 (commit box defaults read)", gatedAfterLoad)
+	}
+	if h.app.changesView.message != "" || h.app.changesView.signCommit {
+		t.Fatalf("defaults landed before defaults worker ran: message=%q sign=%v", h.app.changesView.message, h.app.changesView.signCommit)
+	}
+
+	defaultsWorker := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(defaultsWorker)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if got := h.app.changesView.message; got != "deferred template" {
+		t.Fatalf("seeded message = %q, want deferred template", got)
+	}
+	if info := commitSignCheckbox(t, h); !info.Checked {
+		t.Fatal("Sign checkbox did not pick up commit.gpgsign=true after defaults read")
+	}
+
+	// A subsequent Reload of the same repository generation does not start
+	// another defaults read.
+	h.queue.PauseWorkers()
+	h.app.session.Reload()
+	reloadWorker := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(reloadWorker)
+	h.queue.RunNext(t)
+	h.queue.mu.Lock()
+	gatedAfterReload := len(h.queue.gated)
+	h.queue.mu.Unlock()
+	h.queue.ResumeWorkers()
+	h.drain()
+	if gatedAfterReload != 0 {
+		t.Fatalf("Reload triggered %d extra worker(s), want 0 (defaults read runs once per repo generation)", gatedAfterReload)
 	}
 }

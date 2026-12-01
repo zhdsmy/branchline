@@ -137,6 +137,12 @@ type repoSession struct {
 	// of an operation that ran must end even when its user-facing result is
 	// dropped for a repository switch.
 	activity *activityLog
+
+	// onFirstLoad runs on the UI thread once per repository generation,
+	// right after the first snapshot load succeeds, so secondary
+	// per-repository reads start only once the repository is open and
+	// never spawn a second worker alongside the initial load.
+	onFirstLoad func()
 }
 
 func newRepoSession(post, spawn func(func()), openRepo func(store.Repo) *git.Repo) *repoSession {
@@ -307,6 +313,7 @@ func (s *repoSession) Reload() {
 				s.loadErr = redactSessionError(err)
 				return
 			}
+			firstLoad := !s.loaded
 			s.snapshot = snap
 			s.loaded = true
 			s.loadErr = nil
@@ -326,6 +333,9 @@ func (s *repoSession) Reload() {
 					s.capsLoaded = false
 					s.capsErr = snap.CapabilitiesErr
 				}
+			}
+			if firstLoad && s.onFirstLoad != nil {
+				s.onFirstLoad()
 			}
 		})
 	})

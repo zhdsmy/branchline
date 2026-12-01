@@ -313,7 +313,6 @@ func (a *app) resetChangesForRepo() {
 			s.signKey = meta.Local.GPGKey
 		}
 	}
-	a.readCommitBoxDefaults()
 	s.diff.Clear(a.session, changesDiffScope)
 	s.repoGen = a.session.Generation()
 	s.filter = ""
@@ -568,10 +567,11 @@ func (a *app) commitChanges() {
 	expectedHead := s.amendHead
 	signedOff := a.store != nil && a.store.Settings().SignedOffBy
 	options := git.CommitOptions{SignedOff: signedOff}
-	if s.signCommit {
+	switch {
+	case s.signCommit:
 		options.Sign = git.CommitSignYes
 		options.GPGKey = s.signKey
-	} else {
+	case s.signConfig:
 		options.Sign = git.CommitSignNo
 	}
 	a.session.doThen("Commit", func(repo *git.Repo) error {
