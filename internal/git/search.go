@@ -71,7 +71,7 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 	// expression spelling every case form out, because the C locale folds
 	// ASCII only. Pure-ASCII queries, match-case and regex searches and
 	// queries of uncased characters alone keep their original arguments.
-	fold := !o.MatchCase && !o.Regex && hasFoldableNonASCII(q)
+	fold := o.Field != SearchPath && !o.MatchCase && !o.Regex && hasFoldableNonASCII(q)
 	var folded string
 	if fold {
 		folded = foldedPattern(q)
