@@ -289,15 +289,11 @@ func TestCheckoutReadFailureDiscardAndCheckoutLoopbackSSH(t *testing.T) {
 }
 
 // Confirming Discard and Checkout of a sidebar branch checkout while the
-// retry's status re-read fails must report the error and discard nothing:
-// the dialog lists only the files the first attempt named, so re-validating
+// retry's status re-read fails reports the error and discards nothing: the
+// dialog lists only the files the first attempt named, so re-validating
 // before forcing the checkout is the one thing standing between the user
-// and losing edits the dialog never mentioned. This test currently fails
-// against the product as it is: the retry of a local branch checkout runs
-// nothing but git checkout -f, re-reading no state at all, so the forced
-// checkout discards whatever changed after the dialog opened — including
-// edits to files the dialog's list never named, which the plain CLI
-// reproduces in four commands.
+// and losing edits the dialog never mentioned — a regression test for the
+// unguarded retry that once ran git checkout -f with no read at all.
 func TestCheckoutReadFailureDiscardAndCheckoutBranchLocal(t *testing.T) {
 	repo := checkoutBlockedFixture(t, "crf-discard-branch")
 	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
@@ -320,5 +316,108 @@ func TestCheckoutReadFailureDiscardAndCheckoutBranchLocal(t *testing.T) {
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); got != head {
 		t.Fatalf("HEAD after the refused discard and checkout = %q, want %q — the checkout must not have run", got, head)
 	}
-	assertFileBytes(t, repo, "shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\n")
+	assertFileBytes(t, repo, "shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
+}
+
+// Over loopback SSH the guarded retry protects the branch checkout the same
+// way: the failed status re-read surfaces as the error and the server
+// repository keeps HEAD, the branch and the local edit exactly as they were.
+func TestCheckoutReadFailureDiscardAndCheckoutBranchLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	repoDir := repo.Path
+
+	srv.WriteFile(t, repoDir, "shared.txt", []byte("l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n"))
+	srv.RunGit(t, repoDir, "add", "--", "shared.txt")
+	srv.RunGit(t, repoDir, "commit", "-q", "-m", "add shared")
+	srv.RunGit(t, repoDir, "checkout", "-q", "-b", "feature")
+	srv.WriteFile(t, repoDir, "shared.txt", []byte("l1\nl2\nl3\nl4\nl5\nfeature-l6\nl7\nl8\n"))
+	srv.RunGit(t, repoDir, "add", "--", "shared.txt")
+	srv.RunGit(t, repoDir, "commit", "-q", "-m", "feature edits line six")
+	srv.RunGit(t, repoDir, "checkout", "-q", "main")
+	head := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD"))
+	srv.WriteFile(t, repoDir, "shared.txt", []byte("dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n"))
+
+	h := newTestApp(t, repo)
+	closeSync(t, h)
+	selectRepo(t, h, repo)
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+
+	doubleClickCheckout(t, h, "feature")
+	assertCheckoutBlockedPanel(t, h, "feature", []string{"shared.txt"}, nil)
+
+	injected := fmt.Errorf("injected SSH status read failure")
+	installFailFirstExecutor(t, h, isStatusCommand, injected)
+	chooseDiscardAndConfirm(t, h)
+
+	assertRepoErrorShown(t, h, "reading the repository state failed")
+	if got := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "--abbrev-ref", "HEAD")); got != "main" {
+		t.Fatalf("server branch after the refused discard and checkout = %q, want main", got)
+	}
+	if got := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD")); got != head {
+		t.Fatalf("server HEAD after the refused discard and checkout = %q, want %q — the checkout must not have run", got, head)
+	}
+	if got := string(srv.ReadFile(t, repoDir, "shared.txt")); got != "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n" {
+		t.Fatalf("server shared.txt overwritten despite the refused retry: %q", got)
+	}
+}
+
+// A merge started externally while the checkout-blocked dialog is open stops
+// Discard and Checkout: the retry's re-validation reports the operation in
+// progress, and the merge state, the conflicted file and the local edit stay
+// exactly as the merge left them.
+func TestCheckoutReadFailureDiscardAndCheckoutBranchMergeInProgress(t *testing.T) {
+	repo := newGitRepo(t, "crf-discard-merge")
+	repo.CommitFile("shared.txt", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n", "add shared")
+	repo.CommitFile("c.txt", "base\n", "add c")
+	repo.CheckoutNewBranch("feature")
+	repo.CommitFile("shared.txt", "l1\nl2\nl3\nl4\nl5\nfeature-l6\nl7\nl8\n", "feature edits line six")
+	repo.Checkout("main")
+	// side diverges on c.txt so merging it conflicts there alone; shared.txt is
+	// identical on side and main, so the merge is not stopped by the dirty file.
+	repo.CheckoutNewBranch("side")
+	repo.CommitFile("c.txt", "side\n", "side edit")
+	repo.Checkout("main")
+	repo.CommitFile("c.txt", "main\n", "main edit")
+	repo.WriteFile("shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	doubleClickCheckout(t, h, "feature")
+	assertCheckoutBlockedPanel(t, h, "feature", []string{"shared.txt"}, nil)
+
+	// The merge starts while the dialog waits, exactly what the re-validation
+	// exists to catch.
+	if out, err := tryGitCommand(repo.Path(), "merge", "--no-edit", "side"); err == nil {
+		t.Fatalf("conflicting merge unexpectedly succeeded: %s", out)
+	}
+	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	conflicted := readWorktreeFile(t, repo, "c.txt")
+	if !strings.Contains(conflicted, "<<<<<<< HEAD") {
+		t.Fatalf("fixture: c.txt carries no conflict markers: %q", conflicted)
+	}
+
+	chooseDiscardAndConfirm(t, h)
+
+	assertRepoErrorShown(t, h, "a merge is in progress")
+	if got := currentBranch(t, repo); got != "main" {
+		t.Fatalf("branch after the refused discard and checkout = %q, want main", got)
+	}
+	if got := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD after the refused discard and checkout = %q, want %q — the merge must be undisturbed", got, head)
+	}
+	if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); err != nil {
+		t.Fatalf("MERGE_HEAD gone after the refused retry: %v\n%s", err, out)
+	}
+	if got := readWorktreeFile(t, repo, "c.txt"); got != conflicted {
+		t.Fatalf("conflicted c.txt disturbed by the refused retry: before %q after %q", conflicted, got)
+	}
+	unmerged := repo.Git("ls-files", "-u", "--", "c.txt")
+	if strings.Count(unmerged, "c.txt") != 3 {
+		t.Fatalf("c.txt no longer unmerged in three stages: %q", unmerged)
+	}
+	assertFileBytes(t, repo, "shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
 }
