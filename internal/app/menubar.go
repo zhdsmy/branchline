@@ -28,6 +28,7 @@ const (
 	menuIDQuickStash         = "menu.repository.quick-stash"
 	menuIDNewBranch          = "menu.repository.new-branch"
 	menuIDNewTag             = "menu.repository.new-tag"
+	menuIDApplyPatch         = "menu.repository.apply-patch"
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
@@ -174,6 +175,12 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 				}
 			})},
 			mygo.Separator(),
+			{ID: menuIDApplyPatch, Label: "Apply Patch…", Click: click(func(a *app) {
+				if a.session.HasRepo() {
+					a.startPatchPicking()
+				}
+			})},
+			mygo.Separator(),
 			{ID: menuIDShowInFinder, Label: "Show in Finder", Accelerator: "Ctrl+CmdOrCtrl+O", Click: click(func(a *app) {
 				a.showActiveInFinder()
 			})},
@@ -275,6 +282,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDQuickStash:         a.quickStashEnabled(),
 		menuIDNewBranch:          createOK,
 		menuIDNewTag:             createOK,
+		menuIDApplyPatch:         hasRepo,
 		menuIDShowInFinder:       hasRepo,
 		menuIDOpenInTerminal:     hasRepo,
 		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
