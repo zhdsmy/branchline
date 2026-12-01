@@ -287,3 +287,38 @@ func TestCheckoutReadFailureDiscardAndCheckoutLoopbackSSH(t *testing.T) {
 		t.Fatalf("server stash list after the refused retry = %q, want empty", out)
 	}
 }
+
+// Confirming Discard and Checkout of a sidebar branch checkout while the
+// retry's status re-read fails must report the error and discard nothing:
+// the dialog lists only the files the first attempt named, so re-validating
+// before forcing the checkout is the one thing standing between the user
+// and losing edits the dialog never mentioned. This test currently fails
+// against the product as it is: the retry of a local branch checkout runs
+// nothing but git checkout -f, re-reading no state at all, so the forced
+// checkout discards whatever changed after the dialog opened — including
+// edits to files the dialog's list never named, which the plain CLI
+// reproduces in four commands.
+func TestCheckoutReadFailureDiscardAndCheckoutBranchLocal(t *testing.T) {
+	repo := checkoutBlockedFixture(t, "crf-discard-branch")
+	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	doubleClickCheckout(t, h, "feature")
+	assertCheckoutBlockedPanel(t, h, "feature", []string{"shared.txt"}, nil)
+
+	injected := fmt.Errorf("injected status read failure")
+	installFailFirstExecutor(t, h, isStatusCommand, injected)
+	chooseDiscardAndConfirm(t, h)
+
+	assertRepoErrorShown(t, h, "reading the repository state failed")
+	if got := currentBranch(t, repo); got != "main" {
+		t.Fatalf("branch after the refused discard and checkout = %q, want main", got)
+	}
+	if got := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD after the refused discard and checkout = %q, want %q — the checkout must not have run", got, head)
+	}
+	assertFileBytes(t, repo, "shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\n")
+}
