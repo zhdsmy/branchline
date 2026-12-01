@@ -246,4 +246,3 @@ func TestConfiguredLinuxActivityFetchPush(t *testing.T) {
 		t.Fatalf("the fetch record's output does not name the fetched branch; output=%q", fetchOutput)
 	}
 }
-

@@ -24,14 +24,14 @@ const (
 // operation's workers, so a running entry already shows the commands that
 // finished; the entry's own fields are written on the UI thread alone.
 type activityEntry struct {
-	repo    string
-	label   string
-	start   time.Time
-	end     time.Time
-	err     string
-	done    bool
-	seq     int
-	log     *git.CommandLog
+	repo  string
+	label string
+	start time.Time
+	end   time.Time
+	err   string
+	done  bool
+	seq   int
+	log   *git.CommandLog
 }
 
 // status reads the entry's state as the interface speaks it.

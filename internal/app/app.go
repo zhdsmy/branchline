@@ -65,10 +65,10 @@ type app struct {
 	// no window: both are set when the window opens and cleared by the
 	// window's OnClosed callback. The Activity window pair follows the same
 	// contract.
-	settingsWin   *mygo.Window
-	settingsOpen  bool
-	activityWin   *mygo.Window
-	activityOpen  bool
+	settingsWin  *mygo.Window
+	settingsOpen bool
+	activityWin  *mygo.Window
+	activityOpen bool
 
 	toast string
 

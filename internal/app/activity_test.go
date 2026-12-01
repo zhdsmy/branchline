@@ -739,7 +739,7 @@ func TestActivityDurationFormat(t *testing.T) {
 	base := time.Date(2025, 5, 15, 10, 30, 0, 0, time.UTC)
 	fixedActivityClock(h, base)
 	e := l.begin("repo", "Op")
-	if got := formatActivityDuration(e.duration(base.Add(2*time.Second))); got != "2s" {
+	if got := formatActivityDuration(e.duration(base.Add(2 * time.Second))); got != "2s" {
 		t.Fatalf("running duration = %q, want 2s", got)
 	}
 	l.finishEntry(e, nil)
@@ -820,5 +820,38 @@ func TestActivityLocalCloneRecordsCommands(t *testing.T) {
 	tt := newActivityTester(t, h)
 	if !tt.HasText("$ git clone ") {
 		t.Fatalf("the window does not show the clone command; texts=%q", tt.Texts())
+	}
+}
+
+// Commands the log's bounds drop still surface in the window as a count of
+// what is missing, so a user never reads a truncated operation as complete.
+func TestActivityDroppedCommandsShown(t *testing.T) {
+	h := newTestApp(t)
+	installActivityHooks(h)
+
+	l := h.app.session.activity
+	entry := l.begin("repo", "Op")
+	for i := 0; i < 70; i++ {
+		entry.log.Record([]string{"rev-parse", "HEAD"}, nil, "", nil)
+	}
+	l.finishEntry(entry, nil)
+
+	cmds, dropped := entry.commands()
+	if dropped == 0 {
+		t.Fatalf("setup: the log dropped nothing after 70 records (kept %d)", len(cmds))
+	}
+	tt := newActivityTester(t, h)
+	want := "more command"
+	if !tt.HasText(want) {
+		t.Fatalf("the window does not report dropped commands; texts=%q", tt.Texts())
+	}
+	found := false
+	for _, text := range tt.Texts() {
+		if strings.Contains(text, "not recorded") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no not-recorded notice in the window; texts=%q", tt.Texts())
 	}
 }
