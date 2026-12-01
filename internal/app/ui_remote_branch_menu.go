@@ -414,8 +414,9 @@ func (a *app) submitRemoteBranchDelete() {
 	syncSt.syncErr = ""
 	a.session.ClearActionErr()
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Deleting remote branch", func(*git.Repo) error {
+	if !a.session.doThen("Deleting remote branch", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		return deleteRemoteBranchWithGuard(repo, remote, branch, expectOID)
 	}, func(err error) {
 		if dropIfStale(a, gen) {

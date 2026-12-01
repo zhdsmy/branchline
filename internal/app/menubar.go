@@ -17,6 +17,7 @@ const (
 	menuIDLocalChanges       = "menu.view.local-changes"
 	menuIDHistory            = "menu.view.history"
 	menuIDRefresh            = "menu.view.refresh"
+	menuIDActivity           = "menu.view.activity"
 	menuIDFetch              = "menu.repository.fetch"
 	menuIDQuickFetch         = "menu.repository.quick-fetch"
 	menuIDPull               = "menu.repository.pull"
@@ -51,9 +52,9 @@ const (
 // on top of the open one is exactly what the gate exists to refuse. The
 // click gate reads the same source as the enabled state — a dialog counted
 // in the last frame of the main window, applied to exactly the items
-// menuBarEnabledStates manages — so the two never disagree. Settings… is
-// exempt: the Settings window is not part of the main window, and the Edit
-// menu stays live for copying out of a dialog's text fields.
+// menuBarEnabledStates manages — so the two never disagree. Settings… and
+// Activity are exempt: their windows are not part of the main window, and
+// the Edit menu stays live for copying out of a dialog's text fields.
 //
 // The enabled state of the managed items is not decided here: the items
 // start enabled, and the per-frame syncMenuBarEnabled applies the real
@@ -116,6 +117,9 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			mygo.Separator(),
 			{ID: menuIDRefresh, Label: "Refresh", Accelerator: "CmdOrCtrl+R", Click: click(func(a *app) {
 				a.session.Reload()
+			})},
+			{ID: menuIDActivity, Label: "Activity", Accelerator: "Alt+CmdOrCtrl+A", Click: click(func(a *app) {
+				a.openActivity()
 			})},
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen},
@@ -246,9 +250,9 @@ func (a *app) menuOpenInEditorEnabled() bool {
 // sits: a frame that drew a dialog disables every managed item, so nothing
 // a menu click would do — opening a second dialog over the first, starting
 // a git operation, moving the page under the dialog — runs while one is
-// open. Settings… is no entry of the table on purpose: the Settings window
-// is not part of the main window the gate watches, and opening it never
-// conflicts with a dialog.
+// open. Settings… and Activity are no entries of the table on purpose:
+// their windows are not part of the main window the gate watches, and
+// opening either never conflicts with a dialog.
 func (a *app) menuBarEnabledStates() map[string]bool {
 	syncOK := a.syncActionsEnabled()
 	createOK := a.menuCreateEnabled()

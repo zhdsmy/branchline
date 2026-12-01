@@ -98,8 +98,9 @@ func (a *app) runBranchBatchAction(label string, work func(repo *git.Repo) (stri
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen(label, func(*git.Repo) error {
+	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := work(repo)
 		return noted(note, err)
 	}, func(err error) {

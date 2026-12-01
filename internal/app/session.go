@@ -130,6 +130,13 @@ type repoSession struct {
 	busy      bool
 	busyLabel string
 	actionErr error
+
+	// activity is the application's record of write operations. doThen opens
+	// one entry per write on the UI thread and closes it in the completion
+	// callback — before the repository-generation check, because the record
+	// of an operation that ran must end even when its user-facing result is
+	// dropped for a repository switch.
+	activity *activityLog
 }
 
 func newRepoSession(post, spawn func(func()), openRepo func(store.Repo) *git.Repo) *repoSession {
@@ -149,6 +156,7 @@ func newRepoSession(post, spawn func(func()), openRepo func(store.Repo) *git.Rep
 		readSeq:          map[string]uint64{},
 		readCancels:      map[string]*readCancel{},
 		commitGraphTried: map[string]bool{},
+		activity:         newActivityLog(),
 	}
 }
 
@@ -460,11 +468,25 @@ func (s *repoSession) do(label string, fn func(*git.Repo) error) bool {
 // the write completes (only if the session is still on the same repository).
 // Reload is scheduled before after runs; after must not assume the reload has
 // already finished.
+//
+// Every write opens one Activity entry on the UI thread, and fn receives a
+// copy of the session repository whose Git invocations record into it. The
+// entry closes in the completion callback before the repository-generation
+// check: an operation whose user-facing completion a repository switch drops
+// still ran, so its record ends with the outcome instead of staying open.
 func (s *repoSession) doThen(label string, fn func(*git.Repo) error, after func(error)) bool {
 	if !s.hasRepo || s.repo == nil || fn == nil || s.busy {
 		return false
 	}
-	repo := s.repo
+	entry := s.activity.begin(s.meta.Name, label)
+	// A repository already carrying a command log — a test observing every
+	// Git invocation through its own log — keeps it: replacing the binding
+	// would hide the write's commands from that log. Production repositories
+	// never carry one, so the entry's own log is what binds there.
+	if existing := s.repo.CommandLog(); existing != nil {
+		entry.log = existing
+	}
+	repo := s.repo.WithCommandLog(entry.log)
 	repoGen := s.repoGen
 	// Advance loadGen so an in-flight read started before this write cannot
 	// publish pre-mutation state while or after the write runs.
@@ -477,6 +499,7 @@ func (s *repoSession) doThen(label string, fn func(*git.Repo) error, after func(
 	s.spawn(func() {
 		err := fn(repo)
 		s.post(func() {
+			s.activity.finishEntry(entry, err)
 			if s.repoGen != repoGen {
 				return
 			}
