@@ -117,9 +117,9 @@ func (r *Repo) SetLocalUser(name, email string) error {
 	return nil
 }
 
-// CommitTemplate returns the text of git's commit.template, empty when
+// commitTemplatePath is where git's commit.template points, empty when
 // none is set.
-func (r *Repo) CommitTemplate() (string, error) {
+func (r *Repo) commitTemplatePath() (string, error) {
 	out, err := r.run(quick, "config", "--path", "--get", "commit.template")
 	if ExitCode(err) == 1 {
 		return "", nil
@@ -127,9 +127,15 @@ func (r *Repo) CommitTemplate() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := strings.TrimSpace(string(out))
-	if path == "" {
-		return "", nil
+	return strings.TrimSpace(string(out)), nil
+}
+
+// CommitTemplate returns the text of git's commit.template, empty when
+// none is set.
+func (r *Repo) CommitTemplate() (string, error) {
+	path, err := r.commitTemplatePath()
+	if err != nil || path == "" {
+		return "", err
 	}
 	return r.Script("cat -- " + ShellQuote(path))
 }
@@ -179,9 +185,18 @@ func StripCommitTemplate(text, commentChar string) string {
 // when the template is set but cannot be read, and the processed text
 // otherwise. An empty result with no error means the template holds only
 // comments, and there is nothing to seed the message with.
+//
+// A failing configuration lookup is not an error here: git itself could
+// not say whether a template is set at all, so the answer is the same
+// empty one an unset template gives. Only a template that is set and then
+// cannot be read — a missing or unreadable file — reports its error.
 func (r *Repo) CommitTemplateText() (string, error) {
-	raw, err := r.CommitTemplate()
-	if err != nil || raw == "" {
+	path, err := r.commitTemplatePath()
+	if err != nil || path == "" {
+		return "", nil
+	}
+	raw, err := r.Script("cat -- " + ShellQuote(path))
+	if err != nil {
 		return "", err
 	}
 	return StripCommitTemplate(raw, r.commentChar()), nil

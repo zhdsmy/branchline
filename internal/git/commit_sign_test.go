@@ -211,6 +211,24 @@ func TestCommitSignTemplateMissingFile(t *testing.T) {
 	}
 }
 
+// A configuration git cannot answer at all — here a corrupt one — is no
+// template error: there is no telling whether a template is set, so the
+// answer is the unset one, silently.
+func TestCommitSignTemplateBrokenConfigSilent(t *testing.T) {
+	dir, _ := initCommittedLocal(t, "csign-template-brokencfg")
+	r := localRepo(dir)
+	if err := os.WriteFile(filepath.Join(dir, ".git", "config"), []byte("[broken\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text, err := r.CommitTemplateText()
+	if err != nil {
+		t.Fatalf("a broken configuration surfaced as a template error: %v", err)
+	}
+	if text != "" {
+		t.Fatalf("a broken configuration produced template text %q", text)
+	}
+}
+
 // The same strip runs over a loopback SSH connection: the template file is
 // the server's, and the processing answers the same text.
 func TestCommitSignTemplateLoopbackSSH(t *testing.T) {
