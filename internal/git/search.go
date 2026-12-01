@@ -2,8 +2,11 @@ package git
 
 import (
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SearchField is what a commit search looks at.
@@ -24,7 +27,10 @@ type SearchOptions struct {
 	// Regex takes the query as a regular expression; otherwise it is
 	// matched as written.
 	Regex bool
-	// MatchCase keeps the search case-sensitive.
+	// MatchCase keeps the search case-sensitive. With it off, a non-regex
+	// message, author or content search folds Unicode letters; a regex or
+	// path search folds ASCII letters only, as git's own case folding does
+	// under the C locale every command here runs with.
 	MatchCase bool
 	// Revs are where the search starts, every branch, remote branch and
 	// tag when empty.
@@ -57,20 +63,41 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 	}
 	args := []string{"log", "--topo-order", "--decorate=short", "--format=" + logFormat}
 	var paths []string
-	switch o.Field {
-	case SearchHash:
+	if o.Field == SearchHash {
 		return r.searchHash(strings.ToLower(q), o.Revs, o.Paths, o.Skip, limit)
+	}
+	// With case folding on and the query not a regex, one non-ASCII letter
+	// with case forms rewrites the whole query as an extended regular
+	// expression spelling every case form out, because the C locale folds
+	// ASCII only. Pure-ASCII queries, match-case and regex searches and
+	// queries of uncased characters alone keep their original arguments.
+	fold := !o.MatchCase && !o.Regex && hasFoldableNonASCII(q)
+	var folded string
+	if fold {
+		folded = foldedPattern(q)
+	}
+	switch o.Field {
 	case SearchAuthor:
-		args = append(args, "--author="+q)
+		if fold {
+			args = append(args, "--author="+folded)
+		} else {
+			args = append(args, "--author="+q)
+		}
 	case SearchContent:
 		switch {
 		case o.Occurrences:
-			args = append(args, "-S"+q)
-			if o.Regex {
-				args = append(args, "--pickaxe-regex")
+			if fold {
+				args = append(args, "-S"+folded, "--pickaxe-regex")
+			} else {
+				args = append(args, "-S"+q)
+				if o.Regex {
+					args = append(args, "--pickaxe-regex")
+				}
 			}
 		case o.Regex:
 			args = append(args, "-G"+q)
+		case fold:
+			args = append(args, "-G"+folded)
 		default:
 			args = append(args, "-G"+regexQuote(q))
 		}
@@ -81,13 +108,17 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 			paths = []string{":(glob,icase)**/*" + escapeGlobPath(q) + "*"}
 		}
 	default:
-		args = append(args, "--grep="+q)
+		if fold {
+			args = append(args, "--grep="+folded)
+		} else {
+			args = append(args, "--grep="+q)
+		}
 	}
 	if o.Field != SearchPath && o.Field != SearchContent {
-		if !o.Regex {
-			args = append(args, "--fixed-strings")
-		} else {
+		if o.Regex || fold {
 			args = append(args, "--extended-regexp")
+		} else {
+			args = append(args, "--fixed-strings")
 		}
 	}
 	if !o.MatchCase && o.Field != SearchPath {
@@ -392,6 +423,80 @@ func regexQuote(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// hasFoldableNonASCII reports whether s holds a non-ASCII character with
+// another case form, the condition under which a case-insensitive search
+// folds beyond what the C locale does for git.
+func hasFoldableNonASCII(s string) bool {
+	for _, r := range s {
+		if r > unicode.MaxASCII && unicode.SimpleFold(r) != r {
+			return true
+		}
+	}
+	return false
+}
+
+// foldedPattern rewrites q as an extended regular expression whose letter
+// alternatives spell out every case form, so a byte-oriented match under the
+// C locale folds case the way a Unicode-aware one would: the query as typed
+// matches exactly the strings a case-insensitive reader expects. A letter
+// whose case forms are all ASCII becomes a bracket expression of them, one
+// with a non-ASCII form — é, but also k, whose forms include the Kelvin
+// sign — becomes an alternation group, because a byte-oriented regular
+// expression cannot hold a multi-byte character inside a bracket. Every
+// other byte is quoted as regexQuote writes it, invalid UTF-8 passed through
+// verbatim.
+func foldedPattern(q string) string {
+	var b strings.Builder
+	for i := 0; i < len(q); {
+		r, size := utf8.DecodeRuneInString(q[i:])
+		i += size
+		orbit := caseOrbit(r)
+		if len(orbit) == 1 {
+			if strings.ContainsRune(`\.+*?()|[]{}^$`, r) {
+				b.WriteByte('\\')
+			}
+			b.WriteString(q[i-size : i])
+			continue
+		}
+		ascii := true
+		for _, c := range orbit {
+			if c > unicode.MaxASCII {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			b.WriteByte('[')
+			for _, c := range orbit {
+				b.WriteRune(c)
+			}
+			b.WriteByte(']')
+		} else {
+			b.WriteByte('(')
+			for j, c := range orbit {
+				if j > 0 {
+					b.WriteByte('|')
+				}
+				b.WriteRune(c)
+			}
+			b.WriteByte(')')
+		}
+	}
+	return b.String()
+}
+
+// caseOrbit is every case form of r, ordered by code point: a letter with
+// no other case form or a character without case at all is an orbit of one,
+// left out of the folding entirely.
+func caseOrbit(r rune) []rune {
+	orbit := []rune{r}
+	for c := unicode.SimpleFold(r); c != r; c = unicode.SimpleFold(c) {
+		orbit = append(orbit, c)
+	}
+	slices.Sort(orbit)
+	return orbit
 }
 
 // Authors lists the names and emails of the authors of the history, for
