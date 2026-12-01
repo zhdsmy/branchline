@@ -37,7 +37,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 6656
+	screenshotMaxSizeKiB = 7040
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -115,6 +115,7 @@ func screenshotStates() []screenshotState {
 	return []screenshotState{
 		{name: "changes-diff", setup: setupScreenshotChangesDiff},
 		{name: "changes-tree", setup: setupScreenshotChangesTree},
+		{name: "diff-image", setup: setupScreenshotDiffImage},
 		{name: "history-detail", setup: setupScreenshotHistoryDetail},
 		{name: "history-tree", setup: setupScreenshotHistoryTree},
 		{name: "refs-sidebar", setup: setupScreenshotRefsSidebar},
@@ -1082,8 +1083,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 48 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 48", len(entries))
+	if len(entries) != 50 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 50", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
