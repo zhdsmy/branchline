@@ -101,6 +101,7 @@ func (a *app) commitContextMenu(m *ui.Menu, cm git.Commit) {
 	if m.Item("Compare to Local Changes").Disabled(compareLocalDisabled).Chosen() {
 		a.startHistoryCompareLocal(cm)
 	}
+	a.savePatchMenuItem(m, cm)
 	a.copyCommitMenuItems(m, cm)
 }
 
