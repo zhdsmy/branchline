@@ -557,3 +557,136 @@ func TestPatchExportLoopbackSSH(t *testing.T) {
 		t.Fatalf("missing the success toast; texts=%q", h.ui.Texts())
 	}
 }
+
+// Saving over an existing file preserves its permission bits instead of
+// widening a private 0600 file to 0644, while a brand-new patch file is
+// created with mode 0644.
+func TestPatchExportPreservesExistingFileMode(t *testing.T) {
+	repo := newGitRepo(t, "patch-export-mode")
+	c1 := repo.CommitFile("f.txt", "v1\n", "add f v1")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	dir := t.TempDir()
+	existing := filepath.Join(dir, "private.patch")
+	if err := os.WriteFile(existing, []byte("old\n"), 0o600); err != nil {
+		t.Fatalf("write existing private file: %v", err)
+	}
+	if err := os.Chmod(existing, 0o600); err != nil {
+		t.Fatalf("chmod existing private file: %v", err)
+	}
+
+	exportPatchTo(t, h, c1, "add f v1", existing)
+	info, err := os.Stat(existing)
+	if err != nil {
+		t.Fatalf("stat overwritten file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("overwritten patch mode = %04o, want preserved 0600", perm)
+	}
+	if got, want := readFileString(t, existing), gitShowEmail(t, repo.Path(), c1); got != want {
+		t.Fatalf("overwritten patch content does not match CLI")
+	}
+
+	fresh := filepath.Join(dir, "fresh.patch")
+	exportPatchTo(t, h, c1, "add f v1", fresh)
+	info, err = os.Stat(fresh)
+	if err != nil {
+		t.Fatalf("stat fresh file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o644 {
+		t.Fatalf("new patch mode = %04o, want 0644", perm)
+	}
+}
+
+// Switching repositories while the system save panel is open discards the
+// pending export: the new repository runs no git show and no file is written.
+func TestPatchExportRepoSwitchDuringPickerDropsExport(t *testing.T) {
+	repoA := newGitRepo(t, "patch-export-repo-a")
+	cA := repoA.CommitFile("a.txt", "a\n", "commit in a")
+	repoB := newGitRepo(t, "patch-export-repo-b")
+	repoB.CommitFile("b.txt", "b\n", "commit in b")
+
+	h := newTestApp(t, repoA.StoreRepo(), repoB.StoreRepo())
+	openHistoryPage(t, h, repoA.StoreRepo())
+
+	path := filepath.Join(t.TempDir(), "switched.patch")
+	installPatchSavePicker(t, func() (string, error) { return path, nil })
+
+	h.queue.PauseWorkers()
+	chooseSaveAsPatch(t, h, cA, "commit in a")
+	pickerWorker := h.queue.WaitWorker(t)
+
+	// Switch to repo B while repo A's save panel is still open. Keep workers
+	// paused so repo B's initial Reload waits until the counter wraps repo B's
+	// executor without racing.
+	h.openRepo(repoB.StoreRepo())
+	reloadB := h.queue.WaitWorker(t)
+	countingB := installPatchShowCounter(t, h)
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(reloadB)
+	h.queue.ReleaseWorker(pickerWorker)
+	h.drain()
+
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("export from old repository wrote %s after repo switch: err=%v", path, err)
+	}
+	if n := countingB.count(); n != 0 {
+		t.Fatalf("repo switch export ran git show %d times on the new repository, want 0", n)
+	}
+}
+
+// When a second export targets the same destination path while an earlier
+// export's local write is still queued, the older write is superseded and
+// never overwrites the newer commit's patch file.
+func TestPatchExportSupersedeSamePathKeepsNewerCommit(t *testing.T) {
+	repo := newGitRepo(t, "patch-export-supersede")
+	c1 := repo.CommitFile("one.txt", "one\n", "first commit")
+	c2 := repo.CommitFile("two.txt", "two\n", "second commit")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	path := filepath.Join(t.TempDir(), "shared.patch")
+	installPatchSavePicker(t, func() (string, error) { return path, nil })
+
+	h.queue.PauseWorkers()
+	chooseSaveAsPatch(t, h, c1, "first commit")
+	pick1 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(pick1)
+	h.queue.RunNext(t) // posts exportPatch(c1, path) -> starts sessionRead
+	read1 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(read1)
+	h.queue.RunNext(t) // sessionRead done -> spawns local write worker for c1
+	write1 := h.queue.WaitWorker(t)
+
+	// Before c1's write runs, export c2 to the exact same path and finish it.
+	chooseSaveAsPatch(t, h, c2, "second commit")
+	pick2 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(pick2)
+	h.queue.RunNext(t)
+	read2 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(read2)
+	h.queue.RunNext(t)
+	write2 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(write2)
+	h.queue.RunNext(t)
+	h.ui.Frame()
+
+	// Now release c1's superseded write worker: it must not overwrite c2.
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(write1)
+	h.drain()
+
+	got := readFileString(t, path)
+	want := gitShowEmail(t, repo.Path(), c2)
+	if got != want {
+		t.Fatalf("superseded older export overwrote the newer commit's patch\ngot head:  %q\nwant head: %q",
+			firstLine(got), firstLine(want))
+	}
+	if !h.ui.HasText("Saved shared.patch") {
+		t.Fatalf("missing the success toast; texts=%q", h.ui.Texts())
+	}
+}

@@ -1,14 +1,51 @@
 package app
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
+
+// errPatchExportSuperseded marks a local write skipped because a newer export
+// targeting the same path superseded it before rename.
+var errPatchExportSuperseded = errors.New("patch export superseded")
+
+// patchExportUIState coordinates concurrent local writes of Save as Patch:
+// latest tracks the newest export sequence per cleaned destination path so a
+// superseded export never overwrites a newer one, and ioMu serializes the
+// background writes without ever blocking the UI thread.
+type patchExportUIState struct {
+	seqMu  sync.Mutex
+	latest map[string]uint64
+	ioMu   sync.Mutex
+}
+
+func patchExportUI(a *app) *patchExportUIState {
+	return featureState(a, func() *patchExportUIState {
+		return &patchExportUIState{latest: map[string]uint64{}}
+	})
+}
+
+func (st *patchExportUIState) nextSeq(key string) uint64 {
+	st.seqMu.Lock()
+	defer st.seqMu.Unlock()
+	seq := st.latest[key] + 1
+	st.latest[key] = seq
+	return seq
+}
+
+func (st *patchExportUIState) isLatest(key string, seq uint64) bool {
+	st.seqMu.Lock()
+	defer st.seqMu.Unlock()
+	return st.latest[key] == seq
+}
 
 // savePatchPathFn shows the system save panel for Save as Patch and returns
 // the chosen path, or "" when the user cancels. It is a package-level
@@ -42,6 +79,7 @@ func (a *app) savePatchMenuItem(m *ui.Menu, cm git.Commit) {
 func (a *app) startPatchExport(cm git.Commit) {
 	win := a.win
 	pick := savePatchPathFn
+	repoGen := a.session.Generation()
 	opts := mygo.SaveDialogOptions{
 		Parent:      win,
 		Title:       "Save as Patch",
@@ -54,34 +92,59 @@ func (a *app) startPatchExport(cm git.Commit) {
 			return
 		}
 		a.post(func() {
+			if a.session.Generation() != repoGen {
+				return
+			}
 			a.exportPatch(cm.Hash, path)
 		})
 	})
 }
 
 // exportPatch reads the mailbox patch of hash in the background and writes
-// it to path on this Mac, toasting the outcome. The write happens inside the
-// read's worker, only after the read succeeded, so a failing git never
-// creates or truncates the target. The scope keys on the target path: a
-// second export to the same path supersedes the first instead of interleaving
-// writes with it, while exports to different paths run independently.
+// it to path on this Mac, toasting the outcome. The read runs through
+// sessionRead without touching disk, so a canceled, superseded or
+// repo-switched read never writes anything. Once the read succeeds on the UI
+// thread, the local write runs serialized against other exports and checks
+// the target path's sequence before creating the temporary file and before
+// renaming, so an older export never overwrites a newer one to the same path
+// and every completed write or failure reports its toast.
 func (a *app) exportPatch(hash, path string) {
-	scope := "patch-export:" + path
-	sessionRead(a.session, scope, func(repo *git.Repo) (struct{}, error) {
-		patch, err := repo.FormatPatch(hash)
+	st := patchExportUI(a)
+	key := filepath.Clean(path)
+	seq := st.nextSeq(key)
+	scope := "patch-export:" + key
+	sessionRead(a.session, scope, func(repo *git.Repo) (string, error) {
+		return repo.FormatPatch(hash)
+	}, func(patch string, err error) {
 		if err != nil {
-			return struct{}{}, err
-		}
-		if err := writePatchFile(path, patch); err != nil {
-			return struct{}{}, err
-		}
-		return struct{}{}, nil
-	}, func(_ struct{}, err error) {
-		if err != nil {
-			a.toast = "Cannot save patch: " + err.Error()
+			a.toast = "Cannot save patch: " + strings.TrimSpace(git.RedactText(err.Error()))
 			return
 		}
-		a.toast = "Saved " + filepath.Base(path)
+		if !st.isLatest(key, seq) {
+			return
+		}
+		a.spawn(func() {
+			st.ioMu.Lock()
+			var writeErr error
+			if !st.isLatest(key, seq) {
+				writeErr = errPatchExportSuperseded
+			} else {
+				writeErr = writePatchFile(path, patch, func() bool {
+					return st.isLatest(key, seq)
+				})
+			}
+			st.ioMu.Unlock()
+			if errors.Is(writeErr, errPatchExportSuperseded) {
+				return
+			}
+			a.post(func() {
+				if writeErr != nil {
+					a.toast = "Cannot save patch: " + strings.TrimSpace(git.RedactText(writeErr.Error()))
+					return
+				}
+				a.toast = "Saved " + filepath.Base(path)
+			})
+		})
 	})
 }
 
@@ -89,9 +152,15 @@ func (a *app) exportPatch(hash, path string) {
 // temporary file in the same directory first and is renamed over the target
 // only once it is complete, so a write failing halfway never leaves half a
 // patch behind and the target keeps its previous content until the rename.
-// Any failure removes the temporary file.
-func writePatchFile(path, patch string) error {
+// Replacing an existing regular file keeps its permission bits instead of
+// widening them; a new file is created with mode 0644. Any failure or
+// superseding export removes the temporary file.
+func writePatchFile(path, patch string, stillCurrent func() bool) error {
 	dir := filepath.Dir(path)
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		perm = info.Mode().Perm()
+	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return err
@@ -109,12 +178,15 @@ func writePatchFile(path, patch string) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		_ = tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
+	}
+	if stillCurrent != nil && !stillCurrent() {
+		return errPatchExportSuperseded
 	}
 	if err := os.Rename(tmpName, path); err != nil {
 		return err

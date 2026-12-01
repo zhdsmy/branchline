@@ -120,18 +120,20 @@ func (a *app) startPatchPicking() {
 		path, err := pick(win, "Apply Patch")
 		if err != nil || path == "" {
 			a.post(func() {
-				if st.gen == gen {
-					st.picking = false
+				cur := patchApplyUI(a)
+				if cur.gen == gen {
+					cur.picking = false
 				}
 			})
 			return
 		}
 		data, readErr := readPatchFile(path)
 		a.post(func() {
-			if st.gen != gen {
+			cur := patchApplyUI(a)
+			if cur.gen != gen {
 				return
 			}
-			st.picking = false
+			cur.picking = false
 			if readErr != nil {
 				a.toast = "Cannot apply patch: " + readErr.Error()
 				return
@@ -214,12 +216,13 @@ func (a *app) startPatchCheck(st *patchApplyUIState) {
 	a.spawn(func() {
 		pred := repo.PredictPatch(patch, opts)
 		a.post(func() {
-			if !st.open || st.gen != gen {
+			cur := patchApplyUI(a)
+			if !cur.open || cur.gen != gen {
 				return
 			}
-			st.checking = false
-			st.checkDone = true
-			st.checkLine, st.checkTone = patchCheckText(pred)
+			cur.checking = false
+			cur.checkDone = true
+			cur.checkLine, cur.checkTone = patchCheckText(pred)
 		})
 	})
 }
@@ -274,6 +277,9 @@ func (a *app) patchApplyDialog(c *ui.Context) {
 			a.startPatchCheck(st)
 		}
 		if ui.Checkbox(c.Key("patch-apply-commit"), &st.commit, "Create commits").Disabled(st.applying || !st.canCommit || st.reverse).Changed() {
+			if st.commit {
+				st.reverse = false
+			}
 			a.startPatchCheck(st)
 		}
 		if st.checking {
@@ -298,11 +304,9 @@ func (a *app) patchApplyDialog(c *ui.Context) {
 		dialogAction{key: "patch-apply-confirm", text: "Apply", label: "Confirm Apply Patch", disabled: applyDisabled, autoFocus: true})
 	if cancelled {
 		a.closePatchApplyDialog()
-	}
-	if confirmed {
+	} else if confirmed {
 		a.submitPatchApply(st)
-	}
-	if !st.open {
+	} else if !st.open {
 		a.closePatchApplyDialog()
 	}
 }
@@ -328,6 +332,7 @@ func (a *app) submitPatchApply(st *patchApplyUIState) {
 	}
 	name := st.fileName
 	st.applying = true
+	st.checking = false
 	st.applyErr = ""
 	st.gen++
 	gen := st.gen
@@ -335,16 +340,17 @@ func (a *app) submitPatchApply(st *patchApplyUIState) {
 		_, err := repo.ApplyPatchWith(patch, opts)
 		return err
 	}, func(err error) {
-		if st.gen != gen {
+		cur := patchApplyUI(a)
+		if cur.gen != gen {
 			return
 		}
-		st.applying = false
+		cur.applying = false
 		if err != nil {
-			st.applyErr = strings.TrimSpace(git.RedactText(err.Error()))
+			cur.applyErr = strings.TrimSpace(git.RedactText(err.Error()))
 			return
 		}
-		st.open = false
-		st.gen++
+		cur.open = false
+		cur.gen++
 		a.toast = "Applied " + name
 	})
 	if !started {

@@ -20,9 +20,9 @@ func stubPatchPicker(t *testing.T, fn func() (string, error)) {
 	t.Cleanup(func() { pickPatchFileFn = prev })
 }
 
-// writePatchFile writes content to a patch file inside the test's temporary
+// writeTestPatchFile writes content to a patch file inside the test's temporary
 // directory and returns its path.
-func writePatchFile(t *testing.T, name, content string) string {
+func writeTestPatchFile(t *testing.T, name, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), name)
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
@@ -259,7 +259,7 @@ func TestPatchApplyButtonFollowsCheck(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-button")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeChangePatch(t, repo, "f.txt", "patched\n")
-	patchPath := writePatchFile(t, "change.patch", patch)
+	patchPath := writeTestPatchFile(t, "change.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -308,7 +308,7 @@ func TestPatchApplyCleanWorktreeAndReverse(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-clean")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeNewFilePatch(t, repo, "added.txt", "hello\n")
-	patchPath := writePatchFile(t, "add.patch", patch)
+	patchPath := writeTestPatchFile(t, "add.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -373,7 +373,7 @@ func TestPatchApplyStageStagesIndex(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-stage")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeNewFilePatch(t, repo, "added.txt", "hello\n")
-	patchPath := writePatchFile(t, "add.patch", patch)
+	patchPath := writeTestPatchFile(t, "add.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -403,7 +403,7 @@ func TestPatchApplyRechecksAndDropsStaleResults(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-stale")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeNewFilePatch(t, repo, "added.txt", "hello\n")
-	patchPath := writePatchFile(t, "add.patch", patch)
+	patchPath := writeTestPatchFile(t, "add.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -479,7 +479,7 @@ func TestPatchApplyConflictFailureAndThreeWay(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-conflict")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeChangePatch(t, repo, "f.txt", "patched\n")
-	patchPath := writePatchFile(t, "conflict.patch", patch)
+	patchPath := writeTestPatchFile(t, "conflict.patch", patch)
 	repo.CommitFile("f.txt", "diverged\n", "main diverges")
 
 	h := newTestApp(t)
@@ -534,15 +534,28 @@ func TestPatchApplyConflictFailureAndThreeWay(t *testing.T) {
 	if out := repo.Git("ls-files", "-u"); !strings.Contains(out, "f.txt") {
 		t.Fatalf("no conflict stages for f.txt after the three-way apply: %q", out)
 	}
+	if !h.app.session.Snapshot().Status.Conflicted() {
+		t.Fatalf("session status did not refresh to conflicted after three-way apply: %+v", h.app.session.Snapshot().Status)
+	}
+
+	// Dismissing the dialog reveals the refreshed conflicted file in Local
+	// Changes so the user can resolve it immediately.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes: %v", err)
+	}
+	h.ui.Frame()
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Mark Resolved f.txt"); !ok {
+		t.Fatalf("conflicted f.txt is not visible in Local Changes after three-way apply; texts=%q", h.ui.Texts())
+	}
 
 	// Restore the repository so the harness cleanup sees no half state.
 	repo.Git("reset", "--hard", "-q")
 	h.app.session.Reload()
 	h.drain()
-	if err := h.ui.Click("Cancel"); err != nil {
-		t.Fatalf("click Cancel: %v", err)
-	}
-	h.ui.Frame()
 }
 
 // A mailbox patch of two commits applies as two commits with their original
@@ -562,7 +575,7 @@ func TestPatchApplyCreateCommits(t *testing.T) {
 		"commit", "-q", "-a", "-m", "extend g file")
 	patch := repo.Git("format-patch", "--stdout", "main")
 	repo.Checkout("main")
-	patchPath := writePatchFile(t, "series.patch", patch)
+	patchPath := writeTestPatchFile(t, "series.patch", patch)
 	headBefore := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 	h := newTestApp(t)
@@ -623,7 +636,7 @@ func TestPatchApplyCreateCommits(t *testing.T) {
 func TestPatchApplyAmConflictAbortAndContinue(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-am")
 	patch := amConflictFixture(t, repo)
-	patchPath := writePatchFile(t, "conflict-series.patch", patch)
+	patchPath := writeTestPatchFile(t, "conflict-series.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -763,7 +776,7 @@ func TestPatchApplyFileErrors(t *testing.T) {
 	}
 
 	// An empty file.
-	picked = writePatchFile(t, "empty.patch", "")
+	picked = writeTestPatchFile(t, "empty.patch", "")
 	clickMenuItem(t, rig, menuIDApplyPatch)
 	h.drain()
 	if patchDialogOpen(h) {
@@ -800,7 +813,7 @@ func TestPatchApplyDialogGatesMenuBar(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-gate")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeNewFilePatch(t, repo, "added.txt", "hello\n")
-	patchPath := writePatchFile(t, "add.patch", patch)
+	patchPath := writeTestPatchFile(t, "add.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -828,7 +841,7 @@ func TestPatchApplyActivityRecordsCommands(t *testing.T) {
 	repo := newGitRepo(t, "patchapply-activity")
 	repo.CommitFile("f.txt", "line\n", "base commit")
 	patch := makeNewFilePatch(t, repo, "added.txt", "hello\n")
-	patchPath := writePatchFile(t, "add.patch", patch)
+	patchPath := writeTestPatchFile(t, "add.patch", patch)
 
 	h := newTestApp(t)
 	installActivityHooks(h)
@@ -881,7 +894,7 @@ func TestPatchApplyLoopbackSSH(t *testing.T) {
 	if !strings.Contains(patch, "diff --git") {
 		t.Fatalf("fixture: no diff produced on the server:\n%s", patch)
 	}
-	patchPath := writePatchFile(t, "ssh-change.patch", patch)
+	patchPath := writeTestPatchFile(t, "ssh-change.patch", patch)
 
 	h := newTestApp(t, repo)
 	rig := installMenuBar(h)
@@ -923,7 +936,7 @@ func TestPatchApplyLoopbackSSHCreateCommits(t *testing.T) {
 		"commit", "-q", "-a", "-m", "extend g file")
 	patch := serverPatchText(srv.RunGit(t, repo.Path, "format-patch", "--stdout", "main"))
 	srv.RunGit(t, repo.Path, "checkout", "-q", "main")
-	patchPath := writePatchFile(t, "ssh-series.patch", patch)
+	patchPath := writeTestPatchFile(t, "ssh-series.patch", patch)
 
 	h := newTestApp(t, repo)
 	rig := installMenuBar(h)
@@ -951,4 +964,60 @@ func TestPatchApplyLoopbackSSHCreateCommits(t *testing.T) {
 	if got := string(srv.ReadFile(t, repo.Path, "g.txt")); got != "l1\nl2\n" {
 		t.Fatalf("server g.txt = %q, want the applied content", got)
 	}
+}
+
+// Clicking Apply while a subsequent option re-check is still in flight drops
+// that re-check cleanly: if the apply fails and keeps the dialog open, the
+// dialog shows git's error and does not stay stuck on "Checking…".
+func TestPatchApplyFailureClearsInterruptedRecheck(t *testing.T) {
+	repo := newGitRepo(t, "patchapply-recheck-fail")
+	repo.CommitFile("f.txt", "line\n", "base commit")
+	patch := makeChangePatch(t, repo, "f.txt", "patched\n")
+	patchPath := writeTestPatchFile(t, "conflict.patch", patch)
+	repo.CommitFile("f.txt", "diverged\n", "main diverges")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	stubPatchPicker(t, func() (string, error) { return patchPath, nil })
+
+	clickApplyPatchMenu(t, h, rig)
+	if !h.ui.HasText("Conflicts:") {
+		t.Fatalf("fixture: initial prediction is not a conflict; texts=%q", h.ui.Texts())
+	}
+
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Stage changes"); err != nil {
+		t.Fatalf("tick Stage changes: %v", err)
+	}
+	h.ui.Frame()
+	recheckWorker := h.queue.WaitWorker(t)
+	if !h.ui.HasText("Checking…") {
+		t.Fatalf("re-check did not enter Checking…; texts=%q", h.ui.Texts())
+	}
+
+	if err := h.ui.Click("Confirm Apply Patch"); err != nil {
+		t.Fatalf("click Confirm Apply Patch while re-check is running: %v", err)
+	}
+	h.ui.Frame()
+	applyWorker := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(recheckWorker)
+	h.queue.ReleaseWorker(applyWorker)
+	h.drain()
+
+	if !patchDialogOpen(h) {
+		t.Fatal("the dialog closed after the failed apply")
+	}
+	if !h.ui.HasText("patch does not apply") {
+		t.Fatalf("the dialog does not show git's error; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Checking…") {
+		t.Fatalf("Checking… stayed stuck after the apply failed; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
 }

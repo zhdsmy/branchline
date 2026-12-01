@@ -24,7 +24,7 @@ func TestConfiguredLinuxPatchApply(t *testing.T) {
 	if !strings.Contains(patch, "diff --git") {
 		t.Fatalf("fixture: no diff produced on the server:\n%s", patch)
 	}
-	patchPath := writePatchFile(t, "linux-change.patch", patch)
+	patchPath := writeTestPatchFile(t, "linux-change.patch", patch)
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)
