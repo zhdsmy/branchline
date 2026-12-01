@@ -11,11 +11,31 @@ func (r *Repo) Commit(message string, amend bool) error {
 	return r.CommitWith(message, amend, CommitOptions{})
 }
 
+// CommitSign is the signing instruction of one commit. The zero value,
+// CommitSignDefault, adds no signing argument at all: git decides from the
+// repository's configuration, exactly as before the choice existed.
+type CommitSign int
+
+const (
+	// CommitSignDefault passes no signing argument to git commit.
+	CommitSignDefault CommitSign = iota
+	// CommitSignYes signs the commit, with GPGKey when one is chosen.
+	CommitSignYes
+	// CommitSignNo passes --no-gpg-sign, overriding the repository's
+	// commit.gpgsign for this one commit.
+	CommitSignNo
+)
+
 // CommitOptions are the author and trailer Settings applies to a commit.
 type CommitOptions struct {
 	Name, Email string
 	SignedOff   bool
-	GPGKey      string
+	// GPGKey alone signs as before: a key without a Sign choice still
+	// passes -S --gpg-sign=<key>. Sign decides first when it is set —
+	// CommitSignNo wins over a key, because the user asked for no
+	// signature at all.
+	GPGKey string
+	Sign   CommitSign
 }
 
 func (r *Repo) CommitWith(message string, amend bool, o CommitOptions) error {
@@ -53,7 +73,16 @@ func (r *Repo) CommitWith(message string, amend bool, o CommitOptions) error {
 	if o.Name != "" {
 		args = append(args, "--author="+o.Name+" <"+o.Email+">")
 	}
-	if o.GPGKey != "" {
+	switch {
+	case o.Sign == CommitSignYes:
+		if o.GPGKey != "" {
+			args = append(args, "-S", "--gpg-sign="+o.GPGKey)
+		} else {
+			args = append(args, "-S")
+		}
+	case o.Sign == CommitSignNo:
+		args = append(args, "--no-gpg-sign")
+	case o.GPGKey != "":
 		args = append(args, "-S", "--gpg-sign="+o.GPGKey)
 	}
 	_, err := r.runInput(quick, []byte(message), args...)
