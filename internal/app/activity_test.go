@@ -761,3 +761,64 @@ func TestActivityMenuItemAlwaysEnabled(t *testing.T) {
 		t.Fatal("the Activity item is managed by the dialog gate: it must stay enabled, like Settings")
 	}
 }
+
+// A local clone through the Clone dialog records one entry whose commands
+// include the git clone invocation itself.
+func TestActivityLocalCloneRecordsCommands(t *testing.T) {
+	root := t.TempDir()
+	bare := filepath.Join(root, "up.git")
+	newBareCloneSource(t, "up", bare)
+	parent := filepath.Join(root, "code")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatalf("mkdir parent: %v", err)
+	}
+
+	h := newTestApp(t)
+	installActivityHooks(h)
+	closeSync(t, h)
+
+	openCloneDialog(t, h)
+	cloningInto(t, h, bare, parent)
+
+	if h.app.cloneUI().open {
+		t.Fatalf("setup: dialog stayed open after cloning; err %q", h.app.cloneUI().err)
+	}
+	var entry *activityEntry
+	for _, e := range activityEntries(h) {
+		if strings.HasPrefix(e.label, "Cloning ") {
+			entry = e
+		}
+	}
+	if entry == nil {
+		t.Fatalf("no Cloning entry among %d entries", len(activityEntries(h)))
+	}
+	if entry.status() != activitySucceeded {
+		t.Fatalf("clone entry status = %q, want Succeeded", entry.status())
+	}
+	cmds, dropped := entry.commands()
+	foundClone := false
+	for _, cmd := range cmds {
+		if strings.HasPrefix(cmd.Command, "$ git clone ") {
+			foundClone = true
+		}
+	}
+	if !foundClone {
+		t.Fatalf("the clone entry carries no $ git clone command; commands=%q dropped=%d", commandLines(cmds), dropped)
+	}
+	// The commands after the clone belong to the same entry: reading back
+	// the working tree root is part of the operation.
+	foundTopLevel := false
+	for _, cmd := range cmds {
+		if strings.HasPrefix(cmd.Command, "$ git rev-parse --show-toplevel") {
+			foundTopLevel = true
+		}
+	}
+	if !foundTopLevel {
+		t.Fatalf("the clone entry misses the post-clone commands; commands=%q", commandLines(cmds))
+	}
+
+	tt := newActivityTester(t, h)
+	if !tt.HasText("$ git clone ") {
+		t.Fatalf("the window does not show the clone command; texts=%q", tt.Texts())
+	}
+}
