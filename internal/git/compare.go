@@ -163,14 +163,8 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 	if strings.TrimSpace(path) == "" || pathEscapes(path) {
 		return nil, fmt.Errorf("missing file to compare")
 	}
-	if rooted, ok := r.Exec.(interface{ Worktree() string }); ok {
-		root := strings.TrimSpace(rooted.Worktree())
-		if root != "" {
-			return r.localWorktreeFile(path, filepath.Join(root, filepath.FromSlash(path)))
-		}
-	}
-	if local, ok := r.Exec.(*LocalExecutor); ok && strings.TrimSpace(local.Dir) != "" {
-		return r.localWorktreeFile(path, filepath.Join(local.Dir, filepath.FromSlash(path)))
+	if root, ok := r.localWorktreeRoot(); ok {
+		return r.localWorktreeFile(path, filepath.Join(root, filepath.FromSlash(path)))
 	}
 	type remoteShell interface {
 		RunShell(context.Context, string) ([]byte, error)
@@ -208,6 +202,22 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// localWorktreeRoot is the root of the executor's working tree when it is
+// one reachable through the file system: the worktree of an executor that
+// names its own, the directory of a plain local executor. The bool is false
+// for a repository reached over SSH.
+func (r *Repo) localWorktreeRoot() (string, bool) {
+	if rooted, ok := r.Exec.(interface{ Worktree() string }); ok {
+		if root := strings.TrimSpace(rooted.Worktree()); root != "" {
+			return root, true
+		}
+	}
+	if local, ok := r.Exec.(*LocalExecutor); ok && strings.TrimSpace(local.Dir) != "" {
+		return local.Dir, true
+	}
+	return "", false
 }
 
 // localWorktreeFile reads one path inside a working tree reachable through
