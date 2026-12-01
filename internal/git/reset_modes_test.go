@@ -186,6 +186,140 @@ func TestResetModes(t *testing.T) {
 			t.Errorf("%s after hard = %q, want v1 restored", unicode, got)
 		}
 	})
+
+	t.Run("DetachedHeadMovesHeadWithoutMovingBranches", func(t *testing.T) {
+		for _, mode := range []string{"soft", "mixed", "hard", "keep"} {
+			t.Run(mode, func(t *testing.T) {
+				dir, c1, c2 := resetModesFixture(t)
+				if mode == "keep" {
+					// keep refuses when a file that differs between HEAD and
+					// the target has uncommitted edits, so clear f.txt and put
+					// an edit on an unrelated file that keep must preserve.
+					gitRun(t, dir, "reset", "-q", "--hard", c2)
+					writeFile(t, dir, "untracked.txt", "keep me\n")
+				}
+				gitRun(t, dir, "checkout", "-q", "--detach", c2)
+				r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+
+				if err := r.Reset(c1, mode); err != nil {
+					t.Fatalf("%s reset on detached HEAD: %v", mode, err)
+				}
+				if got := gitOut(t, dir, "rev-parse", "HEAD"); got != c1 {
+					t.Errorf("detached HEAD after %s = %q, want %q", mode, got, c1)
+				}
+				if got := gitOut(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != "HEAD" {
+					t.Errorf("HEAD after %s = %q, want detached HEAD", mode, got)
+				}
+				if got := gitOut(t, dir, "rev-parse", "refs/heads/main"); got != c2 {
+					t.Errorf("refs/heads/main after %s = %q, want %q untouched", mode, got, c2)
+				}
+				switch mode {
+				case "soft":
+					if got := resetWorktreeBytes(t, dir, "f.txt"); got != "v3dirty\n" {
+						t.Errorf("worktree after detached soft = %q, want dirty bytes", got)
+					}
+				case "mixed":
+					if got := resetNames(t, dir, "diff", "--cached", "--name-only"); got != "" {
+						t.Errorf("staged after detached mixed = %q, want empty", got)
+					}
+					if got := resetWorktreeBytes(t, dir, "f.txt"); got != "v3dirty\n" {
+						t.Errorf("worktree after detached mixed = %q, want dirty bytes", got)
+					}
+				case "hard":
+					if got := resetWorktreeBytes(t, dir, "f.txt"); got != "v1\n" {
+						t.Errorf("worktree after detached hard = %q, want v1 restored", got)
+					}
+				case "keep":
+					if got := resetWorktreeBytes(t, dir, "f.txt"); got != "v1\n" {
+						t.Errorf("worktree after detached keep = %q, want v1 restored", got)
+					}
+					if got := resetWorktreeBytes(t, dir, "untracked.txt"); got != "keep me\n" {
+						t.Errorf("untracked file after detached keep = %q, want kept", got)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("MergeConflictInProgress", func(t *testing.T) {
+		makeConflict := func(t *testing.T) (dir, head string) {
+			t.Helper()
+			dir = initRepo(t)
+			writeFile(t, dir, "c.txt", "base\n")
+			gitRun(t, dir, "add", "c.txt")
+			gitRun(t, dir, "commit", "-q", "-m", "base")
+			gitRun(t, dir, "checkout", "-q", "-b", "side")
+			writeFile(t, dir, "c.txt", "side\n")
+			gitRun(t, dir, "commit", "-q", "-am", "side")
+			gitRun(t, dir, "checkout", "-q", "main")
+			writeFile(t, dir, "c.txt", "main\n")
+			gitRun(t, dir, "commit", "-q", "-am", "main")
+			head = gitOut(t, dir, "rev-parse", "HEAD")
+			cmd := exec.Command("git", "-C", dir, "merge", "side")
+			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null")
+			if out, err := cmd.CombinedOutput(); err == nil {
+				t.Fatalf("expected merge conflict, succeeded:\n%s", out)
+			}
+			return dir, head
+		}
+
+		// soft and keep refuse during an unmerged conflict and leave
+		// MERGE_HEAD, unmerged stages and the conflicted bytes intact.
+		for _, mode := range []string{"soft", "keep"} {
+			dir, head := makeConflict(t)
+			conflictBytes := resetWorktreeBytes(t, dir, "c.txt")
+			unmergedBefore := gitOut(t, dir, "ls-files", "-u")
+			r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+
+			if err := r.Reset(head, mode); err == nil {
+				t.Errorf("%s reset succeeded during a merge conflict", mode)
+			}
+			if !hasRef(dir, "MERGE_HEAD") {
+				t.Errorf("MERGE_HEAD disappeared after refused %s reset", mode)
+			}
+			if got := gitOut(t, dir, "ls-files", "-u"); got != unmergedBefore {
+				t.Errorf("unmerged stages changed after refused %s reset", mode)
+			}
+			if got := resetWorktreeBytes(t, dir, "c.txt"); got != conflictBytes {
+				t.Errorf("conflicted file changed after refused %s reset", mode)
+			}
+		}
+
+		// mixed clears MERGE_HEAD and unmerged entries while keeping the
+		// working tree bytes.
+		dir, head := makeConflict(t)
+		conflictBytes := resetWorktreeBytes(t, dir, "c.txt")
+		r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+		if err := r.Reset(head, "mixed"); err != nil {
+			t.Fatalf("mixed reset during a merge conflict: %v", err)
+		}
+		if hasRef(dir, "MERGE_HEAD") {
+			t.Error("MERGE_HEAD remained after mixed reset")
+		}
+		if got := gitOut(t, dir, "ls-files", "-u"); got != "" {
+			t.Errorf("unmerged entries remained after mixed reset: %q", got)
+		}
+		if got := resetWorktreeBytes(t, dir, "c.txt"); got != conflictBytes {
+			t.Errorf("c.txt after mixed reset = %q, want worktree bytes kept", got)
+		}
+
+		// hard clears MERGE_HEAD and unmerged entries and restores the
+		// target commit's bytes.
+		dir, head = makeConflict(t)
+		r = New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+		if err := r.Reset(head, "hard"); err != nil {
+			t.Fatalf("hard reset during a merge conflict: %v", err)
+		}
+		if hasRef(dir, "MERGE_HEAD") {
+			t.Error("MERGE_HEAD remained after hard reset")
+		}
+		if got := gitOut(t, dir, "ls-files", "-u"); got != "" {
+			t.Errorf("unmerged entries remained after hard reset: %q", got)
+		}
+		if got := resetWorktreeBytes(t, dir, "c.txt"); got != "main\n" {
+			t.Errorf("c.txt after hard reset = %q, want target commit bytes", got)
+		}
+	})
 }
 
 // TestResetModesErrors checks the failing calls leave the repository exactly
@@ -242,13 +376,30 @@ func TestResetModesErrors(t *testing.T) {
 		}
 	})
 
+	t.Run("EmptyRepoFailsUnchanged", func(t *testing.T) {
+		dir := initRepo(t)
+		r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+
+		for _, mode := range []string{"soft", "mixed", "hard", "keep"} {
+			if err := r.Reset("HEAD", mode); err == nil {
+				t.Errorf("%s reset on an empty repository succeeded", mode)
+			}
+		}
+		if hasRef(dir, "HEAD") {
+			t.Error("HEAD was born by a reset on an empty repository")
+		}
+		if got := gitOut(t, dir, "status", "--porcelain"); got != "" {
+			t.Errorf("empty repository status after failed resets = %q, want empty", got)
+		}
+	})
+
 	t.Run("UnbornHeadFailsUnchanged", func(t *testing.T) {
 		dir := initRepo(t)
 		writeFile(t, dir, "seed.txt", "seed\n")
 		gitRun(t, dir, "add", "seed.txt")
 		r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
 
-		for _, mode := range []string{"soft", "mixed", "hard"} {
+		for _, mode := range []string{"soft", "mixed", "hard", "keep"} {
 			if err := r.Reset("HEAD", mode); err == nil {
 				t.Errorf("%s reset on an unborn HEAD succeeded", mode)
 			}
