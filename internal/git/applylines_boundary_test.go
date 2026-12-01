@@ -244,15 +244,24 @@ func mergeConflictApplyRepo(t *testing.T) string {
 }
 
 // TestApplyLinesBoundaryMergeConflictInProgress checks the line patch
-// operations inside a conflicting merge: applying to the conflicted file
-// itself fails in every combination of cached and reverse, leaving both the
-// conflict markers and all three unmerged index stages intact, while a patch
-// of an unrelated unconflicted file still applies in every use.
+// operations inside a conflicting merge against git apply's contract: the
+// combined diff git emits for an unmerged file fails in every combination of
+// cached and reverse; any index patch (cached=true) on the conflicted file
+// fails even when its lines match the working tree because no stage-0 index
+// entry exists; plain working-tree apply (cached=false) refuses mismatched
+// patches while applying and reversing a patch matching the working tree
+// without disturbing the three unmerged index stages; and patches of an
+// unrelated unconflicted file still apply in every use.
 func TestApplyLinesBoundaryMergeConflictInProgress(t *testing.T) {
 	dir := mergeConflictApplyRepo(t)
 	r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
 
-	conflicted := "diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -1,1 +1,1 @@\n-base\n+changed\n"
+	combinedDiff := captureDiff(t, dir, "diff", "--no-ext-diff", "--", "c.txt")
+	if !strings.Contains(combinedDiff, "diff --cc c.txt") {
+		t.Fatalf("fixture: git diff of conflicted c.txt is not a combined diff:\n%s", combinedDiff)
+	}
+	matchingWorktree := "diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -2,1 +2,1 @@\n-main\n+MAIN\n"
+	mismatched := "diff --git a/c.txt b/c.txt\n--- a/c.txt\n+++ b/c.txt\n@@ -1,1 +1,1 @@\n-base\n+changed\n"
 	unconflicted := "diff --git a/d.txt b/d.txt\n--- a/d.txt\n+++ b/d.txt\n@@ -1,1 +1,1 @@\n-x\n+X\n"
 
 	beforeIndex := indexListing(t, dir)
@@ -275,9 +284,55 @@ func TestApplyLinesBoundaryMergeConflictInProgress(t *testing.T) {
 		{"forward plain against worktree", false, false},
 	}
 	for _, tc := range combos {
-		t.Run("conflicted "+tc.name, func(t *testing.T) {
-			if err := r.ApplyLines(conflicted, tc.cached, tc.reverse); err == nil {
-				t.Fatalf("ApplyLines(cached=%v, reverse=%v) onto a conflicted file reported success", tc.cached, tc.reverse)
+		t.Run("combined diff "+tc.name, func(t *testing.T) {
+			if err := r.ApplyLines(combinedDiff, tc.cached, tc.reverse); err == nil {
+				t.Fatalf("ApplyLines(cached=%v, reverse=%v) accepted a combined diff on a conflicted file", tc.cached, tc.reverse)
+			}
+			if got := readWorktreeBytes(t, dir, "c.txt"); got != beforeFile {
+				t.Fatalf("conflicted file overwritten despite the failed combined apply: before %q after %q", beforeFile, got)
+			}
+			if got := indexListing(t, dir); got != beforeIndex {
+				t.Fatalf("unmerged index entries disturbed despite the failed combined apply:\nbefore\n%s\nafter\n%s", beforeIndex, got)
+			}
+		})
+	}
+
+	// Index patches (--cached) must always fail on an unmerged path, even when
+	// the patch matches lines present in the conflicted working tree.
+	for _, tc := range []struct {
+		name    string
+		reverse bool
+	}{
+		{"stage forward to index", false},
+		{"unstage reverse against index", true},
+	} {
+		t.Run("matching worktree patch "+tc.name, func(t *testing.T) {
+			if err := r.ApplyLines(matchingWorktree, true, tc.reverse); err == nil {
+				t.Fatalf("ApplyLines(cached=true, reverse=%v) onto an unmerged path reported success", tc.reverse)
+			}
+			if got := readWorktreeBytes(t, dir, "c.txt"); got != beforeFile {
+				t.Fatalf("conflicted file overwritten despite the failed cached apply: before %q after %q", beforeFile, got)
+			}
+			if got := indexListing(t, dir); got != beforeIndex {
+				t.Fatalf("unmerged index entries disturbed despite the failed cached apply:\nbefore\n%s\nafter\n%s", beforeIndex, got)
+			}
+		})
+	}
+
+	// Plain working-tree apply (cached=false) does not consult the index: a
+	// mismatched patch fails safely, while a patch matching the working-tree
+	// bytes applies forward and reverses back without disturbing unmerged
+	// index entries.
+	for _, tc := range []struct {
+		name    string
+		reverse bool
+	}{
+		{"mismatched discard reverse against worktree", true},
+		{"mismatched forward plain against worktree", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := r.ApplyLines(mismatched, false, tc.reverse); err == nil {
+				t.Fatalf("ApplyLines(cached=false, reverse=%v) accepted a mismatched patch on a conflicted file", tc.reverse)
 			}
 			if got := readWorktreeBytes(t, dir, "c.txt"); got != beforeFile {
 				t.Fatalf("conflicted file overwritten despite the failed apply: before %q after %q", beforeFile, got)
@@ -286,6 +341,26 @@ func TestApplyLinesBoundaryMergeConflictInProgress(t *testing.T) {
 				t.Fatalf("unmerged index entries disturbed despite the failed apply:\nbefore\n%s\nafter\n%s", beforeIndex, got)
 			}
 		})
+	}
+
+	if err := r.ApplyLines(matchingWorktree, false, false); err != nil {
+		t.Fatalf("applying a worktree-matching patch to conflicted c.txt: %v", err)
+	}
+	wantPatched := strings.Replace(beforeFile, "\nmain\n", "\nMAIN\n", 1)
+	if got := readWorktreeBytes(t, dir, "c.txt"); got != wantPatched {
+		t.Fatalf("working tree of c.txt after matching apply = %q, want %q", got, wantPatched)
+	}
+	if got := indexListing(t, dir); got != beforeIndex {
+		t.Fatalf("unmerged index entries disturbed by worktree-only apply:\nbefore\n%s\nafter\n%s", beforeIndex, got)
+	}
+	if err := r.ApplyLines(matchingWorktree, false, true); err != nil {
+		t.Fatalf("reversing the worktree-matching patch on conflicted c.txt: %v", err)
+	}
+	if got := readWorktreeBytes(t, dir, "c.txt"); got != beforeFile {
+		t.Fatalf("working tree of c.txt after reversing = %q, want %q", got, beforeFile)
+	}
+	if got := indexListing(t, dir); got != beforeIndex {
+		t.Fatalf("unmerged index entries disturbed by worktree-only reverse:\nbefore\n%s\nafter\n%s", beforeIndex, got)
 	}
 
 	// The merge in progress does not stop patches of other files.

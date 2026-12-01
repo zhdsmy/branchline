@@ -421,3 +421,59 @@ func TestCheckoutReadFailureDiscardAndCheckoutBranchMergeInProgress(t *testing.T
 	}
 	assertFileBytes(t, repo, "shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
 }
+
+// Checking out an existing local branch whose name starts with "-" still works
+// through the guarded sidebar paths — both plain right-click Checkout and a
+// blocked double-click resolved by Discard and Checkout — because git checkout
+// receives the branch behind --end-of-options.
+func TestCheckoutReadFailureDashBranchLocal(t *testing.T) {
+	repo := newGitRepo(t, "crf-dash-branch")
+	repo.CommitFile("shared.txt", "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n", "add shared")
+	repo.CheckoutNewBranch("seed")
+	dashTip := repo.CommitFile("shared.txt", "l1\nl2\nl3\nl4\nl5\ndash-l6\nl7\nl8\n", "dash edits line six")
+	repo.Checkout("main")
+	repo.Git("update-ref", "refs/heads/-foo", dashTip)
+	repo.Git("branch", "-D", "seed")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	// Plain checkout via the sidebar context menu switches to -foo.
+	if err := h.ui.RightClick("-foo"); err != nil {
+		t.Fatalf("right-click -foo: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	if err := h.ui.ChooseMenuItem("Checkout"); err != nil {
+		t.Fatalf("choose Checkout on -foo: %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("plain checkout of -foo failed: %v", err)
+	}
+	if got := currentBranch(t, repo); got != "-foo" {
+		t.Fatalf("current branch after plain checkout = %q, want -foo", got)
+	}
+
+	// Switch back to main, dirty shared.txt, and force-checkout -foo through
+	// the checkout-blocked dialog's Discard and Checkout path.
+	doubleClickCheckout(t, h, "main")
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("checkout back to main failed: %v", err)
+	}
+	if got := currentBranch(t, repo); got != "main" {
+		t.Fatalf("current branch after switching back = %q, want main", got)
+	}
+	repo.WriteFile("shared.txt", "dirty-l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\n")
+
+	doubleClickCheckout(t, h, "-foo")
+	assertCheckoutBlockedPanel(t, h, "-foo", []string{"shared.txt"}, nil)
+	chooseDiscardAndConfirm(t, h)
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("discard and checkout of -foo failed: %v", err)
+	}
+	if got := currentBranch(t, repo); got != "-foo" {
+		t.Fatalf("current branch after discard and checkout = %q, want -foo", got)
+	}
+	assertFileBytes(t, repo, "shared.txt", "l1\nl2\nl3\nl4\nl5\ndash-l6\nl7\nl8\n")
+}

@@ -141,7 +141,7 @@ func (a *app) checkoutLocalBranch(name string) {
 // moved since — or a status that can no longer be read — must stop the
 // forced checkout rather than let it discard what the user never saw.
 func checkoutLocalBranchWithGuard(repo *git.Repo, expectedHead, expectedBranch, name string, force bool) error {
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n\x00") {
+	if name == "" || strings.ContainsAny(name, " \t\r\n\x00") {
 		return fmt.Errorf("cannot check out: invalid branch name")
 	}
 	st, err := repo.Status()
