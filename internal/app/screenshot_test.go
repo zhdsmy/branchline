@@ -102,6 +102,13 @@ type screenshotState struct {
 	name  string
 	setup func(t *testing.T) *testHarness
 	crop  screenshotCropMode
+	// windowView, when set, captures this secondary window's view at
+	// windowWidth by windowHeight instead of the main window. The harness
+	// still drives the main window; only the pixels come from the secondary
+	// window's own tester.
+	windowView   func(*app) func(*ui.Context)
+	windowWidth  int
+	windowHeight int
 }
 
 func screenshotStates() []screenshotState {
@@ -128,6 +135,7 @@ func screenshotStates() []screenshotState {
 		{name: "new-tag-dialog", setup: setupScreenshotNewTagDialog, crop: screenshotCropDialog},
 		{name: "file-reset-modal", setup: setupScreenshotFileResetModal, crop: screenshotCropDialog},
 		{name: "checkout-blocked-dialog", setup: setupScreenshotCheckoutBlockedDialog, crop: screenshotCropDialog},
+		{name: "activity-window", setup: setupScreenshotActivityWindow, windowView: func(a *app) func(*ui.Context) { return a.activityView }, windowWidth: 720, windowHeight: 440},
 	}
 }
 
@@ -255,17 +263,34 @@ func settleFrame(tt *ui.Tester) {
 // regeneration capture through this one function, so the images written by
 // -update are exactly what comparison expects. The tester is left in light
 // mode with one final frame rendered, as the screenshot flow always did.
-func captureScreenshot(t *testing.T, tt *ui.Tester, name string, dark bool, crop screenshotCropMode) *image.RGBA {
+//
+// A scene naming a secondary window renders that window's view in its own
+// tester at the window's size instead: the main window's tester never shows
+// it, so capturing it through the main window could only paint the pixels
+// behind it.
+func captureScreenshot(t *testing.T, h *testHarness, state screenshotState, name string, dark bool) *image.RGBA {
 	t.Helper()
+	crop := state.crop
+	tt := h.ui
+	wantW, wantH := screenshotWidth*screenshotScale, screenshotHeight*screenshotScale
+	if state.windowView != nil {
+		tt = ui.NewTester(instantView(state.windowView(h.app)), state.windowWidth, state.windowHeight)
+		tt.SetScale(screenshotScale)
+		tt.SetLocale("en-US")
+		tt.SetDirection(ui.LeftToRight)
+		tt.SetPreferences(ui.Preferences{})
+		tt.SetWindowActive(true)
+		wantW, wantH = state.windowWidth*screenshotScale, state.windowHeight*screenshotScale
+	}
 	tt.SetDark(dark)
 	settleFrame(tt)
 	full := copyImage(tt.Image())
 	if crop == screenshotCropWindow {
-		if got, want := full.Bounds().Size().X, screenshotWidth*screenshotScale; got != want {
-			t.Fatalf("captured image width = %d, want %d", got, want)
+		if got := full.Bounds().Size().X; got != wantW {
+			t.Fatalf("captured image width = %d, want %d", got, wantW)
 		}
-		if got, want := full.Bounds().Size().Y, screenshotHeight*screenshotScale; got != want {
-			t.Fatalf("captured image height = %d, want %d", got, want)
+		if got := full.Bounds().Size().Y; got != wantH {
+			t.Fatalf("captured image height = %d, want %d", got, wantH)
 		}
 	}
 	img := full
@@ -338,7 +363,7 @@ func screenshotWithinTolerance(stats screenshotCompareStats, maxRatio float64) b
 func compareScreenshotState(t *testing.T, h *testHarness, state screenshotState, theme string, dark bool, baseline screenshotMeta, host screenshotHostMeta) {
 	t.Helper()
 	name := state.name + "-" + theme
-	img := captureScreenshot(t, h.ui, name, dark, state.crop)
+	img := captureScreenshot(t, h, state, name, dark)
 
 	goldenPath := filepath.Join(screenshotGoldenDir, name+".png")
 	want, err := readPNG(goldenPath)
@@ -636,7 +661,7 @@ func runScreenshotUpdate(t *testing.T) {
 				t.Run(theme, func(t *testing.T) {
 					h := prepareScreenshotState(t, state.setup)
 					name := state.name + "-" + theme
-					img := captureScreenshot(t, h.ui, name, dark, state.crop)
+					img := captureScreenshot(t, h, state, name, dark)
 					path := filepath.Join(screenshotGoldenDir, name+".png")
 					if err := writePNG(path, img); err != nil {
 						t.Fatalf("write screenshot baseline %s: %v", path, err)
@@ -1056,8 +1081,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 44 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 44", len(entries))
+	if len(entries) != 46 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 46", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
@@ -1363,4 +1388,45 @@ func TestReadScreenshotMetaFileErrors(t *testing.T) {
 	if _, err := readScreenshotMetaFile(inconsistentPath); err == nil {
 		t.Fatal("metadata with macos_major inconsistent with macos_version succeeded, want error")
 	}
+}
+
+// setupScreenshotActivityWindow fills the activity records with a finished
+// write sequence — a stage and a commit, the commit holding more than two
+// commands — so the Activity window's capture shows its list with the newest
+// record selected and the details pane listing the git commands. The records'
+// clock advances a fixed step per read, so every timestamp and duration in
+// the capture is deterministic.
+func setupScreenshotActivityWindow(t *testing.T) *testHarness {
+	t.Helper()
+	r, _ := buildRichRepo(t, "branchline")
+	r.WriteFile("activity.txt", "recorded work\n")
+
+	h := newSnapshotApp(t)
+	base := screenshotFixtureTime.Add(8 * time.Hour)
+	tick := base
+	h.app.session.activity.now = func() time.Time {
+		tick = tick.Add(2 * time.Second)
+		return tick
+	}
+	h.openRepo(r.StoreRepo())
+	h.drain()
+	mustSnapshotClick(t, h, "Stage All")
+	h.drain()
+	typeCommitMessage(t, h, "Record activity in the window")
+	mustSnapshotClick(t, h, "Commit")
+	h.drain()
+
+	entries := h.app.session.activity.entries
+	if len(entries) == 0 {
+		t.Fatal("activity-window state produced no records")
+	}
+	selected := entries[len(entries)-1]
+	cmds, _ := selected.commands()
+	if len(cmds) < 2 {
+		t.Fatalf("activity-window state: the newest record holds %d commands, want at least 2", len(cmds))
+	}
+	if selected.status() != "Succeeded" {
+		t.Fatalf("activity-window state: the newest record reads %q, want Succeeded", selected.status())
+	}
+	return h
 }
