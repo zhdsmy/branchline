@@ -9,13 +9,13 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// operationIdentity is the cherry-pick, revert, merge or rebase the user is
-// looking at when they choose Continue, Skip or Abort: its kind, the HEAD it
-// sits on, and the commit it stopped on. The background worker re-reads the
-// repository and refuses to act when any of the three no longer matches, so a
-// recovery never lands on an operation the user did not see. stop records why
-// a rebase paused, empty for the other kinds: it is informational, never part
-// of the match the worker re-verifies.
+// operationIdentity is the cherry-pick, revert, merge, rebase or patch
+// application the user is looking at when they choose Continue, Skip or
+// Abort: its kind, the HEAD it sits on, and the commit it stopped on. The
+// background worker re-reads the repository and refuses to act when any of
+// the three no longer matches, so a recovery never lands on an operation the
+// user did not see. stop records why a rebase paused, empty for the other
+// kinds: it is informational, never part of the match the worker re-verifies.
 type operationIdentity struct {
 	state  string
 	head   string
@@ -23,11 +23,13 @@ type operationIdentity struct {
 	stop   string
 }
 
-// valid reports an identity of a real cherry-pick, revert, merge or rebase in
-// progress: the kind must be one of the four and the operation must name the
-// commit it is replaying or merging.
+// valid reports an identity of a real cherry-pick, revert, merge, rebase or
+// stopped mailbox application in progress: the kind must be one of the five
+// and the operation must name the commit or patch it stopped on.
 func (id operationIdentity) valid() bool {
-	if id.state != "cherry-pick" && id.state != "revert" && id.state != "merge" && id.state != "rebase" {
+	switch id.state {
+	case "cherry-pick", "revert", "merge", "rebase", "am":
+	default:
 		return false
 	}
 	return id.target != ""
@@ -292,16 +294,17 @@ func operationBannerColors(p palette) (bg, edge ui.Color) {
 }
 
 // commitOperationBanner renders the operation-in-progress banner at the top
-// of the History and Local Changes pages while a cherry-pick, revert, merge
-// or rebase is in progress, with the recovery actions Git offers for it. A
-// merge shows only Continue and Abort, because git merge has nothing to skip.
-// Continue stays disabled while conflicts are unresolved, because Git would
-// refuse it the same way. With no operation in progress the banner builds
-// nothing at all, so the idle pages keep exactly the pixels they had.
+// of the History and Local Changes pages while a cherry-pick, revert, merge,
+// rebase or mailbox patch application is in progress, with the recovery
+// actions Git offers for it. A merge shows only Continue and Abort, because
+// git merge has nothing to skip. Continue stays disabled while conflicts are
+// unresolved, because Git would refuse it the same way. With no operation in
+// progress the banner builds nothing at all, so the idle pages keep exactly
+// the pixels they had.
 func (a *app) commitOperationBanner(c *ui.Context, p palette) {
 	st := a.session.Snapshot().Status
 	show := st.State == "cherry-pick" || st.State == "revert" ||
-		((st.State == "merge" || st.State == "rebase") && st.Operation != "")
+		((st.State == "merge" || st.State == "rebase" || st.State == "am") && st.Operation != "")
 	if !show {
 		return
 	}
@@ -318,6 +321,10 @@ func (a *app) commitOperationBanner(c *ui.Context, p palette) {
 		kind = "Rebase"
 		conflictHint = " Resolve conflicts and stage the files to continue, or skip/abort."
 		resumeHint = " Continue, skip, or abort the rebase."
+	case "am":
+		kind = "Patch apply"
+		conflictHint = " Resolve conflicts and stage the files to continue, or skip/abort."
+		resumeHint = " Continue, skip, or abort applying the patches."
 	}
 	msg := kind + " in progress."
 	conflicted := st.Conflicted()
@@ -389,10 +396,10 @@ func (a *app) askAbortOperation() {
 }
 
 // abortOperationModal is the Abort confirmation: discarding the uncommitted
-// changes of a cherry-pick, revert, merge or rebase is destructive, so it
-// asks once more before the worker may run. Confirming stays disabled while
-// a repository write is running, because a busy session would refuse the
-// write anyway.
+// changes of a cherry-pick, revert, merge, rebase or patch application is
+// destructive, so it asks once more before the worker may run. Confirming
+// stays disabled while a repository write is running, because a busy session
+// would refuse the write anyway.
 func (a *app) abortOperationModal(c *ui.Context) {
 	p := a.pal
 	st := commitReplayUI(a)
@@ -410,6 +417,9 @@ func (a *app) abortOperationModal(c *ui.Context) {
 	case "rebase":
 		title = "Abort rebase?"
 		description = "Undo the rebase and restore the original branch."
+	case "am":
+		title = "Abort patch apply?"
+		description = "Undo the patch application and restore the original branch."
 	}
 	_, cancelled, confirmed := dialogFrame(c, p, "abort-operation-modal", &st.abortOpen, title, 430, func() {
 		ui.Text(c, description).FontSize(13).TextColor(p.muted).MaxWidth(390)
