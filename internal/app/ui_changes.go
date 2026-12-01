@@ -43,6 +43,25 @@ type changesState struct {
 	amendHead string
 	amendErr  string
 
+	// messageTouched records an edit of the message box since the last
+	// commit-template fill was triggered, so a user clearing the box by
+	// hand does not read as "still empty" when the template arrives.
+	// templateFilled is the processed template text the box was seeded
+	// with, and templateErr the read failure of a template that is set
+	// but unreadable, shown without ever blocking the commit.
+	messageTouched  bool
+	templateFilled  string
+	templateErr     string
+	signCommit      bool
+	signTouched     bool
+	signConfig      bool
+	signKey         string
+	signKeyOpen     bool
+	signKeysLoading bool
+	signKeys        []git.GPGKey
+	signKeysNoGPG   bool
+	signKeysErr     string
+
 	diff diffPanel
 
 	// filter is the raw text of the filter box above the file list. The
@@ -164,17 +183,25 @@ func discardWithGuard(repo *git.Repo, targets []git.FileChange) error {
 }
 
 // amendWithGuard verifies an amend is safe and still aimed at the commit the
-// user saw before committing with --amend. Any operation in progress forbids
-// it: at a rebase conflict stop HEAD is the upstream base the replay already
-// reached, not the commit being replayed, so an amend there rewrites the base
-// commit and drops the replayed one from history, and a merge, cherry-pick,
-// revert or am in progress couples the staged resolution into the wrong
-// commit the same way. The one exception is a rebase stopped for editing,
-// which Git marks by writing the commit it paused on into the amend file of
-// the rebase state — only that stop may amend. The commit itself must still
-// be where the dialog captured it: a failed read, missing HEAD, or moved HEAD
-// aborts before Git can overwrite the original commit or the working tree.
+// user saw before committing with --amend, then commits through
+// amendWithGuardOptions with the sign-off as the only commit option.
 func amendWithGuard(repo *git.Repo, message, expectedHead string, signedOff bool) error {
+	return amendWithGuardOptions(repo, message, expectedHead, git.CommitOptions{SignedOff: signedOff})
+}
+
+// amendWithGuardOptions verifies an amend is safe and still aimed at the
+// commit the user saw before committing with --amend. Any operation in
+// progress forbids it: at a rebase conflict stop HEAD is the upstream base
+// the replay already reached, not the commit being replayed, so an amend
+// there rewrites the base commit and drops the replayed one from history,
+// and a merge, cherry-pick, revert or am in progress couples the staged
+// resolution into the wrong commit the same way. The one exception is a
+// rebase stopped for editing, which Git marks by writing the commit it
+// paused on into the amend file of the rebase state — only that stop may
+// amend. The commit itself must still be where the dialog captured it: a
+// failed read, missing HEAD, or moved HEAD aborts before Git can overwrite
+// the original commit or the working tree.
+func amendWithGuardOptions(repo *git.Repo, message, expectedHead string, o git.CommitOptions) error {
 	head, err := repo.PathHash("HEAD")
 	if err != nil {
 		return fmt.Errorf("amend validation failed to read HEAD: %w", err)
@@ -204,7 +231,7 @@ func amendWithGuard(repo *git.Repo, message, expectedHead string, signedOff bool
 			return fmt.Errorf("amend validation failed: the rebase did not stop to edit this commit; amending would rewrite the wrong commit")
 		}
 	}
-	return repo.CommitWith(message, true, git.CommitOptions{SignedOff: signedOff})
+	return repo.CommitWith(message, true, o)
 }
 
 // rebaseAmendStopMatches reports whether the rebase in progress stopped to
@@ -269,6 +296,24 @@ func (a *app) resetChangesForRepo() {
 	s.amend = false
 	s.amendHead = ""
 	s.amendErr = ""
+	s.messageTouched = false
+	s.templateFilled = ""
+	s.templateErr = ""
+	s.signCommit = false
+	s.signTouched = false
+	s.signConfig = false
+	s.signKey = ""
+	s.signKeyOpen = false
+	s.signKeysLoading = false
+	s.signKeys = nil
+	s.signKeysNoGPG = false
+	s.signKeysErr = ""
+	if a.store != nil {
+		if meta, ok := a.store.Get(a.session.Meta().ID); ok {
+			s.signKey = meta.Local.GPGKey
+		}
+	}
+	a.readCommitBoxDefaults()
 	s.diff.Clear(a.session, changesDiffScope)
 	s.repoGen = a.session.Generation()
 	s.filter = ""
@@ -474,7 +519,9 @@ func (a *app) amendToggled() {
 		return
 	}
 	s.amendHead = head
-	draftEmpty := strings.TrimSpace(s.message) == ""
+	// A draft the unedited commit template fills is empty for the prefill:
+	// the user never wrote it, so the last message replaces it.
+	draftEmpty := strings.TrimSpace(s.message) == "" || commitTemplateUnedited(s)
 	sessionRead(a.session, changesAmendScope, func(repo *git.Repo) (string, error) {
 		return repo.LastMessage()
 	}, func(msg string, err error) {
@@ -483,8 +530,9 @@ func (a *app) amendToggled() {
 			return
 		}
 		s.amendErr = ""
-		if draftEmpty && strings.TrimSpace(s.message) == "" && s.amend && s.amendHead == head {
+		if draftEmpty && (strings.TrimSpace(s.message) == "" || commitTemplateUnedited(s)) && s.amend && s.amendHead == head {
 			s.message = msg
+			s.templateFilled = ""
 		}
 	})
 }
@@ -497,6 +545,11 @@ func (a *app) canCommitChanges() bool {
 		return false
 	}
 	if strings.TrimSpace(a.changesView.message) == "" {
+		return false
+	}
+	// The unedited template is no message of the user's, as git refuses one
+	// seeded with -t and never edited.
+	if commitTemplateUnedited(&a.changesView) {
 		return false
 	}
 	if a.changesView.amend {
@@ -514,11 +567,18 @@ func (a *app) commitChanges() {
 	amend := s.amend
 	expectedHead := s.amendHead
 	signedOff := a.store != nil && a.store.Settings().SignedOffBy
+	options := git.CommitOptions{SignedOff: signedOff}
+	if s.signCommit {
+		options.Sign = git.CommitSignYes
+		options.GPGKey = s.signKey
+	} else {
+		options.Sign = git.CommitSignNo
+	}
 	a.session.doThen("Commit", func(repo *git.Repo) error {
 		if amend {
-			return amendWithGuard(repo, msg, expectedHead, signedOff)
+			return amendWithGuardOptions(repo, msg, expectedHead, options)
 		}
-		return repo.CommitWith(msg, false, git.CommitOptions{SignedOff: signedOff})
+		return repo.CommitWith(msg, false, options)
 	}, func(err error) {
 		if err != nil {
 			return
@@ -530,7 +590,14 @@ func (a *app) commitChanges() {
 			s.amend = false
 			s.amendHead = ""
 			s.amendErr = ""
+			s.messageTouched = false
+			s.templateFilled = ""
 		}
+		// The commit is made: the signing choice returns to the repository's
+		// configuration, and the box seeds from the template again.
+		s.signTouched = false
+		s.signCommit = s.signConfig
+		a.readCommitBoxDefaults()
 	})
 }
 
@@ -618,6 +685,7 @@ func (a *app) changesPage(c *ui.Context) {
 		a.remoteEditDialogs(c)
 		a.commitReplayModals(c)
 		a.conflictResolveModal(c)
+		a.signingKeyDialog(c)
 	})
 }
 
@@ -1141,12 +1209,15 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 	s := &a.changesView
 
 	ui.Column(c.Key("commit-box")).FillWidth().Padding(10, 12, 12, 12).Gap(8).Background(p.bg).Children(func() {
-		ui.TextArea(c.Key("commit-message"), &s.message).
+		messageBox := ui.TextArea(c.Key("commit-message"), &s.message).
 			Placeholder("Commit message").
 			Label("Commit message").
 			Height(86).
 			FillWidth().
 			Disabled(a.session.Busy())
+		if messageBox.Changed() {
+			s.messageTouched = true
+		}
 
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1156,6 +1227,19 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			}
 			if s.amend && s.amendHead != "" {
 				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine()
+			}
+			signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
+			if signBox.Changed() {
+				s.signTouched = true
+			}
+			if s.signCommit {
+				keyName := "Default"
+				if s.signKey != "" {
+					keyName = s.signKey
+				}
+				if ui.Button(c.Key("sign-key-button"), "Key: "+keyName).Label("Signing Key").FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
+					a.openSigningKeyDialog()
+				}
 			}
 			ui.Spacer(c)
 			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Disabled(!a.canCommitChanges()).Clicked() {
@@ -1182,6 +1266,11 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 
 		if !amendAllowed && amendReason != "" {
 			ui.Text(c, amendReason).FontSize(11).TextColor(p.muted).MaxWidth(520)
+		}
+		if commitTemplateUnedited(s) {
+			ui.Text(c, "Edit the commit template before committing.").FontSize(11).TextColor(p.muted).MaxWidth(520)
+		} else if s.templateErr != "" {
+			ui.Text(c, "Commit template: "+s.templateErr).FontSize(11).TextColor(p.muted).MaxWidth(520)
 		}
 		if s.amendErr != "" {
 			ui.Text(c, s.amendErr).FontSize(11.5).TextColor(p.danger).MaxWidth(520)
