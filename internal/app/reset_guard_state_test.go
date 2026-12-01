@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
@@ -65,7 +67,8 @@ func resetMergeStateOf(t *testing.T, dir string) string {
 }
 
 // confirmResetExpectRefusal clicks Confirm Reset and verifies the worker
-// refused with an in-progress error naming the operation.
+// refused with an in-progress error naming the operation, shown both in the
+// session and in the toolbar's Repository Error status.
 func confirmResetExpectRefusal(t *testing.T, h *testHarness, operation string) {
 	t.Helper()
 	if err := h.ui.Click("Confirm Reset"); err != nil {
@@ -81,6 +84,9 @@ func confirmResetExpectRefusal(t *testing.T, h *testHarness, operation string) {
 	}
 	if !strings.Contains(err.Error(), operation) {
 		t.Fatalf("reset error %q does not name the %s", err, operation)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); !ok {
+		t.Fatalf("Repository Error status missing; texts=%q", h.ui.Texts())
 	}
 }
 

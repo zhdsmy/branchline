@@ -219,13 +219,15 @@ func (r *Repo) Reset(rev, mode string) error {
 	default:
 		return fmt.Errorf("unknown reset mode %q", mode)
 	}
-	// Plain rev-parse, not --verify: the verify form answers every failure
-	// with the same "Needed a single revision", while this one names the
-	// revision it could not read. --end-of-options keeps a revision that
-	// starts with "-" from being read as rev-parse's own options.
-	out, err := r.run(quick, withEndOfOptions([]string{"rev-parse"}, rev+"^{commit}")...)
+	// rev-parse --verify prints exactly the resolved commit id on standard
+	// output or fails: the plain form echoes arguments it cannot read —
+	// including --end-of-options itself — on standard output, which a
+	// successful resolution could never be told apart from. --end-of-options
+	// keeps a revision that starts with "-" from being read as rev-parse's
+	// own options.
+	out, err := r.run(quick, withEndOfOptions([]string{"rev-parse", "--verify"}, rev+"^{commit}")...)
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot reset to %q: %w", rev, err)
 	}
 	target := strings.TrimSpace(string(out))
 	if !isHex(target) {

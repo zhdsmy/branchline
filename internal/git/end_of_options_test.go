@@ -176,7 +176,8 @@ const bare_NoSuchRemote = "nonexistent-remote-path"
 
 // TestEndOfOptionsResetHelp checks that a revision looking like an option
 // never prints the command's usage: git reset --hard --help shows it, the
-// protected form treats --help as the revision and fails instead.
+// protected form treats --help as the revision and fails instead — already
+// in the resolution step, which never reaches git reset.
 func TestEndOfOptionsResetHelp(t *testing.T) {
 	dir, _ := endOfOptionsRepo(t)
 
@@ -192,8 +193,40 @@ func TestEndOfOptionsResetHelp(t *testing.T) {
 	if strings.Contains(ge.Stderr, "usage: git reset") || strings.Contains(string(ge.Stdout), "usage: git reset") {
 		t.Fatalf("--help was read as the option:\n%s\n%s", ge.Stderr, ge.Stdout)
 	}
-	if !strings.Contains(ge.Stderr, "--help") {
-		t.Fatalf("the failure does not name the revision: %q", ge.Stderr)
+	if strings.Contains(ge.Stderr, "usage: git rev-parse") || strings.Contains(string(ge.Stdout), "usage: git rev-parse") {
+		t.Fatalf("--help was read as the rev-parse option:\n%s\n%s", ge.Stderr, ge.Stdout)
+	}
+	if !strings.Contains(err.Error(), "--help") {
+		t.Fatalf("the failure does not name the revision: %q", err)
+	}
+}
+
+// TestEndOfOptionsResetDashBranch resets to a branch whose name starts with
+// "-": the resolution must read it as the reference it is — not as options,
+// and not echo --end-of-options into the answer — and the reset moves HEAD
+// and the working tree to exactly that commit.
+func TestEndOfOptionsResetDashBranch(t *testing.T) {
+	dir, _ := endOfOptionsRepo(t)
+	first := gitOut(t, dir, "rev-parse", "HEAD")
+	writeFile(t, dir, "a.txt", "two\n")
+	gitRun(t, dir, "add", "a.txt")
+	gitRun(t, dir, "commit", "-q", "-m", "second")
+	second := gitOut(t, dir, "rev-parse", "HEAD")
+	// git branch refuses names starting with "-", so the branch is written
+	// into the ref store directly, the way a careless or hostile clone can
+	// carry it.
+	gitRun(t, dir, "update-ref", "refs/heads/-foo", first)
+
+	r := New(&LocalExecutor{Dir: dir})
+	if err := r.Reset("-foo", "hard"); err != nil {
+		t.Fatalf("Reset(-foo): %v", err)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != first {
+		t.Fatalf("HEAD after reset to -foo = %q, want %q (from %q)", got, first, second)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "a.txt"))
+	if err != nil || string(body) != "one\n" {
+		t.Fatalf("a.txt after reset to -foo = %q err %v, want the first commit's bytes", body, err)
 	}
 }
 
@@ -419,6 +452,23 @@ func (e *argsRecorder) Run(_ context.Context, _ []byte, args ...string) ([]byte,
 	return nil, nil
 }
 
+// hashArgsRecorder records every invocation and answers rev-parse with a
+// fixed commit id, so a two-step operation — resolve, then write — can be
+// pinned command by command.
+type hashArgsRecorder struct {
+	hash  string
+	calls [][]string
+}
+
+func (e *hashArgsRecorder) Describe() string { return "test repository" }
+func (e *hashArgsRecorder) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	e.calls = append(e.calls, append([]string(nil), args...))
+	if len(args) > 0 && args[0] == "rev-parse" {
+		return []byte(e.hash + "\n"), nil
+	}
+	return nil, nil
+}
+
 // TestEndOfOptionsNormalArgsUnchanged pins the conditional insertion:
 // with ordinary names the commands keep the exact argument list they had
 // before the hardening, so nothing a user does every day changes.
@@ -474,9 +524,23 @@ func TestEndOfOptionsInsertedArgs(t *testing.T) {
 		t.Fatalf("remote args %q, want %q", ex.args, want)
 	}
 
-	_ = r.Reset("-x", "hard")
-	if want := []string{"reset", "--hard", "--end-of-options", "-x", "--"}; !slices.Equal(ex.args, want) {
-		t.Fatalf("reset args %q, want %q", ex.args, want)
+	// Reset resolves its target first: the revision goes to rev-parse
+	// --verify behind --end-of-options, and the resolved commit id — never
+	// the revision itself — is what git reset receives, so the separator
+	// question does not reach the reset command line at all.
+	hex := &hashArgsRecorder{hash: strings.Repeat("0123456789abcdef", 2) + "01234567"}
+	rh := New(hex)
+	if err := rh.Reset("-x", "hard"); err != nil {
+		t.Fatalf("Reset(-x) with a resolving executor: %v", err)
+	}
+	if len(hex.calls) != 2 {
+		t.Fatalf("reset ran %d commands, want the resolution and the reset: %q", len(hex.calls), hex.calls)
+	}
+	if want := []string{"rev-parse", "--verify", "--end-of-options", "-x^{commit}"}; !slices.Equal(hex.calls[0], want) {
+		t.Fatalf("reset resolution args %q, want %q", hex.calls[0], want)
+	}
+	if want := []string{"reset", "--hard", hex.hash, "--"}; !slices.Equal(hex.calls[1], want) {
+		t.Fatalf("reset args %q, want %q", hex.calls[1], want)
 	}
 
 	// cherry-pick and revert read a commit behind "--" as a pathspec and
