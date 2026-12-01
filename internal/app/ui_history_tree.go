@@ -9,18 +9,18 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// historyTreeCache derives the rows of the changed-file tree of one commit
-// from its file list and the collapse state, exactly as changesListCache
-// does for Local Changes: the derivation is valid only for the exact files
-// slice it was built from, which detail loads replace wholesale rather than
-// mutate, so sharing a backing array and length proves the contents
-// unchanged. The collapse set enters by revision: comparing the map every
-// frame would cost what the tree saves. The indexes below are built once
-// with the rows and answer the per-frame selection and click lookups
-// without scanning the list.
+// historyTreeCache derives the rows of one changed-file tree from its file
+// list and the collapse state, exactly as changesListCache does for Local
+// Changes: the derivation is valid only for the exact files slice it was
+// built from, which the loads replace wholesale rather than mutate, so
+// sharing a backing array and length proves the contents unchanged. The
+// collapse set enters by revision: comparing the map every frame would cost
+// what the tree saves. The indexes below are built once with the rows and
+// answer the per-frame selection and click lookups without scanning the
+// list.
 type historyTreeCache struct {
 	valid       bool
-	commit      string
+	listID      string
 	files       []git.FileChange
 	collapseRev uint64
 
@@ -30,17 +30,17 @@ type historyTreeCache struct {
 	flatByPath  map[string]int
 }
 
-// lookup returns the derivation for the commit's files at collapseRev,
-// building it when the slice or the revision moved on since the last build.
-// Choosing another commit, collapsing a folder and retrying a failed detail
-// read each recompute the rows once; the frames in between reuse them
-// without allocating.
-func (c *historyTreeCache) lookup(commit string, files []git.FileChange, collapseRev uint64, collapsed map[string]bool) *historyTreeCache {
-	if c.valid && c.commit == commit && sameBackingSlice(c.files, files) && c.collapseRev == collapseRev {
+// lookup returns the derivation for the list's files at collapseRev,
+// building it when the identity, the slice or the revision moved on since
+// the last build. Choosing another commit, swapping a comparison's
+// direction, collapsing a folder and retrying a failed read each recompute
+// the rows once; the frames in between reuse them without allocating.
+func (c *historyTreeCache) lookup(listID string, files []git.FileChange, collapseRev uint64, collapsed map[string]bool) *historyTreeCache {
+	if c.valid && c.listID == listID && sameBackingSlice(c.files, files) && c.collapseRev == collapseRev {
 		return c
 	}
 	c.valid = true
-	c.commit = commit
+	c.listID = listID
 	c.files = files
 	c.collapseRev = collapseRev
 	c.rows = buildChangesTree(files, collapsed, false)
@@ -88,17 +88,45 @@ type historyTreeRowKey struct {
 	path   string
 }
 
-// toggleHistoryTree switches the commit's changed-file list between the
-// flat list and the tree, as toggleChangesTree does for Local Changes: the
-// view changes either way and the choice is then written to the
-// repository's settings under its own field, a failed write surfacing as
-// the settings toast while the view keeps the choice for this opening. The
-// folder focus leaves with the view: the same file stays selected, and the
-// diff keeps showing.
+// historyTreeView is the per-list state of one changed-file tree: the
+// cached row derivation, the selected row, the folder focus and the identity
+// of the file list the focus belongs to. The History page's three
+// changed-file lists — the single commit's, the two-commit comparison's and
+// the working-tree comparison's — each hold one, so the rows and the focus
+// of one never leak into another; the single commit's is embedded in the
+// history state itself.
+type historyTreeView struct {
+	// treeRows is the cached derivation of the tree rows, valid for one
+	// list's files and one collapse revision.
+	treeRows historyTreeCache
+	// treeRowSel is the selected row of the tree, a row index rather than
+	// the file index the flat list's selection is.
+	treeRowSel int
+	// treeFocus is the merged path of the folder row the selection rests on,
+	// "" while it rests on the selected file.
+	treeFocus string
+	// treeListID is the identity of the file list the focus belongs to: the
+	// commit hash of the single-commit list, the base and target hashes of a
+	// two-commit comparison — swapping the direction is a new list — or the
+	// commit hash of a working-tree comparison, whose refreshes keep the
+	// focus because the comparison itself is unchanged.
+	treeListID string
+}
+
+// toggleHistoryTree switches the changed-file lists between the flat list
+// and the tree, as toggleChangesTree does for Local Changes: the view
+// changes either way and the choice is then written to the repository's
+// settings under its own field, a failed write surfacing as the settings
+// toast while the view keeps the choice for this opening. The three lists of
+// the History page share the one choice, so a toggle anywhere applies to
+// each of them. The folder focus leaves with the view: the same file stays
+// selected, and the diff keeps showing.
 func (a *app) toggleHistoryTree() {
 	hv := &a.historyView
 	hv.treeMode = !hv.treeMode
 	hv.treeFocus = ""
+	hv.compare.tree.treeFocus = ""
+	hv.compareLocal.tree.treeFocus = ""
 	if a.store == nil {
 		return
 	}
@@ -134,50 +162,71 @@ func (a *app) setHistoryFolderCollapsed(folderPath string, collapsed bool) {
 }
 
 // historyFileTree renders the files of the selected commit grouped in
-// folders, as one virtual list of folder and file rows. The selection the
-// list shows is derived from the file selection and the folder focus
-// before the list builds: it rests on the folder treeFocus names while
-// that folder is a row, and on the chosen file otherwise — its own row,
-// or the nearest collapsed folder hiding it, so collapsing the folder of
-// the selected file moves the selection onto the folder row while the
-// diff keeps showing. Choosing another commit drops the focus: its first
-// file is the selected one then. Up and Down move between the rows
-// through the list itself; landing on a file row loads its diff, landing
-// on a folder row moves only the focus.
+// folders: the single-commit instance of the shared tree, keyed on the
+// commit and loading the commit's diffs, with the rows carrying the commit's
+// context menu.
 func (a *app) historyFileTree(c *ui.Context, p palette) {
 	hv := &a.historyView
-	cache := hv.treeRows.lookup(hv.sel, hv.files, hv.treeCollapseRev, hv.treeCollapsed)
-	if hv.treeCommit != hv.sel {
-		hv.treeCommit = hv.sel
-		hv.treeFocus = ""
+	a.historyFileTreeList(c, p, &hv.historyTreeView, hv.sel, hv.files, &hv.fileSel, &hv.fileList,
+		func(m *ui.Menu, f git.FileChange) {
+			a.historyFileContextMenu(m, hv.commit, f)
+		},
+		func(f git.FileChange) {
+			if hv.sel != "" {
+				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, f))
+			}
+		})
+}
+
+// historyFileTreeList renders one changed-file list grouped in folders, as
+// one virtual list of folder and file rows; the single commit, the two-commit
+// comparison and the working-tree comparison each render their files through
+// it with their own tree state, file selection, context menu and diff
+// request. listID is the identity of the file list: the derivation and the
+// folder focus belong to it, so a new list — another commit, another pair or
+// a swapped direction — starts without the focus of the one before. The
+// selection the list shows is derived from the file selection and the folder
+// focus before the list builds: it rests on the folder treeFocus names while
+// that folder is a row, and on the chosen file otherwise — its own row, or
+// the nearest collapsed folder hiding it, so collapsing the folder of the
+// selected file moves the selection onto the folder row while the diff keeps
+// showing. Up and Down move between the rows through the list itself;
+// landing on a file row loads its diff, landing on a folder row moves only
+// the focus.
+func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView, listID string, files []git.FileChange, fileSel *int, fileList *ui.ListState, menu func(m *ui.Menu, f git.FileChange), loadDiff func(f git.FileChange)) {
+	hv := &a.historyView
+	cache := tv.treeRows.lookup(listID, files, hv.treeCollapseRev, hv.treeCollapsed)
+	if tv.treeListID != listID {
+		tv.treeListID = listID
+		tv.treeFocus = ""
 	}
 
 	desired := -1
-	if hv.treeFocus != "" {
-		if row, ok := cache.rowByFolder[hv.treeFocus]; ok {
+	if tv.treeFocus != "" {
+		if row, ok := cache.rowByFolder[tv.treeFocus]; ok {
 			desired = row
 		}
 	}
-	if desired < 0 && hv.fileSel >= 0 && hv.fileSel < len(hv.files) {
-		desired = cache.rowOfFile(hv.files[hv.fileSel].Path)
+	if desired < 0 && *fileSel >= 0 && *fileSel < len(files) {
+		desired = cache.rowOfFile(files[*fileSel].Path)
 	}
-	hv.fileList.Key = func(row int) any {
+	fileList.Key = func(row int) any {
 		r := cache.rows[row]
 		return historyTreeRowKey{folder: r.folder, path: rowKeyPath(r)}
 	}
-	hv.fileList.Label = func(row int) string {
+	fileList.Label = func(row int) string {
 		r := cache.rows[row]
 		if r.folder {
 			return historyTreeFolderLabel(r)
 		}
 		return "File " + r.file.Path
 	}
-	hv.fileList.Selected = &hv.treeRowSel
+	fileList.Selected = &tv.treeRowSel
 	// Choose rather than a bare write: the list otherwise takes a selection
 	// left at the row it chose last for its item staying put, and moves it
 	// with that item as rows come and go. Here the selection is derived
 	// fresh every frame, so the list's own tracking must never apply.
-	hv.fileList.Choose(desired)
+	fileList.Choose(desired)
 
 	listTheme := *c.Theme()
 	listTheme.Accent = ui.Transparent
@@ -185,26 +234,26 @@ func (a *app) historyFileTree(c *ui.Context, p palette) {
 	ui.Themed(c.Key("files-theme"), &listTheme).
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
-			list := ui.List(c.Key("files-scroll"), &hv.fileList, len(cache.rows)).
+			list := ui.List(c.Key("files-scroll"), fileList, len(cache.rows)).
 				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
-					a.historyTreeRow(r.Context, r.Hovered(), p, cache, cache.rows[r.Index], r.Selected())
+					a.historyTreeRow(r.Context, r.Hovered(), p, tv, cache.rows[r.Index], r.Selected(), menu)
 				})
-			if list.Changed() && hv.treeRowSel >= 0 && hv.treeRowSel < len(cache.rows) {
-				a.historyTreeRowChosen(cache, hv.treeRowSel)
+			if list.Changed() && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
+				a.historyTreeRowChosen(tv, cache, tv.treeRowSel, fileSel, loadDiff)
 			}
 			// Right expands a collapsed folder row and Left collapses an open
 			// one, on the row the selection rests on. A file row answers
 			// neither: the keys move rows in an outline, but the tree rows
 			// here carry no nesting of their own under a file.
-			if hv.treeRowSel >= 0 && hv.treeRowSel < len(cache.rows) {
-				if row := cache.rows[hv.treeRowSel]; row.folder {
+			if tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
+				if row := cache.rows[tv.treeRowSel]; row.folder {
 					collapsed := hv.treeCollapsed[row.fullPath]
 					if collapsed {
-						if hv.fileList.Shortcut(c, 0, ui.KeyRight) {
+						if fileList.Shortcut(c, 0, ui.KeyRight) {
 							a.setHistoryFolderCollapsed(row.fullPath, false)
 						}
-					} else if hv.fileList.Shortcut(c, 0, ui.KeyLeft) {
+					} else if fileList.Shortcut(c, 0, ui.KeyLeft) {
 						a.setHistoryFolderCollapsed(row.fullPath, true)
 					}
 				}
@@ -234,34 +283,27 @@ func historyTreeFolderLabel(r changesTreeRow) string {
 // historyTreeRowChosen applies a selection the list reports: a file row
 // becomes the chosen file and its diff loads; a folder row moves only the
 // focus, the diff of the file chosen before keeps showing.
-func (a *app) historyTreeRowChosen(cache *historyTreeCache, row int) {
-	hv := &a.historyView
+func (a *app) historyTreeRowChosen(tv *historyTreeView, cache *historyTreeCache, row int, fileSel *int, loadDiff func(f git.FileChange)) {
 	r := cache.rows[row]
 	if r.folder {
-		hv.treeFocus = r.fullPath
+		tv.treeFocus = r.fullPath
 		return
 	}
-	hv.treeFocus = ""
+	tv.treeFocus = ""
 	if flat, ok := cache.flatByPath[r.file.Path]; ok {
-		hv.fileSel = flat
+		*fileSel = flat
 	}
-	if hv.sel != "" {
-		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, r.file))
-	}
+	loadDiff(r.file)
 }
 
-// historyTreeRow builds one row of the changed-file tree, dispatching on
-// the row kind.
-func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, cache *historyTreeCache, row changesTreeRow, selected bool) {
-	hv := &a.historyView
+// historyTreeRow builds one row of a changed-file tree, dispatching on the
+// row kind.
+func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesTreeRow, selected bool, menu func(m *ui.Menu, f git.FileChange)) {
 	if row.folder {
-		a.historyTreeFolderRow(c, hovered, p, row, selected)
+		a.historyTreeFolderRow(c, hovered, p, tv, row, selected)
 		return
 	}
-	changedFileTreeRow(c, hovered, p, row, selected,
-		func(m *ui.Menu, f git.FileChange) {
-			a.historyFileContextMenu(m, hv.commit, f)
-		})
+	changedFileTreeRow(c, hovered, p, row, selected, menu)
 }
 
 // historyTreeFolderRow renders one folder of the tree: its indentation,
@@ -272,7 +314,7 @@ func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, cache *hist
 // hiding the selected file reads as the selected one. The button's name
 // carries the Folder word the row's own list-item label does not, so a
 // click by name lands on the control unambiguously.
-func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, row changesTreeRow, selected bool) {
+func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesTreeRow, selected bool) {
 	hv := &a.historyView
 	collapsed := hv.treeCollapsed[row.fullPath]
 
@@ -313,7 +355,7 @@ func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, row c
 		ui.Text(c, fmt.Sprintf("%d %s", row.count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 	})
 	if b.Clicked() {
-		hv.treeFocus = row.fullPath
+		tv.treeFocus = row.fullPath
 		a.setHistoryFolderCollapsed(row.fullPath, !collapsed)
 	}
 }

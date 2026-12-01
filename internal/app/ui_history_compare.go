@@ -29,6 +29,11 @@ type historyCompareState struct {
 	// it resets wherever fileSel does, so a new or swapped comparison's
 	// list starts at its first row.
 	fileList ui.ListState
+
+	// tree is the comparison's own tree state: the rows and the folder
+	// focus of one comparison never leak into the single commit's tree or
+	// the other comparison's.
+	tree historyTreeView
 }
 
 // historySelectionCache is the one-entry cache syncHistorySelection builds
@@ -367,9 +372,19 @@ func (a *app) historyMultiSelectInfo(c *ui.Context, p palette) {
 	})
 }
 
+// compareTreeListID is the identity of the two-commit comparison's file
+// list for its tree: the base and target hashes in their order. Swapping
+// the direction is a different list, so the folder focus of the comparison
+// before the swap cannot carry into the one after.
+func compareTreeListID(base, target git.Commit) string {
+	return base.Hash + ".." + target.Hash
+}
+
 // historyCompareFileList renders the files changed between the compared
 // commits, styled as the single commit's changed-file list. Clicking a file
-// loads its range diff into the shared diff panel.
+// loads its range diff into the shared diff panel. The header carries the
+// icon button switching the list between the flat list and the tree, the
+// same choice the single commit's header offers.
 func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	cmp := &hv.compare
@@ -378,6 +393,16 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 			ui.Text(c, "Changed files").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine()
 			if len(cmp.files) > 0 {
 				ui.Text(c, fmt.Sprint(len(cmp.files))).FontSize(11).TextColor(p.faint).SingleLine()
+			}
+			ui.Spacer(c)
+			label := "Show as Tree"
+			icon, fb := "list.bullet.indent", fallbackTreeList
+			if hv.treeMode {
+				label = "Show as List"
+				icon, fb = "list.bullet", fallbackFlatList
+			}
+			if iconBtn(c.Key("history-compare-files-view-toggle"), icon, fb, 13, p.muted, label, p).Clicked() {
+				a.toggleHistoryTree()
 			}
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
@@ -398,11 +423,21 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 			ui.Row(c.Key("compare-files-empty")).Padding(8, 14).FillWidth().Shrink(0).Children(func() {
 				ui.Text(c, "No differences").FontSize(11.5).TextColor(p.faint).SingleLine()
 			})
-		default:
+		case hv.treeMode:
 			// Compare-mode file rows carry only the external diff entry
 			// of their context menu: the File History and Blame entries
 			// of the single-commit rows belong to one commit, not to a
 			// range.
+			a.historyFileTreeList(c.Key("compare-files"), p, &cmp.tree, compareTreeListID(cmp.base, cmp.target), cmp.files, &cmp.fileSel, &cmp.fileList,
+				func(m *ui.Menu, f git.FileChange) {
+					a.compareFileContextMenu(m, f)
+				},
+				func(f git.FileChange) {
+					if cmp.base.Hash != "" {
+						hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(cmp.base, cmp.target, f))
+					}
+				})
+		default:
 			changedFileList(c.Key("compare-files"), &cmp.fileList, cmp.files, p, &cmp.fileSel,
 				func(m *ui.Menu, f git.FileChange) {
 					a.compareFileContextMenu(m, f)
