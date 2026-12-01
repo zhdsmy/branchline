@@ -109,8 +109,23 @@ type historyTreeView struct {
 	// commit hash of the single-commit list, the base and target hashes of a
 	// two-commit comparison — swapping the direction is a new list — or the
 	// commit hash of a working-tree comparison, whose refreshes keep the
-	// focus because the comparison itself is unchanged.
+	// focus while the focused folder and selected file stay present.
 	treeListID string
+}
+
+// historyFileViewToggle renders the header icon button switching a
+// changed-file list on the History page between the flat list and the tree.
+// The three lists pass their own widget key and share the one view choice.
+func (a *app) historyFileViewToggle(c *ui.Context, key string, p palette) {
+	label := "Show as Tree"
+	icon, fb := "list.bullet.indent", fallbackTreeList
+	if a.historyView.treeMode {
+		label = "Show as List"
+		icon, fb = "list.bullet", fallbackFlatList
+	}
+	if iconBtn(c.Key(key), icon, fb, 13, p.muted, label, p).Clicked() {
+		a.toggleHistoryTree()
+	}
 }
 
 // toggleHistoryTree switches the changed-file lists between the flat list
@@ -205,6 +220,8 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 	if tv.treeFocus != "" {
 		if row, ok := cache.rowByFolder[tv.treeFocus]; ok {
 			desired = row
+		} else {
+			tv.treeFocus = ""
 		}
 	}
 	if desired < 0 && *fileSel >= 0 && *fileSel < len(files) {

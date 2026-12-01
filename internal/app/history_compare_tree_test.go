@@ -69,6 +69,27 @@ func TestHistoryCompareTreeToggleAppliesEverywhereAndPersists(t *testing.T) {
 			t.Fatalf("compare file row %q missing in tree mode; texts=%q", path, h.ui.Texts())
 		}
 	}
+	if _, ok := historyFolderShown(h, "Folder chain, 2 files"); ok {
+		t.Fatal("the single-child folder chain did not merge into chain/deep/down")
+	}
+	var order []string
+	for _, r := range h.app.historyView.compare.tree.treeRows.rows {
+		if r.folder {
+			order = append(order, "folder:"+r.fullPath)
+		} else {
+			order = append(order, "file:"+r.file.Path)
+		}
+	}
+	wantOrder := []string{
+		"folder:chain/deep/down",
+		"file:chain/deep/down/alpha.txt",
+		"file:chain/deep/down/gamma.txt",
+		"folder:seedonly",
+		"file:seedonly/seed.txt",
+	}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("compare tree row order = %q, want %q", order, wantOrder)
+	}
 
 	// Leaving the comparison for the single commit keeps the tree choice.
 	clickCommitRow(t, h, f.c3, "tree tip")
@@ -133,7 +154,7 @@ func TestHistoryCompareTreeFollowsSingleCommitChoice(t *testing.T) {
 	if _, ok := historyFolderShown(h, "Folder chain/deep/down, 2 files"); !ok {
 		t.Fatalf("the comparison did not follow the tree choice; texts=%q", h.ui.Texts())
 	}
-	if historyFileRowShown(h, "chain/deep/down/alpha.txt") && !h.ui.HasText("alpha.txt") {
+	if !historyFileRowShown(h, "chain/deep/down/alpha.txt") || !h.ui.HasText("alpha.txt") {
 		t.Fatalf("the comparison tree shows no rows; texts=%q", h.ui.Texts())
 	}
 
@@ -283,6 +304,7 @@ func TestHistoryCompareTreeCollapseClickAndDiff(t *testing.T) {
 	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
 		t.Fatalf("gamma diff request = %+v, want the range diff of c1…c3", hv.diff.req)
 	}
+	assertDiffMatchesRange(t, h, repo, f.c1, f.c3, "chain/deep/down/gamma.txt")
 
 	// The file row's context menu carries only the external diff entry: the
 	// File History and Blame entries belong to one commit, not to a range.
@@ -328,12 +350,16 @@ func TestHistoryCompareTreeToggleKeepsSelectionAndKeys(t *testing.T) {
 		t.Fatalf("setup: diff path = %q, want seedonly/seed.txt", got)
 	}
 	flatSel := hv.compare.fileSel
+	prevDiffState := hv.diff.state
 
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
 	h.ui.Frame()
 	if hv.compare.fileSel != flatSel {
 		t.Fatalf("fileSel = %d after switching to the tree, want %d", hv.compare.fileSel, flatSel)
+	}
+	if hv.diff.loading || hv.diff.state != prevDiffState {
+		t.Fatalf("switching to the tree reloaded the diff: loading=%v sameState=%v", hv.diff.loading, hv.diff.state == prevDiffState)
 	}
 	if got := hv.diff.req.File.Path; got != "seedonly/seed.txt" {
 		t.Fatalf("diff path = %q after switching to the tree, want seedonly/seed.txt", got)
@@ -373,11 +399,16 @@ func TestHistoryCompareTreeToggleKeepsSelectionAndKeys(t *testing.T) {
 	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
 		t.Fatalf("gamma diff request = %+v, want the range diff of c1…c3", hv.diff.req)
 	}
+	assertDiffMatchesRange(t, h, repo, f.c1, f.c3, "chain/deep/down/gamma.txt")
 
-	// Switching back to the list selects the same file there.
+	// Switching back to the list selects the same file there without reloading.
+	gammaDiffState := hv.diff.state
 	mustClick(t, h, "Show as List")
 	h.ui.Frame()
 	h.ui.Frame()
+	if hv.diff.loading || hv.diff.state != gammaDiffState {
+		t.Fatalf("switching back to the list reloaded the diff: loading=%v sameState=%v", hv.diff.loading, hv.diff.state == gammaDiffState)
+	}
 	row, ok = h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/gamma.txt"))
 	if !ok || !row.Selected {
 		t.Fatalf("flat row access = %+v (found=%v), want the same file selected", row, ok)
@@ -658,5 +689,250 @@ func TestHistoryCompareTreeLoopbackSSH(t *testing.T) {
 	}
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "ssh alpha two") {
 		t.Fatalf("SSH tree diff insertions = %q, want ssh alpha two", ins)
+	}
+}
+
+func TestHistoryCompareTreeLocalRefreshFocus(t *testing.T) {
+	// A working-tree refresh keeps folder focus while both the focused folder
+	// and the selected file survive, drops it without ghost focus when the
+	// focused folder disappears, and drops it when the selected file disappears
+	// or the list empties.
+	repo, f := newCompareTreeRepo(t, "cmptree-local-focus")
+	repo.WriteFile("chain/deep/down/alpha.txt", "alpha worktree\n")
+	repo.WriteFile("pack/new.txt", "new pack\n")
+	repo.WriteFile("root.txt", "root worktree\n")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	enterCompareLocal(t, h, f.c3, "tree tip")
+	h.drain()
+	hv := &h.app.historyView
+	mustClick(t, h, "Show as Tree")
+	h.ui.Frame()
+
+	// Folders sort before the root file in the compare-local tree.
+	var order []string
+	for _, r := range hv.compareLocal.tree.treeRows.rows {
+		if r.folder {
+			order = append(order, "folder:"+r.fullPath)
+		} else {
+			order = append(order, "file:"+r.file.Path)
+		}
+	}
+	wantOrder := []string{
+		"folder:chain/deep/down",
+		"file:chain/deep/down/alpha.txt",
+		"folder:pack",
+		"file:pack/new.txt",
+		"file:root.txt",
+	}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("compare-local tree row order = %q, want %q", order, wantOrder)
+	}
+
+	// Focus the pack folder while alpha.txt stays the selected file.
+	mustClick(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
+	h.drain()
+	mustClick(t, h, "Folder pack, 1 file")
+	h.ui.Frame()
+	h.ui.Frame()
+	if hv.compareLocal.tree.treeFocus != "pack" {
+		t.Fatalf("setup: compareLocal treeFocus = %q, want pack", hv.compareLocal.tree.treeFocus)
+	}
+
+	// Refreshing after unrelated edits keeps the focus on pack while alpha's
+	// diff updates in place.
+	repo.WriteFile("chain/deep/down/alpha.txt", "alpha worktree\nalpha refreshed\n")
+	repo.WriteFile("freshdir/fresh.txt", "fresh\n")
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if hv.compareLocal.tree.treeFocus != "pack" {
+		t.Fatalf("treeFocus = %q after surviving refresh, want pack", hv.compareLocal.tree.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, "pack, 1 file"); !ok || !row.Selected {
+		t.Fatalf("pack row access after surviving refresh = %+v (found=%v), want Selected=true", row, ok)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "alpha refreshed") {
+		t.Fatalf("diff insertions after refresh = %q, want alpha refreshed", ins)
+	}
+
+	// Removing pack/new.txt drops the vanished folder focus immediately so
+	// recreating a file under pack later does not resurrect stale focus.
+	if err := os.Remove(filepath.Join(repo.Path(), "pack/new.txt")); err != nil {
+		t.Fatal(err)
+	}
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if hv.compareLocal.tree.treeFocus != "" {
+		t.Fatalf("treeFocus = %q after focused folder vanished, want empty", hv.compareLocal.tree.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/alpha.txt")); !ok || !row.Selected {
+		t.Fatalf("alpha row access after focused folder vanished = %+v (found=%v), want Selected=true", row, ok)
+	}
+
+	repo.WriteFile("pack/again.txt", "pack again\n")
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if _, ok := historyFolderShown(h, "Folder pack, 1 file"); !ok {
+		t.Fatalf("pack folder did not reappear after creating pack/again.txt; texts=%q", h.ui.Texts())
+	}
+	if hv.compareLocal.tree.treeFocus != "" {
+		t.Fatalf("stale treeFocus = %q resurrected when pack reappeared, want empty", hv.compareLocal.tree.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/alpha.txt")); !ok || !row.Selected {
+		t.Fatalf("alpha row lost selection when pack reappeared = %+v (found=%v), want Selected=true", row, ok)
+	}
+
+	// When the selected file disappears across a refresh, folder focus drops
+	// alongside the list reset and selection follows the new first file.
+	mustClick(t, h, "Folder pack, 1 file")
+	h.ui.Frame()
+	if hv.compareLocal.tree.treeFocus != "pack" {
+		t.Fatalf("setup: treeFocus = %q, want pack", hv.compareLocal.tree.treeFocus)
+	}
+	repo.Git("checkout", "--", "chain/deep/down/alpha.txt")
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if hv.compareLocal.tree.treeFocus != "" {
+		t.Fatalf("treeFocus = %q after selected file vanished, want empty", hv.compareLocal.tree.treeFocus)
+	}
+	if got := hv.compareLocal.files[hv.compareLocal.fileSel].Path; got != "root.txt" {
+		t.Fatalf("selected file after alpha reverted = %q, want root.txt", got)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("root.txt")); !ok || !row.Selected {
+		t.Fatalf("root.txt row access after alpha reverted = %+v (found=%v), want Selected=true", row, ok)
+	}
+
+	// Emptying the working-tree comparison clears folder focus before changes
+	// return later.
+	mustClick(t, h, "Folder freshdir, 1 file")
+	h.ui.Frame()
+	if hv.compareLocal.tree.treeFocus != "freshdir" {
+		t.Fatalf("setup: treeFocus = %q, want freshdir", hv.compareLocal.tree.treeFocus)
+	}
+	repo.Git("checkout", "--", "root.txt")
+	for _, p := range []string{"pack/again.txt", "freshdir/fresh.txt"} {
+		if err := os.Remove(filepath.Join(repo.Path(), p)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if len(hv.compareLocal.files) != 0 {
+		t.Fatalf("expected clean working tree, got files=%+v", hv.compareLocal.files)
+	}
+	if hv.compareLocal.tree.treeFocus != "" {
+		t.Fatalf("treeFocus = %q after list emptied, want empty", hv.compareLocal.tree.treeFocus)
+	}
+	repo.WriteFile("chain/deep/down/alpha.txt", "alpha back\n")
+	repo.WriteFile("freshdir/back.txt", "fresh back\n")
+	h.app.session.Reload()
+	h.drain()
+	h.drain()
+	if hv.compareLocal.tree.treeFocus != "" {
+		t.Fatalf("treeFocus = %q after changes returned, want empty", hv.compareLocal.tree.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/alpha.txt")); !ok || !row.Selected {
+		t.Fatalf("alpha row access after changes returned = %+v (found=%v), want Selected=true", row, ok)
+	}
+}
+
+func TestHistoryCompareTreeExitAndDoubleSwapDropFocus(t *testing.T) {
+	// Returning from either comparison mode to the same single commit drops
+	// any earlier single-commit folder focus, and swapping twice before the
+	// first swap finishes still drops the comparison's folder focus.
+	repo, f := newCompareTreeRepo(t, "cmptree-exit-focus")
+	repo.WriteFile("chain/deep/down/alpha.txt", "alpha dirty\n")
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, f.c3, "tree tip")
+	h.drain()
+	hv := &h.app.historyView
+
+	mustClick(t, h, "Show as Tree")
+	h.ui.Frame()
+	// Focus the expanded chain folder on c3 via Up from the first file.
+	mustClick(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
+	h.drain()
+	h.ui.Key(0, ui.KeyUp)
+	h.ui.Frame()
+	if hv.treeFocus != "chain/deep/down" {
+		t.Fatalf("setup: single-commit treeFocus = %q, want chain/deep/down", hv.treeFocus)
+	}
+
+	// Entering two-commit comparison and returning to c3 drops the old focus.
+	cmdClickCommitRow(t, h, f.c1, "tree base")
+	h.ui.Frame()
+	h.drain()
+	clickCommitRow(t, h, f.c3, "tree tip")
+	h.ui.Frame()
+	h.drain()
+	if hv.mode != historySingleCommit {
+		t.Fatalf("mode = %d after returning to c3, want single commit", hv.mode)
+	}
+	if hv.treeFocus != "" {
+		t.Fatalf("single-commit treeFocus = %q after returning from compare, want empty", hv.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/alpha.txt")); !ok || !row.Selected {
+		t.Fatalf("single-commit first file after returning from compare = %+v (found=%v), want Selected=true", row, ok)
+	}
+
+	// Entering Compare to Local Changes and clicking Show Commit drops focus too.
+	mustClick(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
+	h.drain()
+	h.ui.Key(0, ui.KeyUp)
+	h.ui.Frame()
+	if hv.treeFocus != "chain/deep/down" {
+		t.Fatalf("setup: single-commit treeFocus = %q before compare-local, want chain/deep/down", hv.treeFocus)
+	}
+	enterCompareLocal(t, h, f.c3, "tree tip")
+	h.drain()
+	mustClick(t, h, "Show Commit")
+	h.ui.Frame()
+	h.drain()
+	if hv.mode != historySingleCommit {
+		t.Fatalf("mode = %d after Show Commit, want single commit", hv.mode)
+	}
+	if hv.treeFocus != "" {
+		t.Fatalf("single-commit treeFocus = %q after Show Commit, want empty", hv.treeFocus)
+	}
+
+	// Double-swapping while the first swap's read is still in flight drops the
+	// comparison's folder focus even though the direction returns to c1…c3.
+	cmdClickCommitRow(t, h, f.c1, "tree base")
+	h.ui.Frame()
+	h.drain()
+	mustClick(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
+	h.drain()
+	h.ui.Key(0, ui.KeyUp)
+	h.ui.Frame()
+	if hv.compare.tree.treeFocus != "chain/deep/down" {
+		t.Fatalf("setup: compare treeFocus = %q before double swap, want chain/deep/down", hv.compare.tree.treeFocus)
+	}
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Swap Comparison Direction")
+	h.ui.Frame()
+	firstSwap := h.queue.WaitWorker(t)
+	mustClick(t, h, "Swap Comparison Direction")
+	h.ui.Frame()
+	secondSwap := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(firstSwap)
+	h.queue.ReleaseWorker(secondSwap)
+	h.drain()
+	h.drain()
+	if hv.compare.base.Hash != f.c1 || hv.compare.target.Hash != f.c3 {
+		t.Fatalf("after double swap direction = %s…%s, want c1…c3", short7(hv.compare.base.Hash), short7(hv.compare.target.Hash))
+	}
+	if hv.compare.tree.treeFocus != "" {
+		t.Fatalf("compare treeFocus = %q after double swap, want empty", hv.compare.tree.treeFocus)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileRowLabel("chain/deep/down/alpha.txt")); !ok || !row.Selected {
+		t.Fatalf("first file row after double swap = %+v (found=%v), want Selected=true", row, ok)
 	}
 }

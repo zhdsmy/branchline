@@ -662,15 +662,7 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 				ui.Text(c, fmt.Sprint(len(hv.files))).FontSize(11).TextColor(p.faint).SingleLine()
 			}
 			ui.Spacer(c)
-			label := "Show as Tree"
-			icon, fb := "list.bullet.indent", fallbackTreeList
-			if hv.treeMode {
-				label = "Show as List"
-				icon, fb = "list.bullet", fallbackFlatList
-			}
-			if iconBtn(c.Key("history-files-view-toggle"), icon, fb, 13, p.muted, label, p).Clicked() {
-				a.toggleHistoryTree()
-			}
+			a.historyFileViewToggle(c, "history-files-view-toggle", p)
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		switch {

@@ -101,6 +101,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 		cl.files = nil
 		cl.fileSel = -1
 		cl.fileList = ui.ListState{}
+		cl.tree = historyTreeView{}
 		hv.diff.Clear(a.session, "history-diff")
 	}
 	started := sessionRead(a.session, "history-compare-local", func(repo *git.Repo) ([]git.FileChange, error) {
@@ -119,6 +120,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 			cl.files = nil
 			cl.fileSel = -1
 			cl.fileList = ui.ListState{}
+			cl.tree = historyTreeView{}
 			hv.diff.Clear(a.session, "history-diff")
 			return
 		}
@@ -128,6 +130,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 		if len(files) == 0 {
 			cl.fileSel = -1
 			cl.fileList = ui.ListState{}
+			cl.tree = historyTreeView{}
 			hv.diff.Clear(a.session, "history-diff")
 			return
 		}
@@ -143,6 +146,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 		cl.fileSel = sel
 		if !keepExisting || !kept {
 			cl.fileList = ui.ListState{}
+			cl.tree.treeFocus = ""
 		}
 		req := worktreeFileDiffRequest(cl.commit, files[sel], rev)
 		if keepExisting && kept {
@@ -235,8 +239,9 @@ func (a *app) historyCompareLocalInfo(c *ui.Context, p palette) {
 // have no meaning for a comparison against uncommitted content. The header
 // carries the icon button switching the list between the flat list and the
 // tree, the same choice the other file lists offer; the tree keys on the
-// commit alone, so a working-tree refresh of the same comparison keeps the
-// folder focus.
+// commit alone, so a working-tree refresh keeps the folder focus while the
+// focused folder and selected file survive, and drops it if either disappears
+// or the list resets.
 func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	cl := &hv.compareLocal
@@ -247,15 +252,7 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 				ui.Text(c, fmt.Sprint(len(cl.files))).FontSize(11).TextColor(p.faint).SingleLine()
 			}
 			ui.Spacer(c)
-			label := "Show as Tree"
-			icon, fb := "list.bullet.indent", fallbackTreeList
-			if hv.treeMode {
-				label = "Show as List"
-				icon, fb = "list.bullet", fallbackFlatList
-			}
-			if iconBtn(c.Key("history-compare-local-files-view-toggle"), icon, fb, 13, p.muted, label, p).Clicked() {
-				a.toggleHistoryTree()
-			}
+			a.historyFileViewToggle(c, "history-compare-local-files-view-toggle", p)
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		switch {

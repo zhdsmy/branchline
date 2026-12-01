@@ -253,6 +253,7 @@ func (a *app) exitHistoryMode() {
 	hv.files = nil
 	hv.fileSel = -1
 	hv.fileList = ui.ListState{}
+	hv.historyTreeView = historyTreeView{}
 	hv.compare = historyCompareState{fileSel: -1}
 	hv.compareLocal = historyCompareLocalState{fileSel: -1}
 }
@@ -273,6 +274,7 @@ func (a *app) startHistoryCompareLoad() {
 	hv.compare.files = nil
 	hv.compare.fileSel = -1
 	hv.compare.fileList = ui.ListState{}
+	hv.compare.tree = historyTreeView{}
 	hv.diff.Clear(a.session, "history-diff")
 	started := sessionRead(a.session, "history-compare", func(repo *git.Repo) ([]git.FileChange, error) {
 		return repo.RangeFiles(baseHash, targetHash)
@@ -395,15 +397,7 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 				ui.Text(c, fmt.Sprint(len(cmp.files))).FontSize(11).TextColor(p.faint).SingleLine()
 			}
 			ui.Spacer(c)
-			label := "Show as Tree"
-			icon, fb := "list.bullet.indent", fallbackTreeList
-			if hv.treeMode {
-				label = "Show as List"
-				icon, fb = "list.bullet", fallbackFlatList
-			}
-			if iconBtn(c.Key("history-compare-files-view-toggle"), icon, fb, 13, p.muted, label, p).Clicked() {
-				a.toggleHistoryTree()
-			}
+			a.historyFileViewToggle(c, "history-compare-files-view-toggle", p)
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		switch {
