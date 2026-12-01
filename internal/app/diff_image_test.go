@@ -151,11 +151,14 @@ func countDiffImageReads(t *testing.T) *diffImageCounters {
 	return c
 }
 
-// diffImageNames is the accessibility names of the image elements on screen.
+// diffImageNames is the accessibility names of the diff preview's images on
+// screen. Icons expose under the same role as images, so only the names the
+// preview gives its pair count.
 func diffImageNames(tt *ui.Tester) []string {
 	var names []string
 	for _, a := range tt.AccessAll() {
-		if a.Role == ui.RoleImage {
+		if a.Role == ui.RoleImage &&
+			(strings.HasPrefix(a.Name, "Old image, ") || strings.HasPrefix(a.Name, "New image, ")) {
 			names = append(names, a.Name)
 		}
 	}
