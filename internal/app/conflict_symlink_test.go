@@ -91,3 +91,90 @@ func TestConflictSymlinkSaveRefusedAfterWorktreeBecomesLink(t *testing.T) {
 		t.Fatalf("the user's resolution draft was dropped after the refusal: %q", st.draft)
 	}
 }
+
+// conflictSymlinkRetarget replaces path in the repository with a symlink to
+// target.
+func conflictSymlinkRetarget(t *testing.T, repo *gitRepoFixture, path, target string) {
+	t.Helper()
+	full := filepath.Join(repo.Path(), path)
+	if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, full); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// conflictSymlinkMergeFixture builds a merge where f.txt is a regular file
+// at the base and a symbolic link to a different target on each side, then
+// points the working tree link at a file whose content is nothing but
+// conflict markers: the user's resolution, which only the link text — never
+// the target file — must answer for.
+func conflictSymlinkMergeFixture(t *testing.T, repo *gitRepoFixture) {
+	t.Helper()
+	repo.WriteFile("f.txt", "base\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "base commit")
+	repo.Git("checkout", "-q", "-b", "side")
+	conflictSymlinkRetarget(t, repo, "f.txt", "target-side.txt")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "side link")
+	repo.Git("checkout", "-q", "main")
+	conflictSymlinkRetarget(t, repo, "f.txt", "target-main.txt")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "main link")
+	if out, err := tryGitCommand(repo.Path(), "merge", "--no-edit", "side"); err == nil {
+		t.Fatalf("fixture: merge unexpectedly succeeded: %s", out)
+	}
+	if out := gitOutTrim(t, repo.Path(), "ls-files", "-u"); !strings.Contains(out, "f.txt") {
+		t.Fatalf("fixture: merge produced no unmerged entries for f.txt: %q", out)
+	}
+	repo.WriteFile("marked.txt", "<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n")
+	conflictSymlinkRetarget(t, repo, "f.txt", "marked.txt")
+}
+
+// The Mark Resolved button of a conflicted symlink row stages the link
+// itself: retargeting the link at a file full of conflict markers is a valid
+// resolution because git add records the link's own bytes. The conflict
+// leaves the list without an error, and the index holds mode 120000 with the
+// link text as its blob.
+func TestConflictSymlinkMarkResolvedFromChangesRow(t *testing.T) {
+	repo := newGitRepo(t, "csymlink-mark")
+	conflictSymlinkMergeFixture(t, repo)
+
+	h := openConflictedMerge(t, repo)
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Conflicted f.txt"); !ok {
+		t.Fatalf("conflict row missing; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Mark Resolved f.txt")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("mark resolved of the retargeted link failed: %v", err)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); ok {
+		t.Fatalf("an error shows in the page; texts=%q", h.ui.Texts())
+	}
+	if out := gitOutTrim(t, repo.Path(), "ls-files", "-u"); out != "" {
+		t.Fatalf("unmerged entries survived mark resolved: %q", out)
+	}
+	staged := strings.TrimSpace(repo.Git("ls-files", "-s", "--", "f.txt"))
+	fields := strings.Fields(staged)
+	if len(fields) != 4 || fields[0] != "120000" || fields[2] != "0" {
+		t.Fatalf("index entry %q, want exactly one entry with mode 120000 stage 0", staged)
+	}
+	if blob := repo.Git("cat-file", "-p", fields[1]); blob != "marked.txt" {
+		t.Fatalf("staged blob %q, want the link text marked.txt", blob)
+	}
+	target, err := os.Readlink(filepath.Join(repo.Path(), "f.txt"))
+	if err != nil || target != "marked.txt" {
+		t.Fatalf("worktree link target %q err %v, want marked.txt", target, err)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Conflicted f.txt"); ok {
+		t.Fatalf("conflict row still rendered after resolution; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Conflicted (") {
+		t.Fatalf("Conflicted section still rendered after resolution; texts=%q", h.ui.Texts())
+	}
+}
