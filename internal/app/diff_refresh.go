@@ -48,6 +48,7 @@ func (d *diffPanel) RefreshIfChanged(s *repoSession, scope string) bool {
 			return
 		}
 		d.applyRefreshResult(s, res)
+		d.maybeLoadDiffImages(s, scope)
 	})
 }
 

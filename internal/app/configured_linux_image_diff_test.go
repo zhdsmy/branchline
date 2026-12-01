@@ -8,7 +8,7 @@ import (
 
 // A PNG changed in one commit of a configured Linux SSH repository (sshlab)
 // previews both sides over the connection: the parent's smaller red image
-// against the commit's larger blue one, sizes read and decoded on the
+// against the commit's larger blue one, sizes and content read on the
 // server.
 func TestConfiguredLinuxImageDiff(t *testing.T) {
 	repo, srv := configuredLinuxRepo(t)

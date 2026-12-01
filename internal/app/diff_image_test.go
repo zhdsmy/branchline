@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -546,8 +547,8 @@ func TestDiffImageStaleResultDiscarded(t *testing.T) {
 	}
 	patchWorker := h.queue.WaitWorker(t)
 	h.queue.ReleaseWorker(patchWorker)
-	// The patch completion applies, and the frame after it starts the image
-	// read, which the pause holds before it can run.
+	// The patch completion applies and starts the image read, which the
+	// pause holds before it can run.
 	h.queue.RunNext(t)
 	h.ui.Frame()
 	imageWorker := h.queue.WaitWorker(t)
@@ -679,4 +680,188 @@ func TestDiffImageLoopbackSSH(t *testing.T) {
 	mustClick(t, h, fileRowLabel("pic.png"))
 	h.drain()
 	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
+}
+
+// A BlobContent read failure surfaces through the diff error placeholder
+// with redacted text and Retry instead of the decode-failure card, and
+// clicking Retry loads the pair once the read succeeds.
+func TestDiffImageBlobContentReadErrorSurfacesRetry(t *testing.T) {
+	repo := newGitRepo(t, "img-read-err")
+	v1 := pngImageBytes(t, 24, 16, diffImgRed)
+	v2 := pngImageBytes(t, 32, 20, diffImgBlue)
+	first := commitImageFile(t, repo, "pic.png", v1, "add pic")
+	second := commitImageFile(t, repo, "pic.png", v2, "recolor pic")
+
+	var failOnce atomic.Bool
+	failOnce.Store(true)
+	origContent := diffImageBlobContent
+	diffImageBlobContent = func(r *git.Repo, side git.BlobSide) ([]byte, error) {
+		if failOnce.Load() {
+			return nil, errors.New("fatal: unable to access 'https://alice:top-secret-token@example.test/repo.git': connection reset")
+		}
+		return origContent(r, side)
+	}
+	t.Cleanup(func() { diffImageBlobContent = origContent })
+
+	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
+	c := git.Commit{Hash: second, Parents: []string{first}}
+	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(c, git.FileChange{Path: "pic.png", Status: 'M'})) {
+		t.Fatal("expected image diff load to start")
+	}
+	h.drain()
+
+	if !h.ui.HasText("Failed to load diff") {
+		t.Fatalf("read error placeholder missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("The image could not be decoded.") {
+		t.Fatalf("blob read failure was misclassified as decode failure; texts=%q", h.ui.Texts())
+	}
+	if strings.Contains(strings.Join(h.ui.Texts(), "\n"), "top-secret-token") {
+		t.Fatalf("credential leaked into diff error text; texts=%q", h.ui.Texts())
+	}
+
+	failOnce.Store(false)
+	if err := h.ui.Click("Retry Diff"); err != nil {
+		t.Fatalf("click Retry Diff on image read error: %v; texts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
+}
+
+// A passive refresh arriving while an image pair is still loading neither
+// wedges on the loading placeholder (when unchanged) nor drops the newer
+// pair (when the file changed in the meantime).
+func TestDiffImagePassiveRefreshDuringInFlightLoad(t *testing.T) {
+	repo := newGitRepo(t, "img-inflight-refresh")
+	v1 := pngImageBytes(t, 24, 16, diffImgRed)
+	v2 := pngImageBytes(t, 32, 20, diffImgBlue)
+	v3 := pngImageBytes(t, 40, 24, diffImgGreen)
+	commitImageFile(t, repo, "pic.png", v1, "commit pic")
+	writeImageFile(t, repo, "pic.png", v2)
+
+	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
+
+	// 1. Unchanged passive refresh while the first image load is paused.
+	h.queue.PauseWorkers()
+	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
+		t.Fatal("expected initial image diff load to start")
+	}
+	patch1 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(patch1)
+	h.queue.RunNext(t)
+	img1 := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
+		t.Fatal("expected unchanged passive refresh to start")
+	}
+	// Let the unchanged patch refresh settle before the in-flight image returns.
+	h.queue.RunNext(t)
+	h.queue.ReleaseWorker(img1)
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
+
+	// 2. Changed passive refresh while an image load for v2 is paused.
+	h.panel.Clear(h.session, h.scope)
+	h.queue.PauseWorkers()
+	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
+		t.Fatal("expected reload of v2 to start")
+	}
+	patch2 := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(patch2)
+	h.queue.RunNext(t)
+	img2 := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	writeImageFile(t, repo, "pic.png", v3)
+	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-4")) {
+		t.Fatal("expected changed passive refresh to start")
+	}
+	// Let the changed patch apply while img2 is still paused, then release img2.
+	h.queue.RunNext(t)
+	h.queue.ReleaseWorker(img2)
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 40, 24, len(v3))
+}
+
+// RefreshIfChanged updates the image pair immediately when content changes,
+// drops the image state when the file becomes textual, and switching
+// repositories discards an in-flight image read. Switching to Unified keeps
+// both columns visible.
+func TestDiffImageRefreshIfChangedRepoSwitchAndUnified(t *testing.T) {
+	repo1 := newGitRepo(t, "img-ric-1")
+	repo2 := newGitRepo(t, "img-ric-2")
+	repo2.CommitFile("readme.txt", "other repo\n", "init repo2")
+
+	v1 := pngImageBytes(t, 24, 16, diffImgRed)
+	v2 := pngImageBytes(t, 32, 20, diffImgBlue)
+	v3 := pngImageBytes(t, 40, 24, diffImgGreen)
+	commitImageFile(t, repo1, "pic.png", v1, "commit pic")
+	writeImageFile(t, repo1, "pic.png", v2)
+
+	h := newDiffPanelHarness(t, repo1.StoreRepo(), "img-diff")
+	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
+		t.Fatal("expected initial image diff load to start")
+	}
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
+
+	// Unified toggle keeps both Old and New image columns side by side.
+	if err := h.ui.Click("Unified"); err != nil {
+		t.Fatalf("click Unified: %v", err)
+	}
+	h.ui.Frame()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
+
+	// RefreshIfChanged detects on-disk content change and loads v3 in one drain.
+	writeImageFile(t, repo1, "pic.png", v3)
+	if !h.panel.RefreshIfChanged(h.session, h.scope) {
+		t.Fatal("expected RefreshIfChanged to start")
+	}
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 40, 24, len(v3))
+
+	// Switching repositories while an image read is paused drops the stale pair.
+	h.panel.Clear(h.session, h.scope)
+	h.queue.PauseWorkers()
+	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
+		t.Fatal("expected reload before repo switch to start")
+	}
+	patchW := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(patchW)
+	h.queue.RunNext(t)
+	imgW := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	h.session.Open(repo2.StoreRepo())
+	h.queue.ReleaseWorker(imgW)
+	h.drain()
+	if h.panel.images != nil {
+		t.Fatalf("stale image state survived repo switch: %+v", h.panel.images)
+	}
+	if names := diffImageNames(h.ui); len(names) != 0 {
+		t.Fatalf("stale images rendered after repo switch: %q", names)
+	}
+
+	// Replacing a binary image diff with a textual diff via RefreshIfChanged clears images.
+	h.session.Open(repo1.StoreRepo())
+	h.drain()
+	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
+		t.Fatal("expected reload after returning to repo1")
+	}
+	h.drain()
+	assertImagePair(t, h.ui, 24, 16, len(v1), 40, 24, len(v3))
+
+	// Overwrite tracked pic.png with identical v1 so the diff becomes empty (non-binary).
+	writeImageFile(t, repo1, "pic.png", v1)
+	if !h.panel.RefreshIfChanged(h.session, h.scope) {
+		t.Fatal("expected RefreshIfChanged to start after restoring pic.png")
+	}
+	h.drain()
+	if h.panel.images != nil {
+		t.Fatalf("image state lingered after RefreshIfChanged switched to non-binary diff: %+v", h.panel.images)
+	}
+	if names := diffImageNames(h.ui); len(names) != 0 {
+		t.Fatalf("image elements lingered after RefreshIfChanged switched to non-binary diff: %q", names)
+	}
 }

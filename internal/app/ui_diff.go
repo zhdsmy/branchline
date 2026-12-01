@@ -324,6 +324,7 @@ func (d *diffPanel) Reload(s *repoSession, scope string) bool {
 func (d *diffPanel) Clear(s *repoSession, scope string) {
 	if s != nil && scope != "" {
 		s.cancelRead(scope)
+		s.cancelRead(scope + "-img")
 	}
 	d.resetContent()
 	if s != nil {
@@ -362,6 +363,9 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 	limit := d.limit()
 
 	if !keepExisting {
+		if s != nil && scope != "" {
+			s.cancelRead(scope + "-img")
+		}
 		d.resetContent()
 		d.loading = true
 	}
@@ -542,17 +546,6 @@ func (d *diffPanel) View(c *ui.Context, s *repoSession, scope string, p palette)
 			d.req.EntireFile != s.DiffEntireFile() ||
 			d.req.ContextLines != s.DiffContextLines()) {
 		d.Load(s, scope, d.req)
-	}
-
-	// The render catches any binary image diff whose token has no matching
-	// image state — chiefly one applied by the automatic refresh's re-read,
-	// whose own completion cannot start the read. The gate inside makes
-	// this once per token, never per frame.
-	d.maybeLoadDiffImages(s, scope)
-	// A result replacing the display with something that is not a binary
-	// image diff leaves no use for the pair of the previous one.
-	if d.images != nil && !d.images.loading && !d.binary {
-		d.images = nil
 	}
 
 	panelKey := "diff-panel"

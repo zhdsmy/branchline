@@ -42,6 +42,8 @@ type diffImageSide struct {
 // different binary diff invalidates it without resetting the panel.
 type diffImages struct {
 	token     int
+	oldSide   git.BlobSide
+	newSide   git.BlobSide
 	loading   bool
 	tooLarge  bool
 	decodeErr bool
@@ -67,8 +69,9 @@ func diffImagePathExt(req diffRequest) string {
 	if req.File.Status == 'D' && req.File.OrigPath != "" {
 		path = req.File.OrigPath
 	}
+	slash := strings.LastIndexByte(path, '/')
 	dot := strings.LastIndexByte(path, '.')
-	if dot < 0 || dot == len(path)-1 {
+	if dot <= slash || dot == len(path)-1 {
 		return ""
 	}
 	return strings.ToLower(path[dot+1:])
@@ -176,45 +179,57 @@ func readDiffImages(repo *git.Repo, oldSide, newSide git.BlobSide) (*diffImages,
 		return imgs, nil
 	}
 
-	readSide := func(side git.BlobSide, dst *diffImageSide) error {
+	readSide := func(side git.BlobSide, dst *diffImageSide) (bool, error) {
 		if side.Rev == "" {
-			return nil
+			return false, nil
 		}
 		data, err := diffImageBlobContent(repo, side)
 		if err != nil {
-			return err
+			return false, err
 		}
 		bmp, err := decodeDiffImage(data)
 		if err != nil {
-			return err
+			return true, nil
 		}
 		dst.bitmap = bmp
 		dst.width, dst.height = bmp.Size()
-		return nil
+		return false, nil
 	}
-	if err := readSide(oldSide, &imgs.old); err != nil {
+	if decodeFailed, err := readSide(oldSide, &imgs.old); err != nil {
+		return nil, err
+	} else if decodeFailed {
 		imgs.decodeErr = true
 		return imgs, nil
 	}
-	if err := readSide(newSide, &imgs.new); err != nil {
+	if decodeFailed, err := readSide(newSide, &imgs.new); err != nil {
+		return nil, err
+	} else if decodeFailed {
 		imgs.decodeErr = true
 		return imgs, nil
 	}
 	return imgs, nil
 }
 
-// maybeLoadDiffImages starts the image pair's read when the panel displays
-// a binary diff of an image file whose patch token has no matching image
-// state. It is the single gate every trigger shares — a load applying a
-// binary diff, and the render catching anything else, such as a passive
-// re-read applying through a path that cannot kick the read itself. The
-// token tie makes a passive refresh re-reading the identical patch a no-op:
-// nothing starts, so no blob is sized, read or decoded again.
+// maybeLoadDiffImages keeps the panel's image state in sync with the diff
+// result just applied: clearing any previous pair and canceling its read
+// when the diff is not a binary image, doing nothing when a matching load
+// or decoded pair is already held for the current token and blob sides, and
+// starting a fresh background read otherwise.
 func (d *diffPanel) maybeLoadDiffImages(s *repoSession, scope string) {
-	if s == nil || d.loading || d.err != nil || !d.binary || !diffIsImageFile(d.req) {
+	if !d.binary || !diffIsImageFile(d.req) {
+		if d.images != nil {
+			d.images = nil
+			if s != nil && scope != "" {
+				s.cancelRead(scope + "-img")
+			}
+		}
 		return
 	}
-	if d.images != nil && (d.images.loading || d.images.token == d.rawBytes) {
+	if s == nil || d.loading || d.err != nil {
+		return
+	}
+	oldSide, newSide := diffImageSides(d.req)
+	if d.images != nil && d.images.token == d.rawBytes && d.images.oldSide == oldSide && d.images.newSide == newSide {
 		return
 	}
 	d.loadDiffImages(s, scope)
@@ -222,28 +237,32 @@ func (d *diffPanel) maybeLoadDiffImages(s *repoSession, scope string) {
 
 // loadDiffImages starts the background read of the image pair the binary
 // diff on display previews. The read applies only while the panel still
-// shows the diff it started for — same repository generation, same request
-// key, same patch token — so a file switched away from, a cleared panel and
-// a patch replaced since all drop the result. A failed read surfaces
-// through the panel's error placeholder, as the diff's own read does.
+// shows the same repository generation, binary diff token and pending image
+// record — so a repository switch, a file switch, a clear, or a newer patch
+// replacing this one all drop the stale result, while an unchanged passive
+// refresh that merely updates the request revision still lets the in-flight
+// pair complete. A failed read surfaces through the panel's error
+// placeholder with Retry, as the diff's own read does.
 func (d *diffPanel) loadDiffImages(s *repoSession, scope string) {
 	gen := d.repoGen
-	key := d.loadedKey
 	token := d.rawBytes
 	oldSide, newSide := diffImageSides(d.req)
-	imgs := &diffImages{token: token, loading: true}
+	imgs := &diffImages{token: token, oldSide: oldSide, newSide: newSide, loading: true}
 	d.images = imgs
 	started := sessionRead(s, scope+"-img", func(repo *git.Repo) (*diffImages, error) {
 		return readDiffImages(repo, oldSide, newSide)
 	}, func(res *diffImages, err error) {
-		if d.repoGen != gen || d.loadedKey != key || d.images == nil || d.images.token != token {
+		if d.repoGen != gen || !d.binary || d.rawBytes != token || d.images != imgs {
 			return
 		}
 		if err != nil {
-			d.err = err
+			d.images = nil
+			d.err = redactSessionError(err)
 			return
 		}
 		res.token = token
+		res.oldSide = oldSide
+		res.newSide = newSide
 		d.images = res
 	})
 	if !started {
