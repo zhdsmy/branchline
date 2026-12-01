@@ -125,7 +125,7 @@ func (a *app) signingKeyRow(c *ui.Context, p palette, label, id string, unusable
 	if unusable {
 		rowLabel += ", expired or revoked"
 	}
-	row := ui.Row(c.Key("sign-key-row-"+id+"-"+label)).
+	row := ui.Row(c.Key("sign-key-row-" + id + "-" + label)).
 		FillWidth().
 		Height(28).
 		PaddingX(8).
