@@ -215,11 +215,20 @@ type diffPanel struct {
 	binary    bool
 	tooLarge  bool
 	empty     bool
-	rawBytes  int
-	patch     editor.FilePatch
-	state     *editor.DiffState
-	added     int
-	deleted   int
+	// rawBytes is the byte count of the diff text for every result but a
+	// binary one: a binary diff's text is short and identical in length for
+	// most content changes, so it keeps a content token instead — the
+	// unchanged comparison of a passive refresh must not read two different
+	// image pairs as the same diff.
+	rawBytes int
+	// images is the image pair or placeholder state of a binary image
+	// file's diff, tied to the patch on display by its token; nil for
+	// textual diffs, non-image binary files and while nothing applies yet.
+	images  *diffImages
+	patch   editor.FilePatch
+	state   *editor.DiffState
+	added   int
+	deleted int
 	// discard is the discard confirmation open over the panel, nil while
 	// none is. It lives beside the diff rather than in it so a reload of
 	// the diff neither drops nor answers it.
@@ -315,6 +324,7 @@ func (d *diffPanel) Reload(s *repoSession, scope string) bool {
 func (d *diffPanel) Clear(s *repoSession, scope string) {
 	if s != nil && scope != "" {
 		s.cancelRead(scope)
+		s.cancelRead(scope + "-img")
 	}
 	d.resetContent()
 	if s != nil {
@@ -333,6 +343,7 @@ func (d *diffPanel) resetContent() {
 	d.tooLarge = false
 	d.empty = false
 	d.rawBytes = 0
+	d.images = nil
 	d.patch = editor.FilePatch{}
 	d.state = nil
 	d.added = 0
@@ -352,6 +363,9 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 	limit := d.limit()
 
 	if !keepExisting {
+		if s != nil && scope != "" {
+			s.cancelRead(scope + "-img")
+		}
 		d.resetContent()
 		d.loading = true
 	}
@@ -376,6 +390,7 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 				return
 			}
 			d.applyRefreshResult(s, res)
+			d.maybeLoadDiffImages(s, scope)
 			return
 		}
 		if err != nil {
@@ -385,6 +400,7 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 			return
 		}
 		d.applyRefreshResult(s, res)
+		d.maybeLoadDiffImages(s, scope)
 	})
 	if !started {
 		d.loading = false
@@ -433,7 +449,7 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 	}
 	if len(files) == 0 {
 		if hasBinaryDiffMarker(raw) {
-			return diffLoadResult{binary: true, rawBytes: len(raw)}, nil
+			return diffLoadResult{binary: true, rawBytes: binaryDiffToken(raw)}, nil
 		}
 		return diffLoadResult{rawBytes: len(raw)}, nil
 	}
@@ -448,7 +464,7 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 		fp = mergePatchSections(matches)
 	}
 	if fp.Binary || hasBinaryDiffMarker(raw) {
-		return diffLoadResult{patch: fp, hasPatch: true, binary: true, rawBytes: len(raw)}, nil
+		return diffLoadResult{patch: fp, hasPatch: true, binary: true, rawBytes: binaryDiffToken(raw)}, nil
 	}
 	return diffLoadResult{patch: fp, hasPatch: true, rawBytes: len(raw)}, nil
 }
@@ -849,7 +865,7 @@ func (d *diffPanel) body(c *ui.Context, s *repoSession, scope string, p palette)
 			p,
 		)
 	case d.binary:
-		placeholderCard(c, "Binary file", "Diff preview is unavailable for binary files.", d.req.title(), p)
+		d.imageDiffBody(c, p)
 	case d.empty:
 		d.emptyPlaceholder(c, p)
 	case d.state != nil:
