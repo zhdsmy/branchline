@@ -126,6 +126,7 @@ func screenshotStates() []screenshotState {
 		{name: "no-repo-welcome", setup: setupScreenshotNoRepoWelcome},
 		{name: "delete-branch-modal", setup: setupScreenshotDeleteBranchModal},
 		{name: "history-compare", setup: setupScreenshotHistoryCompare},
+		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree},
 		{name: "clone-dialog", setup: setupScreenshotCloneDialog, crop: screenshotCropDialog},
 		{name: "merge-dialog", setup: setupScreenshotMergeDialog, crop: screenshotCropDialog},
 		{name: "reset-modal", setup: setupScreenshotResetModal, crop: screenshotCropDialog},
@@ -1081,8 +1082,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 46 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 46", len(entries))
+	if len(entries) != 48 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 48", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
