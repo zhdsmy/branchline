@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -110,17 +111,53 @@ func (a *app) canCheckoutLocalBranch() bool {
 // checkoutLocalBranch checks out a local branch through the shared guard used
 // by both the context menu item and double-clicking its sidebar row, opening
 // the checkout-blocked dialog when local changes or untracked files would be
-// overwritten.
+// overwritten. The HEAD and branch the snapshot shows are captured now, on
+// the UI thread: the retry the blocked dialog offers runs long after the
+// click, and the worker re-validates against these values before every
+// attempt, forced or not.
 func (a *app) checkoutLocalBranch(name string) {
 	if !a.canCheckoutLocalBranch() {
 		return
 	}
+	st := a.session.Snapshot().Status
+	expectedHead := st.Head
+	expectedBranch := st.Branch
 	a.checkoutOfferingStash("Checkout "+name, name, func(r *git.Repo, force bool) error {
-		if force {
-			return r.CheckoutForce(name)
-		}
-		return r.Checkout(name)
+		return checkoutLocalBranchWithGuard(r, expectedHead, expectedBranch, name, force)
 	})
+}
+
+// checkoutLocalBranchWithGuard re-validates the repository against what the
+// checkout was asked with before it switches anything: the status must be
+// readable, no merge, rebase, cherry-pick or revert may be in progress, and
+// HEAD and the current branch must still be exactly where the click saw
+// them. Only then does the checkout run — plain, so Git itself refuses when
+// local changes would be overwritten, without touching the working tree,
+// the index or HEAD. The checks run on every attempt, including the retry a
+// blocked checkout offers: force is the retry's choice alone and decides
+// whether git may discard what is in the way. They matter most on that
+// retry: the dialog lists only the files the first attempt named, the user
+// answers it possibly long after the click, and a merge started or a HEAD
+// moved since — or a status that can no longer be read — must stop the
+// forced checkout rather than let it discard what the user never saw.
+func checkoutLocalBranchWithGuard(repo *git.Repo, expectedHead, expectedBranch, name string, force bool) error {
+	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n\x00") {
+		return fmt.Errorf("cannot check out: invalid branch name")
+	}
+	st, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("cannot check out: reading the repository state failed: %w", err)
+	}
+	if st.State != "" {
+		return fmt.Errorf("cannot check out: a %s is in progress; finish or abort it first", st.State)
+	}
+	if st.Head != expectedHead || st.Branch != expectedBranch {
+		return fmt.Errorf("cannot check out: HEAD or the current branch changed; review the repository and try again")
+	}
+	if force {
+		return repo.CheckoutForce(name)
+	}
+	return repo.Checkout(name)
 }
 
 // branchSyncPull runs a guarded pull of the checked-out branch's upstream
