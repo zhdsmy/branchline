@@ -209,13 +209,31 @@ func (r *Repo) TrackBranch(local, remoteBranch string) error {
 
 // Reset moves the current branch to rev: mode is soft, mixed, hard or
 // keep. Keep stops instead of losing local changes to files that differ.
+// The revision is resolved to its commit first: handing it to git reset
+// directly lets a revision that resolves to nothing — HEAD of a repository
+// without commits above all — pass for the empty tree, so a hard reset
+// would silently delete every tracked file instead of failing.
 func (r *Repo) Reset(rev, mode string) error {
 	switch mode {
 	case "soft", "mixed", "hard", "keep":
 	default:
 		return fmt.Errorf("unknown reset mode %q", mode)
 	}
-	_, err := r.run(quick, append(withEndOfOptions([]string{"reset", "--" + mode}, rev), "--")...)
+	// rev-parse --verify prints exactly the resolved commit id on standard
+	// output or fails: the plain form echoes arguments it cannot read —
+	// including --end-of-options itself — on standard output, which a
+	// successful resolution could never be told apart from. --end-of-options
+	// keeps a revision that starts with "-" from being read as rev-parse's
+	// own options.
+	out, err := r.run(quick, withEndOfOptions([]string{"rev-parse", "--verify"}, rev+"^{commit}")...)
+	if err != nil {
+		return fmt.Errorf("cannot reset to %q: %w", rev, err)
+	}
+	target := strings.TrimSpace(string(out))
+	if !isHex(target) {
+		return fmt.Errorf("cannot reset: %q does not resolve to a commit", rev)
+	}
+	_, err = r.run(quick, append([]string{"reset", "--" + mode, target}, "--")...)
 	return err
 }
 
