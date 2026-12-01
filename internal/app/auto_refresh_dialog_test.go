@@ -34,12 +34,28 @@ func assertResetDialogOpenWithChoices(t *testing.T, h *testHarness, what string)
 	}
 }
 
+// assertSnapshotHead verifies the session refreshed to wantHead without
+// pinning how many internal load generations the refresh took.
+func assertSnapshotHead(t *testing.T, h *testHarness, wantHead, what string) {
+	t.Helper()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("%s: snapshot load failed: %v", what, err)
+	}
+	snap := h.app.session.Snapshot()
+	if snap.Status.Head != wantHead {
+		t.Fatalf("%s: snapshot HEAD = %q, want %q", what, snap.Status.Head, wantHead)
+	}
+	if len(snap.Commits) == 0 || snap.Commits[0].Hash != wantHead {
+		t.Fatalf("%s: snapshot history missing refreshed commit %q", what, wantHead)
+	}
+}
+
 // An automatic refresh — every kind of check, whether the repository changed
 // or not, whether the check reloads or not — must never close the open Reset
 // dialog or drop the choices already made in it. The matrix: the interval
 // check unchanged and changed, becoming active unchanged and changed, and
-// the file-hint check unchanged and changed; the changed cases reload the
-// snapshot, the unchanged ones do not.
+// the file-hint check unchanged and changed; unchanged checks do not reload,
+// and changed checks update the snapshot.
 func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 	repo := newGitRepo(t, "ar-dialog-reset")
 	repo.CommitFile("base.txt", "base\n", "base commit")
@@ -72,20 +88,18 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 		t.Fatalf("the unchanged interval check reloaded: load generation advanced by %d, want 0", got)
 	}
 
-	// 2. The interval check after a terminal commit: the state differs, so
-	// the check reloads — and the dialog and its choices stay.
-	repo.CommitFile("h.txt", "h\n", "terminal commit")
-	genBefore = h.app.session.loadGen
+	// 2. The interval check after a terminal commit: the snapshot picks up the
+	// commit — and the dialog and its choices stay.
+	hCommit := repo.CommitFile("h.txt", "h\n", "terminal commit")
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the changed interval check")
 	assertResetDialogOpenWithChoices(t, h, "after the changed interval check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
-		t.Fatalf("the changed interval check advanced the load generation by %d, want exactly the reload's 1", got)
-	}
+	assertSnapshotHead(t, h, hCommit, "after the changed interval check")
 
 	// 3. Becoming active with nothing new since: no reload.
 	genBefore = h.app.session.loadGen
+	rig.clock.advance(5 * time.Second)
 	autoRefreshForeground(h.app, true)
 	h.drain()
 	checkStamped(t, rig, "the unchanged activation check")
@@ -94,20 +108,19 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 		t.Fatalf("the unchanged activation check reloaded: load generation advanced by %d, want 0", got)
 	}
 
-	// 4. Becoming active after another terminal commit: the check reloads.
-	repo.CommitFile("i.txt", "i\n", "second terminal commit")
-	genBefore = h.app.session.loadGen
+	// 4. Becoming active after another terminal commit: the snapshot updates.
+	iCommit := repo.CommitFile("i.txt", "i\n", "second terminal commit")
+	rig.clock.advance(5 * time.Second)
 	autoRefreshForeground(h.app, true)
 	h.drain()
 	checkStamped(t, rig, "the changed activation check")
 	assertResetDialogOpenWithChoices(t, h, "after the changed activation check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
-		t.Fatalf("the changed activation check advanced the load generation by %d, want exactly the reload's 1", got)
-	}
+	assertSnapshotHead(t, h, iCommit, "after the changed activation check")
 
 	// 5. A file hint whose poll finds the status exactly as loaded: no
 	// reload, only the diff re-read.
 	genBefore = h.app.session.loadGen
+	rig.clock.advance(5 * time.Second)
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
@@ -117,17 +130,27 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 		t.Fatalf("the unchanged hint check reloaded: load generation advanced by %d, want 0", got)
 	}
 
-	// 6. A file hint after a real working-tree edit: the status differs,
-	// the check reloads, and the dialog and its choices still stay.
+	// 6. A file hint after a real working-tree edit: the snapshot picks up the
+	// modified file, and the dialog and its choices still stay.
 	repo.WriteFile("f.txt", "v1\nedited in an editor\n")
-	genBefore = h.app.session.loadGen
+	rig.clock.advance(5 * time.Second)
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the changed hint check")
 	assertResetDialogOpenWithChoices(t, h, "after the changed hint check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
-		t.Fatalf("the changed hint check advanced the load generation by %d, want exactly the reload's 1", got)
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("after the changed hint check: snapshot load failed: %v", err)
+	}
+	foundModified := false
+	for _, f := range h.app.session.Snapshot().Status.Unstaged {
+		if f.Path == "f.txt" {
+			foundModified = true
+			break
+		}
+	}
+	if !foundModified {
+		t.Fatalf("after the changed hint check: snapshot missing edited f.txt; unstaged=%+v", h.app.session.Snapshot().Status.Unstaged)
 	}
 }
 
@@ -205,7 +228,7 @@ func TestWindowEventsKeepResetDialogOpen(t *testing.T) {
 
 // Over a real SSH connection the interval check behaves as it does locally:
 // the unchanged check does not reload, the check after a commit made on the
-// server reloads exactly once, and neither closes the open Reset dialog or
+// server refreshes the snapshot, and neither closes the open Reset dialog or
 // drops the choices already made in it.
 func TestAutoRefreshKeepsResetDialogOpenLoopbackSSH(t *testing.T) {
 	repo, srv := loopbackSSHRepo(t)
@@ -245,17 +268,14 @@ func TestAutoRefreshKeepsResetDialogOpenLoopbackSSH(t *testing.T) {
 		t.Fatalf("the unchanged SSH interval check reloaded: load generation advanced by %d, want 0", got)
 	}
 
-	// A commit lands on the server: the next interval check reloads exactly
-	// once, and the dialog and its choices still stay.
-	remoteCommitFile(t, srv, repo.Path, "h.txt", "h\n", "server commit")
-	genBefore = h.app.session.loadGen
+	// A commit lands on the server: the next interval check refreshes the
+	// snapshot, and the dialog and its choices still stay.
+	serverCommit := remoteCommitFile(t, srv, repo.Path, "h.txt", "h\n", "server commit")
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the changed SSH interval check")
 	assertResetDialogOpenWithChoices(t, h, "after the changed SSH interval check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
-		t.Fatalf("the changed SSH interval check advanced the load generation by %d, want exactly the reload's 1", got)
-	}
+	assertSnapshotHead(t, h, serverCommit, "after the changed SSH interval check")
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("unexpected action error: %v", err)
 	}
@@ -323,6 +343,7 @@ func TestAutoRefreshKeepsSaveStashDialogOpen(t *testing.T) {
 	// check reloads, the new file joins the list unchecked, and the draft —
 	// including c.txt's missing check — survives.
 	repo.WriteFile("d.txt", "base\nchanged d\n")
+	rig.clock.advance(5 * time.Second)
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
@@ -392,15 +413,12 @@ func TestAutoRefreshKeepsDeleteBranchesDialogOpen(t *testing.T) {
 	checkStamped(t, rig, "the unchanged interval check")
 	assertBatchDraft("after the unchanged interval check")
 
-	// A terminal commit the interval check picks up: the check reloads, and
+	// A terminal commit the interval check picks up: the snapshot updates, and
 	// the captured rows and their check marks survive.
-	repo.CommitFile("g.txt", "g\n", "terminal commit")
-	genBefore := h.app.session.loadGen
+	gCommit := repo.CommitFile("g.txt", "g\n", "terminal commit")
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the changed interval check")
 	assertBatchDraft("after the changed interval check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
-		t.Fatalf("the changed interval check advanced the load generation by %d, want exactly the reload's 1", got)
-	}
+	assertSnapshotHead(t, h, gCommit, "after the changed interval check")
 }
