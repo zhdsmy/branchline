@@ -1,11 +1,13 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -324,4 +326,428 @@ func TestConflictSymlinkRegularFileStillScanned(t *testing.T) {
 			t.Fatalf("the refused write staged uu.txt: %q", out)
 		}
 	})
+}
+
+// conflictSymlinkHook wraps an Executor to run a one-shot hook before or after
+// matching git commands, letting tests deterministically trigger working-tree
+// changes between verifyConflictIdentity and the file read.
+type conflictSymlinkHook struct {
+	inner     Executor
+	beforeRun func(args []string)
+	afterRun  func(args []string)
+	once      sync.Once
+}
+
+func (h *conflictSymlinkHook) Describe() string { return h.inner.Describe() }
+
+func (h *conflictSymlinkHook) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if h.beforeRun != nil {
+		h.beforeRun(args)
+	}
+	out, err := h.inner.Run(ctx, stdin, args...)
+	if err == nil && h.afterRun != nil {
+		h.afterRun(args)
+	}
+	return out, err
+}
+
+func (h *conflictSymlinkHook) triggerOnce(fn func()) { h.once.Do(fn) }
+
+// conflictSymlinkLocalHook preserves Worktree() so localWorktreeRoot resolves
+// to the repository directory on disk.
+type conflictSymlinkLocalHook struct {
+	*conflictSymlinkHook
+	dir string
+}
+
+func (h *conflictSymlinkLocalHook) Worktree() string { return h.dir }
+
+// conflictSymlinkSSHHook preserves RunShell and DirPath so worktreeFile and
+// rejectWorktreeSymlink take their SSH branch.
+type conflictSymlinkSSHHook struct {
+	*conflictSymlinkHook
+	ssh       *SSHExecutor
+	failShell error
+}
+
+func (h *conflictSymlinkSSHHook) DirPath() string { return h.ssh.DirPath() }
+
+func (h *conflictSymlinkSSHHook) RunShell(ctx context.Context, command string) ([]byte, error) {
+	if h.failShell != nil {
+		return nil, h.failShell
+	}
+	return h.ssh.RunShell(ctx, command)
+}
+
+func conflictSymlinkArgsContain(args []string, want string) bool {
+	for _, a := range args {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+func conflictSymlinkWrapExecutor(r *Repo, dir string, hook *conflictSymlinkHook) *Repo {
+	hook.inner = r.Exec
+	if ssh, ok := r.Exec.(*SSHExecutor); ok {
+		return r.WithExecutor(&conflictSymlinkSSHHook{conflictSymlinkHook: hook, ssh: ssh})
+	}
+	return r.WithExecutor(&conflictSymlinkLocalHook{conflictSymlinkHook: hook, dir: dir})
+}
+
+// TestConflictSymlinkBoundaries checks symlink conflict inspection and Mark
+// Resolved across repository boundaries: unborn HEAD, detached HEAD, paths and
+// targets with spaces, single quotes and non-ASCII characters, maxBytes caps,
+// directory replacement, and SSH shell read failures.
+func TestConflictSymlinkBoundaries(t *testing.T) {
+	t.Run("unborn HEAD", func(t *testing.T) {
+		dir := t.TempDir()
+		conflictSymlinkGitRun(t, dir, "init", "-q", "-b", "main")
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			if _, err := r.InspectConflict("f.txt", 0); !errors.Is(err, ErrConflictNotUnmerged) {
+				t.Fatalf("unborn inspect err = %v, want ErrConflictNotUnmerged", err)
+			}
+			err := r.SafeMarkConflictResolved("f.txt", ConflictIdentity{Path: "f.txt"})
+			if !errors.Is(err, ErrConflictNotUnmerged) {
+				t.Fatalf("unborn mark resolved err = %v, want ErrConflictNotUnmerged", err)
+			}
+		})
+	})
+
+	t.Run("detached HEAD and non-ASCII spaced path and maxBytes", func(t *testing.T) {
+		rel := "dir with space/链接 'café'.txt"
+		setupDetached := func(t *testing.T, dir string) {
+			t.Helper()
+			if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+				if _, err := conflictSymlinkGit(t, dir, "merge", "--abort"); err != nil {
+					t.Fatalf("merge --abort: %v", err)
+				}
+				conflictSymlinkGitRun(t, dir, "checkout", "-q", "--detach", "main")
+				conflictSymlinkMerge(t, dir, "side")
+				return
+			}
+			conflictSymlinkGitRun(t, dir, "init", "-q", "-b", "main")
+			conflictSymlinkGitRun(t, dir, "config", "user.name", "Ada")
+			conflictSymlinkGitRun(t, dir, "config", "user.email", "ada@example.com")
+			conflictSymlinkGitRun(t, dir, "config", "commit.gpgsign", "false")
+			conflictSymlinkWriteFile(t, dir, rel, "base\n")
+			conflictSymlinkCommitAll(t, dir, "base")
+			conflictSymlinkGitRun(t, dir, "checkout", "-q", "-b", "side")
+			conflictSymlinkLink(t, dir, rel, "side '目标'.txt")
+			conflictSymlinkCommitAll(t, dir, "side")
+			conflictSymlinkGitRun(t, dir, "checkout", "-q", "main")
+			conflictSymlinkLink(t, dir, rel, "main '目标'.txt")
+			conflictSymlinkCommitAll(t, dir, "main")
+			conflictSymlinkGitRun(t, dir, "checkout", "-q", "--detach", "main")
+			conflictSymlinkMerge(t, dir, "side")
+		}
+
+		dir := t.TempDir()
+		setupDetached(t, dir)
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			setupDetached(t, dir)
+			target := "不存在的 'café' 目标.txt"
+			conflictSymlinkLink(t, dir, rel, target)
+
+			log := NewCommandLog()
+			rlog := r.WithCommandLog(log)
+
+			// maxBytes smaller than the link text flags TooLarge without running hash-object.
+			capped, err := rlog.InspectConflict(rel, 4)
+			if err != nil {
+				t.Fatalf("capped inspect: %v", err)
+			}
+			if !capped.TooLarge || capped.WorktreeText != "" {
+				t.Fatalf("capped inspect = {TooLarge:%v WorktreeText:%q}, want TooLarge with empty text", capped.TooLarge, capped.WorktreeText)
+			}
+
+			insp, err := rlog.InspectConflict(rel, 0)
+			if err != nil {
+				t.Fatalf("inspect: %v", err)
+			}
+			if insp.WorktreeMode != "120000" || insp.WorktreeText != target || insp.HasMarkers {
+				t.Fatalf("inspect = {Mode:%q Text:%q Markers:%v}, want 120000 %q false", insp.WorktreeMode, insp.WorktreeText, insp.HasMarkers, target)
+			}
+
+			id := conflictSymlinkIdentity(t, rlog, rel)
+			if err := rlog.SafeMarkConflictResolved(rel, id); err != nil {
+				t.Fatalf("detached non-ASCII mark resolved: %v", err)
+			}
+			if n := conflictSymlinkHashObjects(log); n != 0 {
+				t.Fatalf("hash-object ran %d times, want 0", n)
+			}
+			conflictSymlinkStagedLink(t, dir, rel, target)
+		})
+	})
+
+	t.Run("symlink replaced by directory before read fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		conflictSymlinkEnsure(t, dir)
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			conflictSymlinkEnsure(t, dir)
+			conflictSymlinkLink(t, dir, "f.txt", "target-main.txt")
+			id := conflictSymlinkIdentity(t, r, "f.txt")
+			indexBefore := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt")
+
+			hook := &conflictSymlinkHook{}
+			hook.afterRun = func(args []string) {
+				if conflictSymlinkArgsContain(args, "ls-files") {
+					hook.triggerOnce(func() {
+						full := filepath.Join(dir, "f.txt")
+						_ = os.Remove(full)
+						_ = os.Mkdir(full, 0o755)
+						_ = os.WriteFile(filepath.Join(full, "keep.txt"), []byte("untracked\n"), 0o644)
+					})
+				}
+			}
+			wrapped := conflictSymlinkWrapExecutor(r, dir, hook)
+			if err := wrapped.SafeMarkConflictResolved("f.txt", id); err == nil {
+				t.Fatal("mark resolved succeeded after symlink became a directory")
+			}
+			if data, err := os.ReadFile(filepath.Join(dir, "f.txt", "keep.txt")); err != nil || string(data) != "untracked\n" {
+				t.Fatalf("directory content changed: %q %v", data, err)
+			}
+			if got := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt"); got != indexBefore {
+				t.Fatalf("unmerged stages changed:\n got %q\nwant %q", got, indexBefore)
+			}
+			// Clean up the directory so the next subtest can merge --abort cleanly.
+			_ = os.RemoveAll(filepath.Join(dir, "f.txt"))
+		})
+	})
+
+	t.Run("SSH read failure on symlink fails closed", func(t *testing.T) {
+		dir := t.TempDir()
+		conflictSymlinkEnsure(t, dir)
+		conflictSymlinkLink(t, dir, "f.txt", "target-main.txt")
+		bin := filepath.Join(t.TempDir(), "ssh")
+		if err := os.WriteFile(bin, []byte(fakeSSH), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ssh := &SSHExecutor{Host: "devbox", Dir: dir, SSH: bin, NoMultiplex: true}
+		r := New(ssh)
+		id := conflictSymlinkIdentity(t, r, "f.txt")
+		indexBefore := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt")
+
+		failing := New(&conflictSymlinkSSHHook{
+			conflictSymlinkHook: &conflictSymlinkHook{inner: ssh},
+			ssh:                 ssh,
+			failShell:           errors.New("injected shell failure"),
+		})
+		if err := failing.SafeMarkConflictResolved("f.txt", id); err == nil {
+			t.Fatal("mark resolved succeeded despite SSH read failure")
+		}
+		if got := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt"); got != indexBefore {
+			t.Fatalf("unmerged stages changed:\n got %q\nwant %q", got, indexBefore)
+		}
+		if target, err := os.Readlink(filepath.Join(dir, "f.txt")); err != nil || target != "target-main.txt" {
+			t.Fatalf("symlink changed: %q %v", target, err)
+		}
+	})
+}
+
+// TestConflictSymlinkTypeSwapBetweenVerifyAndRead checks both directions of a
+// concurrent type change between verifyConflictIdentity and the content read:
+// a symlink replaced by a marked regular file is refused by the marker scan,
+// and a regular file replaced by a symlink whose own target carries a conflict
+// marker (pointing to a clean file) is refused with ErrConflictStateChanged
+// before git add can stage unscanned link text.
+func TestConflictSymlinkTypeSwapBetweenVerifyAndRead(t *testing.T) {
+	t.Run("symlink becomes marked regular file", func(t *testing.T) {
+		dir := t.TempDir()
+		conflictSymlinkEnsure(t, dir)
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			conflictSymlinkEnsure(t, dir)
+			conflictSymlinkLink(t, dir, "f.txt", "target-main.txt")
+			id := conflictSymlinkIdentity(t, r, "f.txt")
+			indexBefore := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt")
+
+			marked := "<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n"
+			hook := &conflictSymlinkHook{}
+			hook.afterRun = func(args []string) {
+				if conflictSymlinkArgsContain(args, "ls-files") {
+					hook.triggerOnce(func() {
+						full := filepath.Join(dir, "f.txt")
+						_ = os.Remove(full)
+						_ = os.WriteFile(full, []byte(marked), 0o644)
+					})
+				}
+			}
+			wrapped := conflictSymlinkWrapExecutor(r, dir, hook)
+			err := wrapped.SafeMarkConflictResolved("f.txt", id)
+			if !errors.Is(err, ErrConflictMarkersRemain) {
+				t.Fatalf("err = %v, want ErrConflictMarkersRemain", err)
+			}
+			if got := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "f.txt"); got != indexBefore {
+				t.Fatalf("unmerged stages changed:\n got %q\nwant %q", got, indexBefore)
+			}
+			if data, rerr := os.ReadFile(filepath.Join(dir, "f.txt")); rerr != nil || string(data) != marked {
+				t.Fatalf("regular file changed: %q %v", data, rerr)
+			}
+		})
+	})
+
+	t.Run("regular file becomes symlink to marker-named clean file", func(t *testing.T) {
+		dir := t.TempDir()
+		conflictSymlinkEnsure(t, dir)
+		markerName := "<<<<<<< HEAD"
+		bothExecutors(t, dir, func(t *testing.T, r *Repo) {
+			conflictSymlinkEnsure(t, dir)
+			conflictSymlinkWriteFile(t, dir, markerName, "clean target content\n")
+			id := conflictSymlinkIdentity(t, r, "uu.txt")
+			indexBefore := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "uu.txt")
+
+			hook := &conflictSymlinkHook{}
+			hook.beforeRun = func(args []string) {
+				if conflictSymlinkArgsContain(args, "hash-object") {
+					hook.triggerOnce(func() {
+						conflictSymlinkLink(t, dir, "uu.txt", markerName)
+					})
+				}
+			}
+			wrapped := conflictSymlinkWrapExecutor(r, dir, hook)
+			err := wrapped.SafeMarkConflictResolved("uu.txt", id)
+			if !errors.Is(err, ErrConflictStateChanged) {
+				t.Fatalf("err = %v, want ErrConflictStateChanged", err)
+			}
+			if got := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "uu.txt"); got != indexBefore {
+				t.Fatalf("unmerged stages changed:\n got %q\nwant %q", got, indexBefore)
+			}
+			if target, lerr := os.Readlink(filepath.Join(dir, "uu.txt")); lerr != nil || target != markerName {
+				t.Fatalf("symlink changed: %q %v", target, lerr)
+			}
+		})
+
+		// Plain custom Executor without Worktree() or RunShell() takes the
+		// git status fallback in rejectWorktreeSymlink and must refuse too.
+		conflictSymlinkEnsure(t, dir)
+		conflictSymlinkWriteFile(t, dir, markerName, "clean target content\n")
+		base := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+		id := conflictSymlinkIdentity(t, base, "uu.txt")
+		indexBefore := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "uu.txt")
+		plainHook := &conflictSymlinkHook{inner: base.Exec}
+		plainHook.beforeRun = func(args []string) {
+			if conflictSymlinkArgsContain(args, "hash-object") {
+				plainHook.triggerOnce(func() {
+					conflictSymlinkLink(t, dir, "uu.txt", markerName)
+				})
+			}
+		}
+		err := New(plainHook).SafeMarkConflictResolved("uu.txt", id)
+		if !errors.Is(err, ErrConflictStateChanged) {
+			t.Fatalf("plain executor err = %v, want ErrConflictStateChanged", err)
+		}
+		if got := conflictSymlinkGitOut(t, dir, "ls-files", "--stage", "--", "uu.txt"); got != indexBefore {
+			t.Fatalf("plain executor changed unmerged stages:\n got %q\nwant %q", got, indexBefore)
+		}
+	})
+}
+
+// TestConflictSymlinkLoopbackSSH exercises symlink conflict inspection and
+// Mark Resolved over a real loopback sshd connection: marker-containing target
+// files, dangling non-ASCII links on a detached HEAD, marker-carrying link
+// text refusal, regular-to-symlink swap refusal, and ordinary regular file
+// marker refusal.
+func TestConflictSymlinkLoopbackSSH(t *testing.T) {
+	srv := startSSHD(t)
+	dir := t.TempDir()
+	conflictSymlinkEnsure(t, dir)
+
+	ex := srv.executor(t, dir)
+	r := New(ex)
+
+	// 1. Retargeted symlink pointing to a file full of conflict markers.
+	conflictSymlinkWriteFile(t, dir, "marked.txt", "<<<<<<< HEAD\nmain\n=======\nside\n>>>>>>> side\n")
+	conflictSymlinkLink(t, dir, "f.txt", "marked.txt")
+
+	log := NewCommandLog()
+	rlog := r.WithCommandLog(log)
+	insp, err := rlog.InspectConflict("f.txt", 0)
+	if err != nil {
+		t.Fatalf("loopback inspect: %v", err)
+	}
+	if insp.WorktreeMode != "120000" || insp.WorktreeText != "marked.txt" || insp.HasMarkers {
+		t.Fatalf("loopback inspect = {Mode:%q Text:%q Markers:%v}, want 120000 marked.txt false", insp.WorktreeMode, insp.WorktreeText, insp.HasMarkers)
+	}
+	id := conflictSymlinkIdentity(t, rlog, "f.txt")
+	if err := rlog.SafeMarkConflictResolved("f.txt", id); err != nil {
+		t.Fatalf("loopback mark resolved: %v", err)
+	}
+	if n := conflictSymlinkHashObjects(log); n != 0 {
+		t.Fatalf("loopback hash-object ran %d times for symlink, want 0", n)
+	}
+	conflictSymlinkStagedLink(t, dir, "f.txt", "marked.txt")
+
+	// 2. Link whose own target string carries a conflict marker is refused.
+	conflictSymlinkEnsure(t, dir)
+	conflictSymlinkLink(t, dir, "f.txt", "<<<<<<< HEAD\nrest")
+	id = conflictSymlinkIdentity(t, r, "f.txt")
+	if err := r.SafeMarkConflictResolved("f.txt", id); !errors.Is(err, ErrConflictMarkersRemain) {
+		t.Fatalf("loopback marker-text link err = %v, want ErrConflictMarkersRemain", err)
+	}
+	if out := conflictSymlinkGitOut(t, dir, "ls-files", "-u"); !strings.Contains(out, "f.txt") {
+		t.Fatalf("loopback refused marker-text link staged f.txt: %q", out)
+	}
+
+	// 3. Regular conflicted file still refused via hash-object, and swapping it
+	// to a marker-named symlink before read is refused with ErrConflictStateChanged.
+	uuID := conflictSymlinkIdentity(t, r, "uu.txt")
+	if err := r.SafeMarkConflictResolved("uu.txt", uuID); !errors.Is(err, ErrConflictMarkersRemain) {
+		t.Fatalf("loopback regular file err = %v, want ErrConflictMarkersRemain", err)
+	}
+	markerName := "<<<<<<< HEAD"
+	conflictSymlinkWriteFile(t, dir, markerName, "clean\n")
+	swapHook := &conflictSymlinkHook{}
+	swapHook.beforeRun = func(args []string) {
+		if conflictSymlinkArgsContain(args, "hash-object") {
+			swapHook.triggerOnce(func() {
+				conflictSymlinkLink(t, dir, "uu.txt", markerName)
+			})
+		}
+	}
+	swapRepo := conflictSymlinkWrapExecutor(r, dir, swapHook)
+	if err := swapRepo.SafeMarkConflictResolved("uu.txt", uuID); !errors.Is(err, ErrConflictStateChanged) {
+		t.Fatalf("loopback regular->symlink swap err = %v, want ErrConflictStateChanged", err)
+	}
+	if out := conflictSymlinkGitOut(t, dir, "ls-files", "-u"); !strings.Contains(out, "uu.txt") {
+		t.Fatalf("loopback swap staged uu.txt: %q", out)
+	}
+
+	// 4. Detached HEAD with a dangling non-ASCII/spaced symlink path and target.
+	dir2 := t.TempDir()
+	rel := "dir with space/链接 'café'.txt"
+	target := "不存在的 'café' 目标.txt"
+	conflictSymlinkGitRun(t, dir2, "init", "-q", "-b", "main")
+	conflictSymlinkGitRun(t, dir2, "config", "user.name", "Ada")
+	conflictSymlinkGitRun(t, dir2, "config", "user.email", "ada@example.com")
+	conflictSymlinkGitRun(t, dir2, "config", "commit.gpgsign", "false")
+	conflictSymlinkWriteFile(t, dir2, rel, "base\n")
+	conflictSymlinkCommitAll(t, dir2, "base")
+	conflictSymlinkGitRun(t, dir2, "checkout", "-q", "-b", "side")
+	conflictSymlinkLink(t, dir2, rel, "side.txt")
+	conflictSymlinkCommitAll(t, dir2, "side")
+	conflictSymlinkGitRun(t, dir2, "checkout", "-q", "main")
+	conflictSymlinkLink(t, dir2, rel, "main.txt")
+	conflictSymlinkCommitAll(t, dir2, "main")
+	conflictSymlinkGitRun(t, dir2, "checkout", "-q", "--detach", "main")
+	conflictSymlinkMerge(t, dir2, "side")
+	conflictSymlinkLink(t, dir2, rel, target)
+
+	log2 := NewCommandLog()
+	r2 := New(srv.executor(t, dir2)).WithCommandLog(log2)
+	insp2, err := r2.InspectConflict(rel, 0)
+	if err != nil {
+		t.Fatalf("loopback dangling inspect: %v", err)
+	}
+	if insp2.WorktreeText != target || insp2.HasMarkers {
+		t.Fatalf("loopback dangling inspect = {Text:%q Markers:%v}, want %q false", insp2.WorktreeText, insp2.HasMarkers, target)
+	}
+	id2 := conflictSymlinkIdentity(t, r2, rel)
+	if err := r2.SafeMarkConflictResolved(rel, id2); err != nil {
+		t.Fatalf("loopback dangling mark resolved: %v", err)
+	}
+	if n := conflictSymlinkHashObjects(log2); n != 0 {
+		t.Fatalf("loopback dangling hash-object ran %d times, want 0", n)
+	}
+	conflictSymlinkStagedLink(t, dir2, rel, target)
 }

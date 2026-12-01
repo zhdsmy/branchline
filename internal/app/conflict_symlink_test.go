@@ -178,3 +178,55 @@ func TestConflictSymlinkMarkResolvedFromChangesRow(t *testing.T) {
 		t.Fatalf("Conflicted section still rendered after resolution; texts=%q", h.ui.Texts())
 	}
 }
+
+// Selecting a conflicted dangling symlink in Local Changes inspects the link
+// text without error, keeps Merge Hunks disabled, and clicking Mark Resolved in
+// the conflict editor header stages the dangling link as mode 120000.
+func TestConflictSymlinkInspectAndMarkResolvedFromEditor(t *testing.T) {
+	repo := newGitRepo(t, "csymlink-editor")
+	conflictSymlinkMergeFixture(t, repo)
+	conflictSymlinkRetarget(t, repo, "f.txt", "missing-target.txt")
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+
+	st := editorState(t, h)
+	if !st.loaded || st.loadErr != nil {
+		t.Fatalf("conflict editor failed to load symlink: loaded=%v err=%v", st.loaded, st.loadErr)
+	}
+	if st.inspection.WorktreeText != "missing-target.txt" || st.inspection.HasMarkers {
+		t.Fatalf("inspection = {WorktreeText:%q HasMarkers:%v}, want missing-target.txt false",
+			st.inspection.WorktreeText, st.inspection.HasMarkers)
+	}
+	mergeBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Merge Hunks")
+	if !ok {
+		t.Fatalf("Merge Hunks button missing; texts=%q", h.ui.Texts())
+	}
+	if !mergeBtn.Disabled {
+		t.Fatal("Merge Hunks enabled for a symbolic link conflict")
+	}
+
+	mustClick(t, h, "Mark Resolved")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("mark resolved of dangling link from editor failed: %v", err)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); ok {
+		t.Fatalf("an error shows in the page; texts=%q", h.ui.Texts())
+	}
+	if out := gitOutTrim(t, repo.Path(), "ls-files", "-u"); out != "" {
+		t.Fatalf("unmerged entries survived mark resolved: %q", out)
+	}
+	staged := strings.TrimSpace(repo.Git("ls-files", "-s", "--", "f.txt"))
+	fields := strings.Fields(staged)
+	if len(fields) != 4 || fields[0] != "120000" || fields[2] != "0" {
+		t.Fatalf("index entry %q, want exactly one entry with mode 120000 stage 0", staged)
+	}
+	if blob := repo.Git("cat-file", "-p", fields[1]); blob != "missing-target.txt" {
+		t.Fatalf("staged blob %q, want missing-target.txt", blob)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Conflicted f.txt"); ok {
+		t.Fatalf("conflict row still rendered after resolution; texts=%q", h.ui.Texts())
+	}
+}

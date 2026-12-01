@@ -1,8 +1,11 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -393,8 +396,75 @@ func (r *Repo) SafeMarkConflictResolved(path string, expected ConflictIdentity) 
 	if !IsBinaryContent(body) && HasConflictMarkers(string(body)) {
 		return fmt.Errorf("%s: %w", path, ErrConflictMarkersRemain)
 	}
+	if stage.WorktreeMode != "120000" {
+		// git hash-object follows symlinks: if the regular file became a
+		// symbolic link after verifyConflictIdentity, the scan above checked
+		// the target file rather than the link text git add is about to stage.
+		if err := r.rejectWorktreeSymlink(path); err != nil {
+			return err
+		}
+	}
 	_, err = r.run(quick, "--literal-pathspecs", "add", "-A", "--", path)
 	return err
+}
+
+// rejectWorktreeSymlink reports ErrConflictStateChanged when path is currently
+// a symbolic link in the working tree. SafeMarkConflictResolved calls it after
+// scanning a regular file through git hash-object so a concurrent swap to a
+// symlink can never stage unscanned link text.
+func (r *Repo) rejectWorktreeSymlink(path string) error {
+	if err := validateWorktreePath(path); err != nil {
+		return err
+	}
+	if root, ok := r.localWorktreeRoot(); ok {
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
+		switch {
+		case os.IsNotExist(err):
+			return nil
+		case err != nil:
+			return err
+		case info.Mode()&os.ModeSymlink != 0:
+			return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+		default:
+			return nil
+		}
+	}
+	type remoteShell interface {
+		RunShell(context.Context, string) ([]byte, error)
+		DirPath() string
+	}
+	ssh, ok := r.Exec.(remoteShell)
+	if direct, directOK := r.Exec.(*SSHExecutor); directOK {
+		ssh, ok = direct, true
+	}
+	if ok {
+		ctx, cancel := context.WithTimeout(r.baseCtx(), quick)
+		defer cancel()
+		full := remoteJoin(ssh.DirPath(), path)
+		out, err := ssh.RunShell(ctx, "if [ -L "+full+" ]; then printf symlink; fi")
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("check %s: timed out after %s", path, quick)
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(out)) == "symlink" {
+			return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+		}
+		return nil
+	}
+	st, err := r.Status()
+	if err != nil {
+		return err
+	}
+	live, ok := st.ConflictStage(path)
+	if !ok {
+		return fmt.Errorf("%s: %w", path, ErrConflictNotUnmerged)
+	}
+	if live.WorktreeMode == "120000" {
+		return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+	}
+	return nil
 }
 
 // SafeWriteResolvedConflict resolves an unmerged path with content: it
