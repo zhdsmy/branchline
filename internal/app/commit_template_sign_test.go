@@ -277,7 +277,7 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	// Unset commit.gpgsign: the checkbox starts unticked.
 	repo := newGitRepo(t, "csign-ui-default")
 	repo.CommitFile("base.txt", "base\n", "initial commit")
-	logFile, _ := commitSignInstallLocalFakeGPG(t, repo)
+	_, _ = commitSignInstallLocalFakeGPG(t, repo)
 	repo.WriteFile("work.txt", "work\n")
 	h := openChangesHarness(t, repo)
 	if info := commitSignCheckbox(t, h); info.Checked {
@@ -302,6 +302,11 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	}
 	if raw := repo.Git("cat-file", "commit", "HEAD"); !strings.Contains(raw, "gpgsig") {
 		t.Fatalf("the commit carries no gpgsig header:\n%s", raw)
+	}
+	// The choice does not persist: after the commit the checkbox reads the
+	// configuration again, unset here.
+	if info := commitSignCheckbox(t, h); info.Checked {
+		t.Fatal("Sign stayed ticked after the commit although commit.gpgsign is unset")
 	}
 
 	// commit.gpgsign=true: the checkbox starts ticked, and unticking it
@@ -330,10 +335,10 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	if raw := repo2.Git("cat-file", "commit", "HEAD"); strings.Contains(raw, "gpgsig") {
 		t.Fatalf("an unticked Sign signed over commit.gpgsign=true:\n%s", raw)
 	}
-	if log := commitSignLocalLog(t, logFile); strings.Count(log, "invocation:") > 0 {
-		// The fake gpg of the first repository may have run; this assertion
-		// is about the second repository's log only.
-		t.Logf("first repository log has entries, as expected: %q", log)
+	// The commit is made, so the checkbox returns to commit.gpgsign=true
+	// even though the user unticked it for this one commit.
+	if info := commitSignCheckbox(t, h2); !info.Checked {
+		t.Fatal("Sign did not return to commit.gpgsign=true after the commit")
 	}
 }
 
