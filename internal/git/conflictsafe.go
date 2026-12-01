@@ -1,8 +1,11 @@
 package git
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -146,8 +149,24 @@ func (r *Repo) InspectConflict(path string, maxBytes int) (ConflictInspection, e
 	insp.TheirsText = readSide(stage.TheirsOID)
 
 	if insp.WorktreeExists && !insp.TooLarge {
-		oid, err := r.worktreeBlobOID(path)
-		if err == nil {
+		if stage.WorktreeMode == "120000" {
+			// A symbolic link carries no text to merge: its resolution is the
+			// link target, the same bytes git add stages for it. Read those
+			// bytes without following the link, so a dangling target and a
+			// target file full of conflict markers stay invisible here.
+			if data, err := r.worktreeFile(path); err == nil {
+				switch {
+				case len(data) > maxBytes:
+					insp.TooLarge = true
+				case IsBinaryContent(data):
+					insp.Binary = true
+				default:
+					insp.WorktreeText = string(data)
+					insp.Hunks = ParseConflictHunks(insp.WorktreeText)
+					insp.HasMarkers = HasConflictMarkers(insp.WorktreeText)
+				}
+			}
+		} else if oid, err := r.worktreeBlobOID(path); err == nil {
 			size, sizeErr := r.blobSize(oid)
 			switch {
 			case sizeErr != nil:
@@ -186,7 +205,9 @@ func (r *Repo) blobSize(oid string) (int, error) {
 
 // worktreeBlobOID writes the working tree file of path into the object
 // store and returns its id, reading the file the same way on this
-// machine and over SSH.
+// machine and over SSH. git hash-object follows a symbolic link, so this
+// is for regular files only: the callers read a symlink's target text
+// with worktreeFile instead, never the file the link points at.
 func (r *Repo) worktreeBlobOID(path string) (string, error) {
 	out, err := r.run(quick, "hash-object", "-w", "--", path)
 	if err != nil {
@@ -342,7 +363,11 @@ func (r *Repo) SafeDeleteConflictFile(path string, expected ConflictIdentity) er
 // SafeMarkConflictResolved stages the working tree file of an unmerged
 // path as its resolution. A file that still has conflict markers is
 // never staged, and a path gone from the working tree is staged as a
-// deletion. The conflict must still be exactly as expected describes it.
+// deletion. A symbolic link is staged as the link itself: its target
+// text is the resolution and the marker scan reads that text without
+// following the link, because git add records a link's own bytes, never
+// the content of the file it points at. The conflict must still be
+// exactly as expected describes it.
 func (r *Repo) SafeMarkConflictResolved(path string, expected ConflictIdentity) error {
 	stage, err := r.verifyConflictIdentity(path, expected)
 	if err != nil {
@@ -352,19 +377,94 @@ func (r *Repo) SafeMarkConflictResolved(path string, expected ConflictIdentity) 
 		_, err := r.run(quick, "--literal-pathspecs", "rm", "-f", "-q", "--", path)
 		return err
 	}
-	oid, err := r.worktreeBlobOID(path)
-	if err != nil {
-		return err
+	var body []byte
+	if stage.WorktreeMode == "120000" {
+		// A symbolic link's bytes are its target text. Reading the link
+		// itself never fails over a dangling target and never mistakes the
+		// target file's content — conflict markers included — for the link.
+		body, err = r.worktreeFile(path)
+	} else {
+		var oid string
+		oid, err = r.worktreeBlobOID(path)
+		if err == nil {
+			body, err = r.run(quick, "cat-file", "blob", oid)
+		}
 	}
-	body, err := r.run(quick, "cat-file", "blob", oid)
 	if err != nil {
 		return err
 	}
 	if !IsBinaryContent(body) && HasConflictMarkers(string(body)) {
 		return fmt.Errorf("%s: %w", path, ErrConflictMarkersRemain)
 	}
+	if stage.WorktreeMode != "120000" {
+		// git hash-object follows symlinks: if the regular file became a
+		// symbolic link after verifyConflictIdentity, the scan above checked
+		// the target file rather than the link text git add is about to stage.
+		if err := r.rejectWorktreeSymlink(path); err != nil {
+			return err
+		}
+	}
 	_, err = r.run(quick, "--literal-pathspecs", "add", "-A", "--", path)
 	return err
+}
+
+// rejectWorktreeSymlink reports ErrConflictStateChanged when path is currently
+// a symbolic link in the working tree. SafeMarkConflictResolved calls it after
+// scanning a regular file through git hash-object so a concurrent swap to a
+// symlink can never stage unscanned link text.
+func (r *Repo) rejectWorktreeSymlink(path string) error {
+	if err := validateWorktreePath(path); err != nil {
+		return err
+	}
+	if root, ok := r.localWorktreeRoot(); ok {
+		info, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path)))
+		switch {
+		case os.IsNotExist(err):
+			return nil
+		case err != nil:
+			return err
+		case info.Mode()&os.ModeSymlink != 0:
+			return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+		default:
+			return nil
+		}
+	}
+	type remoteShell interface {
+		RunShell(context.Context, string) ([]byte, error)
+		DirPath() string
+	}
+	ssh, ok := r.Exec.(remoteShell)
+	if direct, directOK := r.Exec.(*SSHExecutor); directOK {
+		ssh, ok = direct, true
+	}
+	if ok {
+		ctx, cancel := context.WithTimeout(r.baseCtx(), quick)
+		defer cancel()
+		full := remoteJoin(ssh.DirPath(), path)
+		out, err := ssh.RunShell(ctx, "if [ -L "+full+" ]; then printf symlink; fi")
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("check %s: timed out after %s", path, quick)
+		}
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(out)) == "symlink" {
+			return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+		}
+		return nil
+	}
+	st, err := r.Status()
+	if err != nil {
+		return err
+	}
+	live, ok := st.ConflictStage(path)
+	if !ok {
+		return fmt.Errorf("%s: %w", path, ErrConflictNotUnmerged)
+	}
+	if live.WorktreeMode == "120000" {
+		return fmt.Errorf("%s: %w", path, ErrConflictStateChanged)
+	}
+	return nil
 }
 
 // SafeWriteResolvedConflict resolves an unmerged path with content: it
