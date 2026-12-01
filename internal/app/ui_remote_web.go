@@ -345,8 +345,9 @@ func (a *app) submitPushPR() {
 	// before the completion posts.
 	var prURL string
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Pushing "+branch, func(*git.Repo) error {
+	if !a.session.doThen("Pushing "+branch, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		url, err := pushPRWithGuard(repo, branch, expectHash, remoteName, expectURL)
 		if err != nil {
 			return err

@@ -228,8 +228,9 @@ func (a *app) submitPullDialog() {
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pulling", func(*git.Repo) error {
+	if !a.session.doThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := remoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
 		return noted(note, err)
 	}, func(err error) {

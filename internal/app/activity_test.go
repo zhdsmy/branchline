@@ -1,6 +1,10 @@
 package app
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -854,4 +858,150 @@ func TestActivityDroppedCommandsShown(t *testing.T) {
 	if !found {
 		t.Fatalf("no not-recorded notice in the window; texts=%q", tt.Texts())
 	}
+}
+
+// Every write operation callback passed to the session's write path must
+// name its repository parameter: an anonymous or blank parameter means the
+// closure cannot bind the operation's command log — the fetch/pull/push
+// regression this test exists to never let back in. The check parses the
+// package's non-test source with go/parser and reports file and line.
+func TestActivityWriteCallbacksNameRepoParameter(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read package directory: %v", err)
+	}
+	var failures []string
+	for _, dirEntry := range entries {
+		name := dirEntry.Name()
+		if dirEntry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "do" && sel.Sel.Name != "doThen") {
+				return true
+			}
+			recv, ok := sel.X.(*ast.SelectorExpr)
+			if !ok || recv.Sel.Name != "session" {
+				if ident, isIdent := sel.X.(*ast.Ident); !isIdent || ident.Name != "s" {
+					return true
+				}
+			}
+			// The operation is the second argument of both do and doThen.
+			if len(call.Args) < 2 {
+				return true
+			}
+			lit, ok := call.Args[1].(*ast.FuncLit)
+			if !ok {
+				return true
+			}
+			pos := fset.Position(call.Pos())
+			if len(lit.Type.Params.List) != 1 {
+				failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback does not declare exactly one parameter", pos.Filename, pos.Line))
+				return true
+			}
+			names := lit.Type.Params.List[0].Names
+			if len(names) == 0 {
+				failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback leaves its repository parameter anonymous, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
+				return true
+			}
+			for _, nm := range names {
+				if nm.Name == "_" || nm.Name == "" {
+					failures = append(failures, fmt.Sprintf("%s:%d: the write operation callback blanks its repository parameter, so the operation's commands cannot record into the activity log", pos.Filename, pos.Line))
+				}
+			}
+			return true
+		})
+	}
+	if len(failures) > 0 {
+		t.Fatalf("write callbacks with unnamed repository parameters:\n%s", strings.Join(failures, "\n"))
+	}
+}
+
+// The toolbar and dialog sync operations — the ones that used to bind no
+// command log because their closures captured the askpass repository — each
+// record one entry whose commands are the git commands of the operation.
+func TestActivityLocalSyncOperationsRecordCommands(t *testing.T) {
+	repo := newGitRepo(t, "activity-sync")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.AddBareRemote("origin")
+
+	h := newTestApp(t)
+	installActivityHooks(h)
+	openSyncRepo(t, h, repo.StoreRepo())
+
+	// entriesWith collects the entries carrying label in order.
+	entriesWith := func(label string) []*activityEntry {
+		var out []*activityEntry
+		for _, e := range activityEntries(h) {
+			if e.label == label {
+				out = append(out, e)
+			}
+		}
+		return out
+	}
+	assertLatestHas := func(label, prefix string) {
+		t.Helper()
+		entries := entriesWith(label)
+		if len(entries) == 0 {
+			t.Fatalf("no %q entry", label)
+		}
+		entry := entries[len(entries)-1]
+		if entry.status() != activitySucceeded {
+			t.Fatalf("%q entry status = %q, want Succeeded (err %q)", label, entry.status(), entry.err)
+		}
+		cmds, _ := entry.commands()
+		found := false
+		for _, cmd := range cmds {
+			if strings.HasPrefix(cmd.Command, prefix) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%q entry carries no command starting %q; commands=%q", label, prefix, commandLines(cmds))
+		}
+	}
+
+	// Quick fetch, pull and push through the toolbar's Option-click paths.
+	clickFetch(t, h)
+	h.drain()
+	assertLatestHas("Fetching", "$ git fetch")
+
+	clickPull(t, h)
+	h.drain()
+	assertLatestHas("Pulling", "$ git pull")
+
+	if err := h.ui.ClickWith(ui.Alt, "Push"); err != nil {
+		t.Fatalf("alt-click Push: %v", err)
+	}
+	h.drain()
+	assertLatestHas("Pushing", "$ git push")
+
+	// The Push dialog's confirm.
+	clickPushConfirm(t, h)
+	h.drain()
+	if got := len(entriesWith("Pushing")); got < 2 {
+		t.Fatalf("the dialog push added no entry: %d Pushing entries", got)
+	}
+	assertLatestHas("Pushing", "$ git push")
+
+	// The Pull dialog's confirm.
+	openToolbarPullDialog(t, h)
+	if err := h.ui.Click("Confirm Pull"); err != nil {
+		t.Fatalf("click Confirm Pull: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if got := len(entriesWith("Pulling")); got < 2 {
+		t.Fatalf("the dialog pull added no entry: %d Pulling entries", got)
+	}
+	assertLatestHas("Pulling", "$ git pull")
 }

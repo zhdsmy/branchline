@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strconv"
 	"time"
 
@@ -137,6 +138,14 @@ func (l *activityLog) changed() {
 func (l *activityLog) finishEntry(e *activityEntry, err error) {
 	if e == nil || e.done {
 		return
+	}
+	// A syncNoteError is not a failure: it exists only for operations that
+	// completed without an error, carrying the "nothing to do" note the
+	// toolbar shows as a toast. The record of such an operation reads as the
+	// success it is.
+	var note *syncNoteError
+	if errors.As(err, &note) {
+		err = nil
 	}
 	e.finish(err, l.clock())
 	l.changed()

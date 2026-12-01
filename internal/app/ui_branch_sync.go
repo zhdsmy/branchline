@@ -174,8 +174,9 @@ func (a *app) branchSyncPull(expectedBranch, expectedHead, expectedUpstream stri
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pulling", func(*git.Repo) error {
+	if !a.session.doThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := branchPullWithGuard(repo, expectedBranch, expectedHead, expectedUpstream)
 		return noted(note, err)
 	}, func(err error) {
@@ -205,8 +206,9 @@ func (a *app) branchSyncPush(branch, expectedHash, remote, destBranch string, se
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pushing", func(*git.Repo) error {
+	if !a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
+		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := branchPushWithGuard(repo, branch, expectedHash, remote, destBranch, setUpstream, expectedUpstream)
 		return noted(note, err)
 	}, func(err error) {
