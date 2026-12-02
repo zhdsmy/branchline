@@ -20,6 +20,7 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 	bareDir := srv.InitBareRepo(t, "origin")
 	srv.RunGit(t, repoDir, "remote", "add", "origin", bareDir)
 	srv.RunGit(t, repoDir, "push", "-q", "-u", "origin", "main")
+	srv.RunGit(t, repoDir, "push", "-q", "origin", "main:refs/heads/other")
 
 	// Amend the initial commit on the server: the branch diverges from the
 	// pushed head while origin/main still reads as the pushed one, so the
@@ -38,7 +39,8 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 		t.Fatalf("Linux SSH snapshot load failed: %v", err)
 	}
 
-	// Without force the diverged push is rejected and the bare keeps head1.
+	// Without force the diverged push is rejected and the bare keeps every ref untouched.
+	bareBefore := srv.RunGit(t, bareDir, "for-each-ref")
 	clickPushConfirm(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err == nil {
@@ -46,8 +48,8 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "rejected") {
 		t.Fatalf("diverged push error = %q, want the rejection named", err)
 	}
-	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != head1 {
-		t.Fatalf("bare refs/heads/main after the rejected push = %q, want the original %q untouched", got, head1)
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("bare refs changed after the rejected plain push:\nbefore=%q\nafter=%q", bareBefore, got)
 	}
 	if err := h.ui.Click("Dismiss Error"); err != nil {
 		t.Fatalf("click Dismiss Error: %v", err)
@@ -71,16 +73,28 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 		t.Fatalf("click disabled Confirm Force Push: %v", err)
 	}
 	h.drain()
-	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != head1 {
-		t.Fatalf("bare refs/heads/main = %q after pressing the disabled button, want %q", got, head1)
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("bare refs changed after pressing the disabled button:\nbefore=%q\nafter=%q", bareBefore, got)
 	}
 
-	// Both boxes ticked: the fresh-lease force push overwrites the remote
-	// branch with the amended commit.
+	// Both boxes ticked, then canceled: the bare remains byte-identical.
 	tickBox(t, h, "Confirm force push with lease")
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Force Push"); !ok || btn.Disabled {
 		t.Fatalf("Confirm Force Push after agreement = %+v (found=%v), want enabled", btn, ok)
 	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Force Push: %v", err)
+	}
+	h.ui.Frame()
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("canceling Force Push changed bare refs:\nbefore=%q\nafter=%q", bareBefore, got)
+	}
+
+	// Both boxes ticked and confirmed: the fresh-lease force push overwrites
+	// main with the amended commit while other stays untouched.
+	openToolbarPushDialog(t, h)
+	tickBox(t, h, "Force push (with lease)")
+	tickBox(t, h, "Confirm force push with lease")
 	if err := h.ui.Click("Confirm Force Push"); err != nil {
 		t.Fatalf("click Confirm Force Push: %v", err)
 	}
@@ -91,19 +105,15 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != head2 {
 		t.Fatalf("bare refs/heads/main after the force push = %q, want %q", got, head2)
 	}
+	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/other"); got != head1 {
+		t.Fatalf("bare refs/heads/other after the force push = %q, want unchanged %q", got, head1)
+	}
 
 	// A peer moves the remote behind the server repository's back, and the
 	// server diverges locally so the overwrite would be real: the lease no
 	// longer matches, the force push is refused atomically with the
 	// stale-info reason, and the bare keeps the peer's commit.
-	peerDir := srv.TempDir(t, "peer")
-	srv.RunShell(t, "set -eu\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n"+
-		"git clone -q "+shellQ(bareDir)+" "+shellQ(peerDir)+"\n"+
-		"cd "+shellQ(peerDir)+"\n"+
-		"git config user.name Peer\ngit config user.email peer@branchline.invalid\n"+
-		"printf 'peer\\n' > peer.txt\ngit add -- peer.txt\ngit commit -q -m 'peer moved the remote'\n"+
-		"git push -q origin main\n")
-	peerHead := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main")
+	peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "peer.txt", "peer moved the remote")
 	if peerHead == head2 {
 		t.Fatal("fixture broken: the peer push did not move the remote")
 	}
@@ -138,5 +148,8 @@ func TestConfiguredLinuxForcePush(t *testing.T) {
 	}
 	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != peerHead {
 		t.Fatalf("bare refs/heads/main after the refused force push = %q, want the concurrent %q untouched", got, peerHead)
+	}
+	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/other"); got != head1 {
+		t.Fatalf("bare refs/heads/other after the refused force push = %q, want unchanged %q", got, head1)
 	}
 }

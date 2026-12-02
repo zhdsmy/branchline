@@ -11,15 +11,6 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// newRepoLinuxHeadState answers born or unborn for HEAD of the server
-// repository at dir, without failing the test when HEAD does not resolve.
-func newRepoLinuxHeadState(t *testing.T, srv *sshtest.Target, dir string) string {
-	t.Helper()
-	return strings.TrimSpace(srv.RunShell(t,
-		"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "+git.ShellQuote(dir)+
-			" rev-parse --verify --quiet HEAD >/dev/null 2>&1 && printf born || printf unborn"))
-}
-
 // Creating a repository on a configured Linux SSH container (sshlab) through
 // the New Repository dialog's SSH Server form runs git init on the server
 // inside a parent folder whose name holds a space and non-ASCII letters: the
@@ -57,8 +48,11 @@ func TestConfiguredLinuxNewRepository(t *testing.T) {
 	if got := srv.RunGit(t, target, "symbolic-ref", "HEAD"); got != "refs/heads/main" {
 		t.Fatalf("server HEAD = %q, want refs/heads/main", got)
 	}
-	if got := newRepoLinuxHeadState(t, srv, target); got != "unborn" {
-		t.Fatalf("new repository HEAD state = %q, want unborn (no commits)", got)
+	if remoteRefExists(t, srv, target, "HEAD") {
+		t.Fatal("new repository HEAD resolves to a commit, want unborn (no commits)")
+	}
+	if got := srv.RunGit(t, target, "for-each-ref"); got != "" {
+		t.Fatalf("new repository refs = %q, want empty (no commits)", got)
 	}
 
 	if !h.app.session.HasRepo() {
@@ -123,6 +117,9 @@ func TestConfiguredLinuxNewRepository(t *testing.T) {
 	}
 	if remotePathExists(t, srv, parent, "taken/.git") {
 		t.Fatal("the refused create wrote a .git into the existing folder")
+	}
+	if got := strings.TrimSpace(srv.RunShell(t, "ls -A -- "+git.ShellQuote(parent+"/taken"))); got != "sentinel.txt" {
+		t.Fatalf("entries in taken after the refused create = %q, want only sentinel.txt", got)
 	}
 	if repos := h.store.Repos(); len(repos) != 1 {
 		t.Fatalf("store after the refused create = %+v, want still the one entry", repos)

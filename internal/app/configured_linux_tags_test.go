@@ -113,10 +113,14 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	if got := sshBareTagOID(t, srv, bareDir, "ann"); got != annOID {
 		t.Fatalf("bare ann = %q, want the local object %q", got, annOID)
 	}
+	if sshBareTagExists(t, srv, bareDir, "lx") {
+		t.Fatal("pushing ann also sent lx to the bare remote")
+	}
 
 	// Push the lightweight tag, then move the bare's tag onto the first
-	// commit: the force push overwrites it only after the probe and the
-	// explicit agreement.
+	// commit: the force push stays disabled before the explicit agreement,
+	// canceling leaves the bare untouched, and confirming overwrites only lx
+	// through the probed lease while ann and main stay intact.
 	openTagPushDialog(t, h, "lx")
 	if err := h.ui.Click("Confirm Push Tag"); err != nil {
 		t.Fatalf("click Confirm Push Tag for lx: %v", err)
@@ -130,12 +134,43 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	}
 
 	srv.RunGit(t, bareDir, "update-ref", "refs/tags/lx", first)
+	bareBefore := srv.RunGit(t, bareDir, "for-each-ref")
+	repoBefore := srv.RunGit(t, repoDir, "for-each-ref")
 	openTagPushDialog(t, h, "lx")
 	clickForcePushBox(t, h)
 	h.drain()
 	if !h.ui.HasText("will be overwritten") {
 		t.Fatalf("overwrite warning missing; texts=%q", h.ui.Texts())
 	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Force Push Tag"); !ok || !btn.Disabled {
+		t.Fatalf("Confirm Force Push Tag before agreement = %+v (found=%v), want disabled", btn, ok)
+	}
+	if err := h.ui.Click("Confirm Force Push Tag"); err != nil {
+		t.Fatalf("click disabled Confirm Force Push Tag: %v", err)
+	}
+	h.drain()
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("bare refs changed after clicking disabled Confirm Force Push Tag:\nbefore=%q\nafter=%q", bareBefore, got)
+	}
+
+	clickForceAgreement(t, h)
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Force Push Tag"); !ok || btn.Disabled {
+		t.Fatalf("Confirm Force Push Tag after agreement = %+v (found=%v), want enabled", btn, ok)
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Force Push Tag: %v", err)
+	}
+	h.ui.Frame()
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("canceling Force Push Tag changed bare refs:\nbefore=%q\nafter=%q", bareBefore, got)
+	}
+	if got := srv.RunGit(t, repoDir, "for-each-ref"); got != repoBefore {
+		t.Fatalf("canceling Force Push Tag changed server repo refs:\nbefore=%q\nafter=%q", repoBefore, got)
+	}
+
+	openTagPushDialog(t, h, "lx")
+	clickForcePushBox(t, h)
+	h.drain()
 	clickForceAgreement(t, h)
 	if err := h.ui.Click("Confirm Force Push Tag"); err != nil {
 		t.Fatalf("click Confirm Force Push Tag: %v", err)
@@ -146,6 +181,12 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	}
 	if got := sshBareTagOID(t, srv, bareDir, "lx"); got != lxOID {
 		t.Fatalf("bare lx after the force push = %q, want %q", got, lxOID)
+	}
+	if got := sshBareTagOID(t, srv, bareDir, "ann"); got != annOID {
+		t.Fatalf("bare ann after force-pushing lx = %q, want unchanged %q", got, annOID)
+	}
+	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != first {
+		t.Fatalf("bare main after force-pushing lx = %q, want unchanged %q", got, first)
 	}
 
 	// Probe the remote again, then move the bare's tag behind the dialog's
@@ -168,13 +209,22 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	if got := sshBareTagOID(t, srv, bareDir, "lx"); got != first {
 		t.Fatalf("bare lx after the refused force push = %q, want the moved %q untouched", got, first)
 	}
+	if got := sshBareTagOID(t, srv, bareDir, "ann"); got != annOID {
+		t.Fatalf("bare ann after the refused force push = %q, want unchanged %q", got, annOID)
+	}
+	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != first {
+		t.Fatalf("bare main after the refused force push = %q, want unchanged %q", got, first)
+	}
 	if err := h.ui.Click("Dismiss Error"); err != nil {
 		t.Fatalf("dismiss the stale lease error: %v", err)
 	}
 	h.ui.Frame()
 
-	// Delete from Remote: canceling leaves the bare's tag in place, the
-	// confirmed delete removes it there while the local tag survives.
+	// Delete from Remote: canceling leaves both the bare and server repo
+	// untouched; the confirmed delete removes lx from the bare only while
+	// bare ann/main and the server's local tags survive.
+	bareBefore = srv.RunGit(t, bareDir, "for-each-ref")
+	repoBefore = srv.RunGit(t, repoDir, "for-each-ref")
 	chooseTagMenuItem(t, h, "lx", "Delete from Remote…", "Delete Tag from Remote")
 	h.drain()
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Delete Remote Tag"); !ok || btn.Disabled {
@@ -184,8 +234,11 @@ func TestConfiguredLinuxTags(t *testing.T) {
 		t.Fatalf("cancel Delete Tag from Remote: %v", err)
 	}
 	h.ui.Frame()
-	if got := sshBareTagOID(t, srv, bareDir, "lx"); got != first {
-		t.Fatalf("bare lx after canceling the remote delete = %q, want unchanged %q", got, first)
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("canceling remote tag delete changed bare refs:\nbefore=%q\nafter=%q", bareBefore, got)
+	}
+	if got := srv.RunGit(t, repoDir, "for-each-ref"); got != repoBefore {
+		t.Fatalf("canceling remote tag delete changed server repo refs:\nbefore=%q\nafter=%q", repoBefore, got)
 	}
 
 	chooseTagMenuItem(t, h, "lx", "Delete from Remote…", "Delete Tag from Remote")
@@ -200,12 +253,23 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	if sshBareTagExists(t, srv, bareDir, "lx") {
 		t.Fatal("lx survived on the bare remote after the confirmed deletion")
 	}
-	if !sshTagRefExists(t, srv, repoDir, "lx") {
-		t.Fatal("the remote deletion removed the server's local tag lx")
+	if got := sshBareTagOID(t, srv, bareDir, "ann"); got != annOID {
+		t.Fatalf("bare ann after remote tag delete = %q, want unchanged %q", got, annOID)
+	}
+	if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != first {
+		t.Fatalf("bare main after remote tag delete = %q, want unchanged %q", got, first)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/tags/lx"); got != lxOID {
+		t.Fatalf("server local lx after remote tag delete = %q, want unchanged %q", got, lxOID)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/tags/ann"); got != annOID {
+		t.Fatalf("server local ann after remote tag delete = %q, want unchanged %q", got, annOID)
 	}
 
-	// Delete the local tag: canceled first, then confirmed — the local tag is
-	// removed while every reference of the bare remote stays exactly as it was.
+	// Delete the local tag: canceled first, then confirmed — only local lx is
+	// removed while local ann/main and every reference of the bare remote stay.
+	bareBefore = srv.RunGit(t, bareDir, "for-each-ref")
+	repoBefore = srv.RunGit(t, repoDir, "for-each-ref")
 	openTagDeleteDialog(t, h, "lx")
 	h.drain()
 	if !h.ui.HasText("Lightweight tag") {
@@ -215,11 +279,13 @@ func TestConfiguredLinuxTags(t *testing.T) {
 		t.Fatalf("cancel Delete Tag: %v", err)
 	}
 	h.ui.Frame()
-	if !sshTagRefExists(t, srv, repoDir, "lx") {
-		t.Fatal("lx was deleted even though the dialog was canceled")
+	if got := srv.RunGit(t, repoDir, "for-each-ref"); got != repoBefore {
+		t.Fatalf("canceling local tag delete changed server repo refs:\nbefore=%q\nafter=%q", repoBefore, got)
+	}
+	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
+		t.Fatalf("canceling local tag delete changed bare refs:\nbefore=%q\nafter=%q", bareBefore, got)
 	}
 
-	bareBefore := srv.RunGit(t, bareDir, "for-each-ref")
 	openTagDeleteDialog(t, h, "lx")
 	h.drain()
 	if err := h.ui.Click("Confirm Delete Tag"); err != nil {
@@ -235,7 +301,10 @@ func TestConfiguredLinuxTags(t *testing.T) {
 	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != bareBefore {
 		t.Fatalf("the bare remote changed while deleting a local tag:\nbefore=%q\nafter=%q", bareBefore, got)
 	}
-	if !sshTagRefExists(t, srv, repoDir, "ann") {
-		t.Fatal("deleting lx removed the wrong tag: ann is gone")
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/tags/ann"); got != annOID {
+		t.Fatalf("server local ann after deleting lx = %q, want unchanged %q", got, annOID)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/heads/main"); got != second {
+		t.Fatalf("server local main after deleting lx = %q, want unchanged %q", got, second)
 	}
 }

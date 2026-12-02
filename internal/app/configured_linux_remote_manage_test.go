@@ -68,6 +68,12 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/upstream/main"); got != bareMain {
 		t.Fatalf("server refs/remotes/upstream/main = %q, want the bare's main %q", got, bareMain)
 	}
+	if got := srv.RunGit(t, repoDir, "config", "--get", "remote.origin.url"); got != originBare {
+		t.Fatalf("server remote.origin.url after add = %q, want unchanged %q", got, originBare)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main"); got != bareMain {
+		t.Fatalf("server refs/remotes/origin/main after add = %q, want unchanged %q", got, bareMain)
+	}
 	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "upstream"); !ok {
 		t.Fatalf("upstream missing from the sidebar after add; texts=%q", h.ui.Texts())
 	}
@@ -77,14 +83,7 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 
 	// A peer pushes a new commit onto the bare's main; the remote row's Fetch
 	// menu item moves refs/remotes/upstream/main onto it without touching HEAD.
-	peerDir := srv.TempDir(t, "peer")
-	srv.RunShell(t, "set -eu\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n"+
-		"git clone -q "+shellQ(upstreamBare)+" "+shellQ(peerDir)+"\n"+
-		"cd "+shellQ(peerDir)+"\n"+
-		"git config user.name Peer\ngit config user.email peer@branchline.invalid\n"+
-		"printf 'peer\\n' > peer.txt\ngit add -- peer.txt\ngit commit -q -m 'peer commit'\n"+
-		"git push -q origin main\n")
-	peerMain := srv.RunGit(t, upstreamBare, "rev-parse", "refs/heads/main")
+	peerMain := remoteBranchLinuxPushPeer(t, srv, upstreamBare, "main", "peer.txt", "peer commit")
 	if peerMain == bareMain {
 		t.Fatal("fixture broken: the peer push did not move the bare's main")
 	}
@@ -99,13 +98,34 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/upstream/main"); got != peerMain {
 		t.Fatalf("after Fetch refs/remotes/upstream/main = %q, want %q", got, peerMain)
 	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main"); got != bareMain {
+		t.Fatalf("after Fetch refs/remotes/origin/main = %q, want unchanged %q", got, bareMain)
+	}
 	if got := srv.RunGit(t, repoDir, "rev-parse", "HEAD"); got != headBefore {
 		t.Fatalf("Fetch moved the server's HEAD: got %q, want unchanged %q", got, headBefore)
 	}
 
-	// Edit upstream's URL to the spare bare: only that one configuration value
-	// changes — origin's configuration and both remotes' tracking refs stay.
+	// Edit upstream's URL to the spare bare: canceling first leaves the
+	// server's remote state untouched; saving changes only remote.upstream.url
+	// while origin's configuration and both remotes' tracking refs stay.
 	before := remoteManageLinuxServerState(t, srv, repoDir)
+	if err := h.ui.RightClick("upstream"); err != nil {
+		t.Fatalf("right-click upstream for canceled edit: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if err := h.ui.ChooseMenuItem("Edit 'upstream'…"); err != nil {
+		t.Fatalf("choose Edit 'upstream'… for cancel: %v", err)
+	}
+	h.ui.Frame()
+	typeField(t, h, "URL", spareBare, true)
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Edit Remote: %v", err)
+	}
+	h.ui.Frame()
+	if got := remoteManageLinuxServerState(t, srv, repoDir); got != before {
+		t.Fatalf("canceling Edit Remote changed the server state:\nbefore=%q\nafter=%q", before, got)
+	}
+
 	if err := h.ui.RightClick("upstream"); err != nil {
 		t.Fatalf("right-click upstream: %v\ntexts=%q", err, h.ui.Texts())
 	}
@@ -135,11 +155,13 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 		t.Fatalf("the edit changed more than remote.upstream.url:\nbefore=%q\nafter=%q", before, after)
 	}
 
-	// Delete upstream: canceling first leaves every configuration entry and
-	// every remote-tracking ref in place; confirming removes exactly
-	// upstream's while origin's configuration and refs and both bare
+	// Delete upstream: canceling first leaves every configuration entry,
+	// remote-tracking ref, and bare repository unchanged; confirming removes
+	// exactly upstream's while origin's configuration and refs and both bare
 	// repositories stay untouched.
 	before = remoteManageLinuxServerState(t, srv, repoDir)
+	originBareBefore := srv.RunGit(t, originBare, "for-each-ref")
+	upstreamBareBefore := srv.RunGit(t, upstreamBare, "for-each-ref")
 	if err := h.ui.RightClick("upstream"); err != nil {
 		t.Fatalf("right-click upstream for delete: %v", err)
 	}
@@ -154,6 +176,12 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 	h.ui.Frame()
 	if got := remoteManageLinuxServerState(t, srv, repoDir); got != before {
 		t.Fatalf("canceling Delete Remote changed the server state:\nbefore=%q\nafter=%q", before, got)
+	}
+	if got := srv.RunGit(t, originBare, "for-each-ref"); got != originBareBefore {
+		t.Fatalf("canceling Delete Remote changed origin bare:\nbefore=%q\nafter=%q", originBareBefore, got)
+	}
+	if got := srv.RunGit(t, upstreamBare, "for-each-ref"); got != upstreamBareBefore {
+		t.Fatalf("canceling Delete Remote changed upstream bare:\nbefore=%q\nafter=%q", upstreamBareBefore, got)
 	}
 
 	if err := h.ui.RightClick("upstream"); err != nil {
@@ -170,27 +198,31 @@ func TestConfiguredLinuxRemoteManage(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("unexpected Linux SSH delete error: %v", err)
 	}
-	if remotes := strings.Fields(srv.RunGit(t, repoDir, "remote")); slices.Contains(remotes, "upstream") {
-		t.Fatalf("upstream survived the confirmed delete: remotes %q", remotes)
+	if remotes := strings.Fields(srv.RunGit(t, repoDir, "remote")); !slices.Equal(remotes, []string{"origin"}) {
+		t.Fatalf("server remotes after delete = %q, want [origin]", remotes)
 	}
-	if !strings.Contains(srv.RunGit(t, repoDir, "remote"), "origin") {
-		t.Fatal("origin vanished even though only upstream was deleted")
-	}
-	if out := strings.TrimSpace(srv.RunShell(t,
+	if cfg := strings.TrimSpace(srv.RunShell(t,
 		"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "+git.ShellQuote(repoDir)+
-			" rev-parse --verify --quiet refs/remotes/upstream/main >/dev/null 2>&1 && printf present || printf absent")); out != "absent" {
-		t.Fatalf("refs/remotes/upstream/main after delete = %q, want absent", out)
+			" config --get-regexp '^remote\\.upstream\\.' 2>/dev/null || true")); cfg != "" {
+		t.Fatalf("remote.upstream.* config survived the delete: %q", cfg)
+	}
+	if remoteRefExists(t, srv, repoDir, "refs/remotes/upstream/main") {
+		t.Fatal("refs/remotes/upstream/main survived the confirmed delete")
+	}
+	if got := srv.RunGit(t, repoDir, "for-each-ref", "refs/remotes/upstream"); got != "" {
+		t.Fatalf("refs/remotes/upstream/* survived the delete: %q", got)
+	}
+	if got := srv.RunGit(t, repoDir, "config", "--get", "remote.origin.url"); got != originBare {
+		t.Fatalf("server remote.origin.url after delete = %q, want unchanged %q", got, originBare)
 	}
 	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main"); got != bareMain {
 		t.Fatalf("refs/remotes/origin/main after delete = %q, want %q", got, bareMain)
 	}
-	if got := srv.RunGit(t, upstreamBare, "rev-parse", "refs/heads/main"); got != peerMain {
-		t.Fatalf("the upstream bare's main = %q, want %q: deleting a remote must not touch the bare", got, peerMain)
+	if got := srv.RunGit(t, upstreamBare, "for-each-ref"); got != upstreamBareBefore {
+		t.Fatalf("deleting upstream modified its bare repository:\nbefore=%q\nafter=%q", upstreamBareBefore, got)
 	}
-	if out := strings.TrimSpace(srv.RunShell(t,
-		"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "+git.ShellQuote(originBare)+
-			" rev-parse --verify --quiet refs/heads/main >/dev/null 2>&1 && printf present || printf absent")); out != "present" {
-		t.Fatalf("origin bare's main after the delete = %q, want present", out)
+	if got := srv.RunGit(t, originBare, "for-each-ref"); got != originBareBefore {
+		t.Fatalf("deleting upstream modified origin bare repository:\nbefore=%q\nafter=%q", originBareBefore, got)
 	}
 	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "upstream"); ok {
 		t.Fatal("upstream stayed visible in the sidebar after delete")

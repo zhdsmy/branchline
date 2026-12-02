@@ -4,24 +4,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
-// remoteBranchLinuxRefExists checks on the server whether ref inside dir
-// resolves, without failing the test when it does not.
-func remoteBranchLinuxRefExists(t *testing.T, srv *sshtest.Target, dir, ref string) bool {
-	t.Helper()
-	out := strings.TrimSpace(srv.RunShell(t,
-		"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "+git.ShellQuote(dir)+
-			" rev-parse --verify --quiet "+git.ShellQuote(ref)+
-			" >/dev/null 2>&1 && printf present || printf absent"))
-	return out == "present"
-}
-
 // remoteBranchLinuxPushPeer clones the server's bare repository, commits
 // fileName on branch and pushes it back: the remote branch someone else moved
-// for the lease scenarios. It returns the new commit hash.
+// for the lease and fetch scenarios. It returns the new commit hash.
 func remoteBranchLinuxPushPeer(t *testing.T, srv *sshtest.Target, bareDir, branch, fileName, msg string) string {
 	t.Helper()
 	peerDir := srv.TempDir(t, "peer")
@@ -29,7 +17,7 @@ func remoteBranchLinuxPushPeer(t *testing.T, srv *sshtest.Target, bareDir, branc
 		"git clone -q "+shellQ(bareDir)+" "+shellQ(peerDir)+"\n"+
 		"cd "+shellQ(peerDir)+"\n"+
 		"git config user.name Peer\ngit config user.email peer@branchline.invalid\n"+
-		"git checkout -q -b "+shellQ(branch)+" origin/"+shellQ(branch)+"\n"+
+		"git checkout -q -B "+shellQ(branch)+" origin/"+shellQ(branch)+"\n"+
 		"printf 'peer\\n' > "+shellQ(fileName)+"\ngit add -- "+shellQ(fileName)+"\n"+
 		"git commit -q -m "+shellQ(msg)+"\n"+
 		"git push -q origin "+shellQ(branch)+"\n")
@@ -131,11 +119,15 @@ func TestConfiguredLinuxRemoteBranch(t *testing.T) {
 	if got := srv.RunGit(t, repoDir, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
 		t.Fatalf("server checked-out branch after the pull = %q, want main", got)
 	}
+	if got := string(srv.ReadFile(t, repoDir, "feature.txt")); got != "feature\n" {
+		t.Fatalf("server feature.txt after the pull = %q, want feature\\n", got)
+	}
 
-	// Delete origin/feature: canceling leaves the bare's branch in place;
-	// confirming removes it there while main stays and the local branches
-	// survive. The deleted remote branch also leaves the sidebar.
-	featureAtOpen := srv.RunGit(t, bare, "rev-parse", "refs/heads/feature")
+	// Delete origin/feature: canceling leaves every reference of both the bare
+	// and the server repository unchanged; confirming removes feature from the
+	// bare and its tracking ref while main and the local branches survive.
+	bareBefore := srv.RunGit(t, bare, "for-each-ref")
+	repoBefore := srv.RunGit(t, repoDir, "for-each-ref")
 	if err := h.ui.RightClick("origin/feature"); err != nil {
 		t.Fatalf("right-click origin/feature for delete: %v", err)
 	}
@@ -151,8 +143,11 @@ func TestConfiguredLinuxRemoteBranch(t *testing.T) {
 		t.Fatalf("click Cancel in the delete dialog: %v", err)
 	}
 	h.ui.Frame()
-	if got := srv.RunGit(t, bare, "rev-parse", "refs/heads/feature"); got != featureAtOpen {
-		t.Fatalf("bare feature after Cancel = %q, want unchanged %q", got, featureAtOpen)
+	if got := srv.RunGit(t, bare, "for-each-ref"); got != bareBefore {
+		t.Fatalf("bare refs changed after Cancel:\nbefore=%q\nafter=%q", bareBefore, got)
+	}
+	if got := srv.RunGit(t, repoDir, "for-each-ref"); got != repoBefore {
+		t.Fatalf("server repo refs changed after Cancel:\nbefore=%q\nafter=%q", repoBefore, got)
 	}
 
 	if err := h.ui.RightClick("origin/feature"); err != nil {
@@ -174,11 +169,20 @@ func TestConfiguredLinuxRemoteBranch(t *testing.T) {
 	if remoteBranchExists(t, srv, bare, "feature") {
 		t.Fatal("feature survived on the bare remote after the confirmed delete")
 	}
-	if !remoteBranchExists(t, srv, bare, "main") {
-		t.Fatal("the delete took the bare's main with it")
+	if remoteRefExists(t, srv, repoDir, "refs/remotes/origin/feature") {
+		t.Fatal("refs/remotes/origin/feature survived on the server after the confirmed delete")
 	}
-	if !remoteBranchExists(t, srv, repoDir, "main") || !remoteBranchExists(t, srv, repoDir, "feature") {
-		t.Fatal("deleting the remote branch removed a local branch of the server repository")
+	if got := srv.RunGit(t, bare, "rev-parse", "refs/heads/main"); got != initialHead {
+		t.Fatalf("bare main after delete = %q, want unchanged %q", got, initialHead)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main"); got != initialHead {
+		t.Fatalf("server refs/remotes/origin/main after delete = %q, want unchanged %q", got, initialHead)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/heads/main"); got != featureTip {
+		t.Fatalf("server local main after delete = %q, want unchanged %q", got, featureTip)
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/heads/feature"); got != featureTip {
+		t.Fatalf("server local feature after delete = %q, want unchanged %q", got, featureTip)
 	}
 	if _, ok := h.ui.Find("origin/feature"); ok {
 		t.Fatal("origin/feature stayed visible in the sidebar after the delete")
@@ -213,7 +217,13 @@ func TestConfiguredLinuxRemoteBranch(t *testing.T) {
 	if got := srv.RunGit(t, bare, "rev-parse", "refs/heads/feature"); got != moved {
 		t.Fatalf("bare feature after the refused delete = %q, want the peer's %q untouched", got, moved)
 	}
-	if !remoteBranchLinuxRefExists(t, srv, repoDir, "refs/remotes/origin/feature") {
+	if got := srv.RunGit(t, bare, "rev-parse", "refs/heads/main"); got != initialHead {
+		t.Fatalf("bare main after the refused delete = %q, want unchanged %q", got, initialHead)
+	}
+	if !remoteRefExists(t, srv, repoDir, "refs/remotes/origin/feature") {
 		t.Fatal("refs/remotes/origin/feature vanished even though the delete was refused")
+	}
+	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/feature"); got != featureTip {
+		t.Fatalf("refs/remotes/origin/feature after the refused delete = %q, want unchanged %q", got, featureTip)
 	}
 }
