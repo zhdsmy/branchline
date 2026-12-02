@@ -1204,6 +1204,22 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 	return false, ""
 }
 
+// signKeyButtonMaxWidth caps the signing key button of the commit box: a
+// key name shorter than it shows whole, and a longer one — a fingerprint
+// or a key::ssh-ed25519 string, which no reasonable width holds — shows cut
+// in the middle rather than pushing the Commit button out of the row.
+const signKeyButtonMaxWidth = 300
+
+// signingKeyTooltip is the key button's tooltip: the complete key, which
+// the button's caption may cut in the middle. The empty choice signs with
+// the key the repository's git configuration or gpg picks.
+func signingKeyTooltip(signKey string) string {
+	if signKey == "" {
+		return "Signing key: the default key of the git configuration or gpg"
+	}
+	return "Signing key: " + signKey
+}
+
 func (a *app) commitBox(c *ui.Context, st git.Status) {
 	p := a.pal
 	s := &a.changesView
@@ -1221,12 +1237,16 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			// Checkboxes and buttons do not shrink in a row, and the HEAD
+			// hash keeps its width too: the key button is the one control
+			// whose content has no natural limit, so it is the one that
+			// gives room up when the row runs out of it.
 			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
 			if amendBox.Changed() {
 				a.amendToggled()
 			}
 			if s.amend && s.amendHead != "" {
-				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine()
+				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 			}
 			signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
 			if signBox.Changed() {
@@ -1237,12 +1257,27 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 				if s.signKey != "" {
 					keyName = s.signKey
 				}
-				if ui.Button(c.Key("sign-key-button"), "Key: "+keyName).Label("Signing Key").FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
+				// Buttons do not shrink in a row (ButtonBase is Shrink(0)),
+				// so the key button asks for it back: it is the one control
+				// of the row whose content has no natural limit, and the
+				// one that gives room up when the row runs out of it.
+				keyBtn := ui.Button(c.Key("sign-key-button"), "").
+					Label("Signing Key").
+					Tooltip(signingKeyTooltip(s.signKey)).
+					FontSize(11).
+					Padding(2, 6).
+					Shrink(1).
+					MaxWidth(signKeyButtonMaxWidth).
+					Disabled(a.session.Busy())
+				keyBtn.Children(func() {
+					ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+				})
+				if keyBtn.Clicked() {
 					a.openSigningKeyDialog()
 				}
 			}
 			ui.Spacer(c)
-			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Disabled(!a.canCommitChanges()).Clicked() {
+			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
 				a.commitChanges()
 			}
 		})
