@@ -92,11 +92,33 @@ func lightPalette() palette {
 	return p
 }
 
+// checkHeadDotCenter asserts that the center of the hollow HEAD dot in lane 0
+// of probe's commit row is painted with want. The dot's center is derived from
+// the drawing constants of drawHistoryGraph: the row's horizontal padding, the
+// lane width and lane 0's center, vertically centered in the row.
+func checkHeadDotCenter(t *testing.T, probe emphasisProbe, want color.RGBA, desc string) {
+	t.Helper()
+	row := probe.row
+	dotX := row.X + 6 + 5 + historyLaneWidth/2
+	dotY := row.Y + historyRowHeight/2
+	px := int(math.Round(float64(dotX * probe.scale)))
+	py := int(math.Round(float64(dotY * probe.scale)))
+	for dy := -1; dy <= 0; dy++ {
+		for dx := -1; dx <= 0; dx++ {
+			got := probe.img.RGBAAt(px+dx, py+dy)
+			if !colorNear(got, want) {
+				t.Fatalf("%s: hollow HEAD dot center pixel at (%d,%d) is %+v, want near %+v — the dot must fill with what the row is painted with", desc, px+dx, py+dy, got, want)
+			}
+		}
+	}
+}
+
 // A chosen commit row of the History list paints in the accent blue with
-// white text while the list has the keyboard focus, exactly as before; when
-// the focus moves to another list the row grays like an AppKit table's, its
-// text falls back to the ordinary dark colors, and the hollow HEAD dot of
-// the graph column fills with the same gray the list paints.
+// white text while the list has the keyboard focus in an active window, fades
+// to the inactive gray with matching HEAD dot fill and white text when the
+// window loses active state, and when the focus moves to another list grays
+// like an AppKit table's with ordinary dark text and the hollow HEAD dot
+// filled with the same unfocused gray.
 func TestListEmphasisHistoryRowFollowsFocus(t *testing.T) {
 	repo := newGitRepo(t, "emphasis-history")
 	repo.CommitFile("base.txt", "base\n", "base commit")
@@ -112,6 +134,7 @@ func TestListEmphasisHistoryRowFollowsFocus(t *testing.T) {
 	p := lightPalette()
 	accent := rgba8(p.listSelected)
 	onAccent := rgba8(p.onAccent)
+	inactiveFill := rgba8(ui.Hex("#737373"))
 	// The gray an unfocused list paints its chosen rows with is the theme's
 	// SurfacePressed, which applyPalette derives as press over surface.
 	grayFill := rgba8(p.press.Over(p.surface))
@@ -132,6 +155,22 @@ func TestListEmphasisHistoryRowFollowsFocus(t *testing.T) {
 	if n := countPixelsNear(focused.img, subjectRect, focused.scale, onAccent); n < 4 {
 		t.Fatalf("focused subject area holds %d near-white pixels, want at least 4 of white-on-accent text", n)
 	}
+	checkHeadDotCenter(t, focused, accent, "focused active window")
+
+	// While the list keeps focus in an inactive window, the list fades its
+	// accent to #737373 while keeping white text, and the hollow HEAD dot
+	// must fill with that same inactive gray rather than the active blue.
+	h.ui.SetWindowActive(false)
+	inactive := captureEmphasisProbe(t, h, rowLabel)
+	inactiveSubjectRect := subjectRectInRow(t, h, inactive.row, "emphasis tip")
+	if !colorNear(inactive.fill, inactiveFill) {
+		t.Fatalf("focused inactive-window row fill %+v, want near inactive gray %+v", inactive.fill, inactiveFill)
+	}
+	if n := countPixelsNear(inactive.img, inactiveSubjectRect, inactive.scale, onAccent); n < 4 {
+		t.Fatalf("focused inactive-window subject area holds %d near-white pixels, want at least 4 of white-on-gray text", n)
+	}
+	checkHeadDotCenter(t, inactive, inactiveFill, "focused inactive window")
+	h.ui.SetWindowActive(true)
 
 	// Moving the focus to the detail pane's file list grays the commit row.
 	if err := h.ui.Click(fileRowLabel("emphasis.txt")); err != nil {
@@ -156,25 +195,7 @@ func TestListEmphasisHistoryRowFollowsFocus(t *testing.T) {
 	if n := countPixelsNear(unfocused.img, unfocusedSubjectRect, unfocused.scale, onAccent); n != 0 {
 		t.Fatalf("unfocused subject area holds %d near-white pixels, want none: white text does not read on the gray fill", n)
 	}
-
-	// The hollow HEAD dot of the graph column fills with the gray the row is
-	// painted with, not with the accent blue. The dot's center is derived
-	// from the drawing constants of drawHistoryGraph: the row's horizontal
-	// padding, the lane width and lane 0's center, vertically centered in
-	// the row.
-	row := unfocused.row
-	dotX := row.X + 6 + 5 + historyLaneWidth/2
-	dotY := row.Y + historyRowHeight/2
-	px := int(math.Round(float64(dotX * unfocused.scale)))
-	py := int(math.Round(float64(dotY * unfocused.scale)))
-	for dy := -1; dy <= 0; dy++ {
-		for dx := -1; dx <= 0; dx++ {
-			got := unfocused.img.RGBAAt(px+dx, py+dy)
-			if !colorNear(got, grayFill) {
-				t.Fatalf("hollow HEAD dot center pixel at (%d,%d) is %+v, want near the unfocused gray %+v — the dot must fill with what the row is painted with", px+dx, py+dy, got, grayFill)
-			}
-		}
-	}
+	checkHeadDotCenter(t, unfocused, grayFill, "unfocused list")
 }
 
 // The search result list follows the same focus rule as the commit list:
@@ -386,5 +407,29 @@ func TestListEmphasisFileRowFillIndependentOfFocus(t *testing.T) {
 
 	if !colorNear(focused.fill, unfocused.fill) {
 		t.Fatalf("chosen file row fill changed with the focus: unfocused %+v, focused %+v — the rows paint the selection themselves and the list must not gray it", unfocused.fill, focused.fill)
+	}
+
+	// The history file tree shares the same hand-painted selection model:
+	// switching to tree view and moving focus back to the commit list must
+	// keep the chosen tree file row's fill identical to when the tree has focus.
+	mustClick(t, h, "Show as Tree")
+	h.ui.Frame()
+	clickCommitRow(t, h, tip, "emphasis tip")
+	h.drain()
+	if h.ui.Focused(rowLabel) {
+		t.Fatalf("file tree unexpectedly focused while commit list holds focus")
+	}
+	treeUnfocused := captureEmphasisProbe(t, h, rowLabel)
+
+	if err := h.ui.Click(rowLabel); err != nil {
+		t.Fatalf("click tree file row: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if !h.ui.Focused(rowLabel) {
+		t.Fatalf("file tree not focused after clicking a row")
+	}
+	treeFocused := captureEmphasisProbe(t, h, rowLabel)
+	if !colorNear(treeFocused.fill, treeUnfocused.fill) {
+		t.Fatalf("chosen tree file row fill changed with the focus: unfocused %+v, focused %+v — tree rows paint selection themselves and must not be grayed", treeUnfocused.fill, treeFocused.fill)
 	}
 }
