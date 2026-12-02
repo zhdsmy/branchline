@@ -131,6 +131,7 @@ func screenshotStates() []screenshotState {
 		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree},
 		{name: "clone-dialog", setup: setupScreenshotCloneDialog, crop: screenshotCropDialog},
 		{name: "ssh-folder-browser", setup: setupScreenshotSSHFolderBrowser, crop: screenshotCropDialog},
+		{name: "scan-repositories", setup: setupScreenshotScanRepositories, crop: screenshotCropDialog},
 		{name: "merge-dialog", setup: setupScreenshotMergeDialog, crop: screenshotCropDialog},
 		{name: "reset-modal", setup: setupScreenshotResetModal, crop: screenshotCropDialog},
 		{name: "cherry-pick-modal", setup: setupScreenshotCherryPickModal, crop: screenshotCropDialog},
@@ -1131,6 +1132,37 @@ func setupScreenshotDeleteBranchModal(t *testing.T) *testHarness {
 	return h
 }
 
+// setupScreenshotScanRepositories scans a fixed tree of local repositories
+// and stops on the results page, one of the rows already in the list: the
+// capture shows the count, the Select All row, the checked rows, the In
+// list row, and the footer with Back and the counted Add button.
+func setupScreenshotScanRepositories(t *testing.T) *testHarness {
+	t.Helper()
+	r, _ := buildRichRepo(t, "branchline")
+
+	root := "/tmp/branchline-test-screenshot-scan"
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("clear fixed scan tree: %v", err)
+	}
+	for _, dir := range []string{"alpha", "bravo", "charlie tools", "delta", "echo"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("mkdir scan fixture %s: %v", dir, err)
+		}
+		runGitCommand(t, filepath.Join(root, dir), "init", "-q", "-b", "main")
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	h := newSnapshotApp(t, store.Repo{Kind: store.Local, Path: filepath.Join(root, "bravo"), Name: "bravo"})
+	h.openRepo(r.StoreRepo())
+	h.drain()
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+	if !h.ui.HasText("Found 5 repositories in ") || !h.ui.HasText("In list") {
+		t.Fatalf("scan-repositories missing its results or the In list row; texts=%q", h.ui.Texts())
+	}
+	return h
+}
+
 // TestScreenshotGoldenBudget guards the repository-size budget independent of
 // whether the visual comparison is skipped on another macOS major version.
 func TestScreenshotGoldenBudget(t *testing.T) {
@@ -1141,8 +1173,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 54 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 54", len(entries))
+	if len(entries) != 56 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 56", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
