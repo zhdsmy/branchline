@@ -38,7 +38,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 7168
+	screenshotMaxSizeKiB = 9472
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -142,6 +142,17 @@ func screenshotStates() []screenshotState {
 		{name: "checkout-blocked-dialog", setup: setupScreenshotCheckoutBlockedDialog, crop: screenshotCropDialog},
 		{name: "apply-patch", setup: setupScreenshotApplyPatchDialog, crop: screenshotCropDialog},
 		{name: "activity-window", setup: setupScreenshotActivityWindow, windowView: func(a *app) func(*ui.Context) { return a.activityView }, windowWidth: 720, windowHeight: 440},
+		{name: "conflict-list", setup: setupScreenshotConflictList},
+		{name: "merge-hunks-editor", setup: setupScreenshotMergeHunksEditor},
+		{name: "settings-general", setup: setupScreenshotSettingsGeneral, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "settings-diff", setup: setupScreenshotSettingsDiff, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "settings-commit", setup: setupScreenshotSettingsCommit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "settings-git", setup: setupScreenshotSettingsGit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "settings-ssh-keys", setup: setupScreenshotSettingsSSHKeys, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "fetch-dialog", setup: setupScreenshotFetchDialog, crop: screenshotCropDialog},
+		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
+		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
+		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner},
 	}
 }
 
@@ -1169,8 +1180,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 56 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 56", len(entries))
+	if len(entries) != 78 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 78", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
