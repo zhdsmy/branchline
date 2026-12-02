@@ -122,16 +122,24 @@ func TestConfiguredLinuxAutoRefresh(t *testing.T) {
 			t.Fatalf("reset ssh batch log: %v", err)
 		}
 
-		// A tick inside the interval checks nothing: the stamp and the
-		// snapshot stay where the baseline left them.
+		// A tick inside the interval checks nothing: the stamp, snapshot HEAD,
+		// History list, and ssh log all stay where the baseline left them.
 		rig.clock.advance(time.Second)
 		stamp := rig.state.lastSuccess
 		tickAutoRefresh(t, h)
 		if !rig.state.lastSuccess.Equal(stamp) {
 			t.Fatal("a check ran inside the interval — the tick must not be due yet")
 		}
+		if got := h.app.session.Snapshot().Status.Head; got == serverHead {
+			t.Fatalf("snapshot HEAD moved to %q before any check ran", got)
+		}
 		if h.ui.HasText("server side commit") {
 			t.Fatal("server commit showed before any check ran")
+		}
+		if earlyLog, err := os.ReadFile(logFile); err != nil {
+			t.Fatalf("read ssh batch log inside interval: %v", err)
+		} else if len(strings.TrimSpace(string(earlyLog))) != 0 {
+			t.Fatalf("tick inside the interval ran ssh (%q), want none", strings.TrimSpace(string(earlyLog)))
 		}
 
 		// Once the interval passes the tick picks the commit up: the
@@ -146,22 +154,27 @@ func TestConfiguredLinuxAutoRefresh(t *testing.T) {
 			t.Fatalf("server commit missing in History after the interval check; texts=%q", h.ui.Texts())
 		}
 
-		// The poll that saw the new commit went out promptless: ssh
-		// invocations with BatchMode=yes exist. Had the check kept the
-		// AskPass, every ssh of the window would read BatchMode=no like
-		// the reload's do.
+		// The poll that saw the new commit went out promptless first: ssh
+		// invocations with BatchMode=yes exist and lead the check window. Had
+		// the check kept the AskPass, every ssh of the window would read
+		// BatchMode=no like the reload's do.
 		data, err := os.ReadFile(logFile)
 		if err != nil {
 			t.Fatalf("read ssh batch log: %v", err)
 		}
+		var lines []string
 		yes := 0
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			lines = append(lines, line)
 			if line == "yes" {
 				yes++
 			}
 		}
-		if yes == 0 {
-			t.Fatalf("no promptless ssh invocation in the check window (BatchMode log: %q) — the poll must strip the credential prompts", strings.TrimSpace(string(data)))
+		if yes == 0 || lines[0] != "yes" {
+			t.Fatalf("expected promptless poll ssh (BatchMode=yes) at start of check window, got %q", lines)
 		}
 	})
 
@@ -176,23 +189,40 @@ func TestConfiguredLinuxAutoRefresh(t *testing.T) {
 		h := newTestApp(t, repo)
 		rig := installAutoRefresh(t, h)
 		clarOpenBaseline(t, h, rig, repo)
+		headBefore := h.app.session.Snapshot().Status.Head
 		if got := h.app.session.Snapshot().RemoteURLs["origin"]; got != "https://example.com/original/repo.git" {
 			t.Fatalf("fixture: snapshot URL = %q, want %q", got, "https://example.com/original/repo.git")
 		}
 
 		srv.RunGit(t, repo.Path, "remote", "set-url", "origin", "https://example.com/moved/repo.git")
+		// The server's own view of the remote is the oracle for what the
+		// snapshot must hold once the interval check runs.
+		wantURL := srv.RunGit(t, repo.Path, "remote", "get-url", "origin")
+		if wantURL != "https://example.com/moved/repo.git" {
+			t.Fatalf("server remote URL = %q, want %q", wantURL, "https://example.com/moved/repo.git")
+		}
+
+		// A tick inside the interval checks nothing: the snapshot keeps the
+		// original URL until the fake clock passes the interval.
+		rig.clock.advance(time.Second)
+		stamp := rig.state.lastSuccess
+		tickAutoRefresh(t, h)
+		if !rig.state.lastSuccess.Equal(stamp) {
+			t.Fatal("a check ran inside the interval — remote-url tick must not be due yet")
+		}
+		if got := h.app.session.Snapshot().RemoteURLs["origin"]; got != "https://example.com/original/repo.git" {
+			t.Fatalf("remote URL changed to %q before the interval check ran", got)
+		}
 
 		rig.clock.advance(61 * time.Second)
 		tickAutoRefresh(t, h)
 		checkStamped(t, rig, "the SSH tick past the interval")
 
-		if got := h.app.session.Snapshot().RemoteURLs["origin"]; got != "https://example.com/moved/repo.git" {
-			t.Fatalf("remote URL after the SSH refresh = %q, want the new %q — the refresh never noticed the change", got, "https://example.com/moved/repo.git")
+		if got := h.app.session.Snapshot().RemoteURLs["origin"]; got != wantURL {
+			t.Fatalf("remote URL after the SSH refresh = %q, want the server's %q — the refresh never noticed the change", got, wantURL)
 		}
-		// The server's own view of the remote is the oracle for what the
-		// snapshot must hold.
-		if got := srv.RunGit(t, repo.Path, "remote", "get-url", "origin"); got != "https://example.com/moved/repo.git" {
-			t.Fatalf("server remote URL = %q, want %q", got, "https://example.com/moved/repo.git")
+		if got := h.app.session.Snapshot().Status.Head; got != headBefore {
+			t.Fatalf("snapshot HEAD moved from %q to %q during remote-url test", headBefore, got)
 		}
 	})
 
@@ -208,20 +238,57 @@ func TestConfiguredLinuxAutoRefresh(t *testing.T) {
 		h := newTestApp(t, repo)
 		rig := installAutoRefresh(t, h)
 		clarOpenBaseline(t, h, rig, repo)
+		headBefore := h.app.session.Snapshot().Status.Head
 
 		// The bisect starts on the server and stops before moving HEAD.
 		srv.RunGit(t, repo.Path, "bisect", "start")
 		srv.RunGit(t, repo.Path, "bisect", "bad")
-		if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD"); got != h.app.session.Snapshot().Status.Head {
+		if !remotePathExists(t, srv, repo.Path, ".git/BISECT_START") {
+			t.Fatal("fixture: server .git/BISECT_START missing after git bisect start")
+		}
+		if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD"); got != headBefore {
 			t.Fatal("fixture: the bisect moved HEAD — the proof needs it unmoved")
 		}
+
+		// Inside the interval nothing changes.
+		rig.clock.advance(time.Second)
+		stamp := rig.state.lastSuccess
+		tickAutoRefresh(t, h)
+		if !rig.state.lastSuccess.Equal(stamp) {
+			t.Fatal("a check ran inside the interval before bisect start check was due")
+		}
+		if got := h.app.session.Snapshot().Status.State; got != "" {
+			t.Fatalf("state became %q before the interval check ran", got)
+		}
+
+		// Past the interval the check picks up the bisect state.
 		rig.clock.advance(61 * time.Second)
 		tickAutoRefresh(t, h)
+		checkStamped(t, rig, "the SSH tick after bisect start")
 		if got := h.app.session.Snapshot().Status.State; got != "bisect" {
-			t.Fatalf("fixture: the refresh did not pick up the bisect; state = %q", got)
+			t.Fatalf("the refresh did not pick up the bisect; state = %q", got)
 		}
 
 		srv.RunGit(t, repo.Path, "bisect", "reset")
+		if remotePathExists(t, srv, repo.Path, ".git/BISECT_START") {
+			t.Fatal("fixture: server .git/BISECT_START still present after git bisect reset")
+		}
+		if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD"); got != headBefore {
+			t.Fatalf("fixture: bisect reset moved HEAD from %q to %q", headBefore, got)
+		}
+
+		// Inside the interval the snapshot still reports bisect until the next
+		// scheduled check runs.
+		rig.clock.advance(time.Second)
+		stamp = rig.state.lastSuccess
+		tickAutoRefresh(t, h)
+		if !rig.state.lastSuccess.Equal(stamp) {
+			t.Fatal("a check ran inside the interval before bisect reset check was due")
+		}
+		if got := h.app.session.Snapshot().Status.State; got != "bisect" {
+			t.Fatalf("state changed to %q before the interval check ran after bisect reset", got)
+		}
+
 		rig.clock.advance(61 * time.Second)
 		tickAutoRefresh(t, h)
 		checkStamped(t, rig, "the SSH tick after bisect reset")

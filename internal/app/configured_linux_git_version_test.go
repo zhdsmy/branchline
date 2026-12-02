@@ -59,32 +59,15 @@ func clgvParseServerVersion(raw string) (major, minor, patch int, err error) {
 }
 
 // clgvServerGitSupport tries a feature flag in a disposable repository on
-// the server and reports whether the server's git accepts it: the verdict
-// comes from the real exit status and usage error of the feature's own
-// command, never from a version threshold. "supported" means the command
-// ran; "unsupported" means git refused the option itself.
+// the server (created via srv.InitRepo) and reports whether the server's git
+// accepts it: the verdict comes from the real exit status and usage error of
+// the feature's own command, never from a version threshold. "supported"
+// means the command ran; "unsupported" means git refused the option itself.
 func clgvServerGitSupport(t *testing.T, srv *sshtest.Target, name string, probe string) string {
 	t.Helper()
-	dir := srv.TempDir(t, "clgv-probe-"+name)
-	script := `set -eu
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
-cd ` + git.ShellQuote(dir) + `
-git init -q
-git symbolic-ref HEAD refs/heads/main
-cat >> .git/config <<'EOF'
-[user]
-	name = Branchline Test
-	email = test@branchline.invalid
-[commit]
-	gpgsign = false
-[core]
-	hooksPath = /dev/null
-EOF
-printf 'probe\n' > a.txt
-git add a.txt
-git commit -q -m seed
-` + probe + `
-`
+	dir := srv.InitRepo(t, "clgv-probe-"+name)
+	script := "set -eu\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C\ncd " +
+		git.ShellQuote(dir) + "\n" + probe + "\n"
 	return strings.TrimSpace(srv.RunShell(t, script))
 }
 
@@ -116,7 +99,7 @@ if git stash push --staged -q -m probe 2>"$errtmp"; then
   if [ -n "$(git stash list)" ]; then echo supported; else echo probe-error-empty-stash-list; fi
 else
   rc=$?
-  if [ "$rc" -eq 129 ] || grep -qi 'unknown option' "$errtmp"; then echo unsupported; else echo probe-error-rc-$rc; fi
+  if [ "$rc" -eq 129 ] || grep -qi 'unknown option' "$errtmp"; then echo unsupported; else printf 'probe-error-rc-%d:%s\n' "$rc" "$(cat "$errtmp")"; fi
 fi
 `)
 	rebaseVerdict := clgvServerGitSupport(t, srv, "rebase", `
@@ -125,7 +108,7 @@ if git rebase --update-refs HEAD >/dev/null 2>"$errtmp"; then
   echo supported
 else
   rc=$?
-  if [ "$rc" -eq 129 ] || grep -qi 'unknown option' "$errtmp"; then echo unsupported; else echo probe-error-rc-$rc; fi
+  if [ "$rc" -eq 129 ] || grep -qi 'unknown option' "$errtmp"; then echo unsupported; else printf 'probe-error-rc-%d:%s\n' "$rc" "$(cat "$errtmp")"; fi
 fi
 `)
 	for name, verdict := range map[string]string{"stash --staged": stashVerdict, "rebase --update-refs": rebaseVerdict} {
@@ -135,6 +118,7 @@ fi
 			t.Fatalf("server %s probe broken: %q", name, verdict)
 		}
 	}
+	t.Logf("server git %d.%d.%d: stash --staged=%s, rebase --update-refs=%s", wantMajor, wantMinor, wantPatch, stashVerdict, rebaseVerdict)
 
 	h := newTestApp(t, repo)
 	openRepoViaSwitcher(t, h, repo.Name)
@@ -149,6 +133,9 @@ fi
 	if caps.Version.Major != wantMajor || caps.Version.Minor != wantMinor || caps.Version.Patch != wantPatch {
 		t.Fatalf("detected remote version = %d.%d.%d, want the server's %d.%d.%d (%q)",
 			caps.Version.Major, caps.Version.Minor, caps.Version.Patch, wantMajor, wantMinor, wantPatch, strings.TrimSpace(rawVersion))
+	}
+	if !caps.MeetsMinimum {
+		t.Fatalf("MeetsMinimum = false for supported server git %d.%d.%d", wantMajor, wantMinor, wantPatch)
 	}
 
 	// Every sshlab environment's git is at or above the support floor, so
