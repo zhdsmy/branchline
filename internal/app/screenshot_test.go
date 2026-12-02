@@ -38,7 +38,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 9472
+	screenshotMaxSizeKiB = 9216
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -242,7 +242,7 @@ func lockScreenshotEnv(t *testing.T) {
 	t.Setenv("BRANCHLINE_OPEN", "")
 	t.Setenv("SSH_ASKPASS", "")
 	t.Setenv("SSH_ASKPASS_REQUIRE", "")
-	installScreenshotSFSymbolsScale(t, screenshotSFBackingScale)
+	installScreenshotSymbolFallbacks(t)
 }
 
 // newSnapshotApp opens the ordinary test harness and fixes every desktop
