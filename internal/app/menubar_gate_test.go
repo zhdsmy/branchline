@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// menuGateIDs are the twenty-one menu items the dialog gate of the main
-// window manages: the File menu's four entries, the View menu's page items
+// menuGateIDs are the twenty-two menu items the dialog gate of the main
+// window manages: the File menu's five entries, the View menu's page items
 // and Refresh, and the whole Repository menu. Settings… and the platform's
 // own items are not among them.
 var menuGateIDs = []string{
@@ -15,6 +15,7 @@ var menuGateIDs = []string{
 	menuIDClone,
 	menuIDAddLocalRepository,
 	menuIDAddSSHRepository,
+	menuIDScanRepositories,
 	menuIDLocalChanges,
 	menuIDHistory,
 	menuIDRefresh,
@@ -253,7 +254,7 @@ func TestMenuBarGateFileItemsWithoutRepository(t *testing.T) {
 	rig := installMenuBar(h)
 	h.ui.Frame()
 
-	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository}
+	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories}
 	for _, id := range fileItems {
 		if !rig.states[id] {
 			t.Fatalf("item %q not enabled without a repository before any dialog", id)

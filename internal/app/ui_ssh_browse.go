@@ -19,14 +19,16 @@ import (
 
 // sshBrowseTarget names the input field a folder browser or a host menu
 // belongs to: the Address of Add SSH Repository, or the Server Folder of
-// Clone Repository or New Repository. Choosing a folder or a host writes
-// back into the input of the dialog the browser or the menu opened from.
+// Clone Repository, New Repository or Scan for Repositories. Choosing a
+// folder or a host writes back into the input of the dialog the browser or
+// the menu opened from.
 type sshBrowseTarget int
 
 const (
 	sshTargetAddSSH sshBrowseTarget = iota
 	sshTargetClone
 	sshTargetNewRepo
+	sshTargetScan
 )
 
 // sshUserConfig is the OpenSSH client configuration the host menus read.
@@ -348,6 +350,9 @@ func (a *app) sshAddressOf(target sshBrowseTarget) (input, identity string) {
 	case sshTargetNewRepo:
 		st := a.newRepoUI()
 		return st.serverFolder, st.serverIdentity
+	case sshTargetScan:
+		st := a.scanReposUI()
+		return st.serverFolder, st.serverIdentity
 	default:
 		st := a.reposUI()
 		return st.sshAddress, st.sshIdentity
@@ -363,6 +368,8 @@ func (a *app) sshWriteAddress(target sshBrowseTarget, value string) {
 		a.cloneUI().serverFolder = value
 	case sshTargetNewRepo:
 		a.newRepoUI().serverFolder = value
+	case sshTargetScan:
+		a.scanReposUI().serverFolder = value
 	default:
 		a.reposUI().sshAddress = value
 	}
