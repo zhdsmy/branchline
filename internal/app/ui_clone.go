@@ -169,10 +169,7 @@ func (a *app) cloneModal(c *ui.Context) {
 		if st.location == cloneSSHServer {
 			ui.Text(c, "The server runs git clone, so this URL must be reachable from the server.").FontSize(12).TextColor(p.muted)
 			ui.Field(c, "Server Folder", func() {
-				in := ui.TextInput(c.Key("clone-server-folder"), &st.serverFolder).Placeholder("user@server:/srv/repos  or  ssh://user@server:2222/srv/repos").FillWidth().Disabled(st.busy)
-				if in.Submitted() {
-					submit()
-				}
+				a.sshHostInputRow(c, sshTargetClone, "clone", "clone-server-folder", &st.serverFolder, "user@server:/srv/repos  or  ssh://user@server:2222/srv/repos", st.busy, st.busy, false, submit)
 			})
 			ui.Field(c, "Identity file (optional)", func() {
 				in := ui.TextInput(c.Key("clone-server-identity"), &st.serverIdentity).Placeholder("~/.ssh/id_ed25519").FillWidth().Disabled(st.busy)

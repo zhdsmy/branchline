@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -37,6 +38,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "set TMPDIR to per-process directory: %v\n", err)
 		os.Exit(1)
 	}
+
+	// The host menus of the SSH dialogs read sshUserConfig instead of the
+	// developer's own ~/.ssh/config: this file never exists, so no test
+	// lists or resolves the developer's hosts unless it substitutes a
+	// configuration of its own and restores the variable afterwards.
+	sshUserConfig = filepath.Join(dir, "no-such-ssh-config")
 
 	code := m.Run()
 	if err := os.RemoveAll(dir); err != nil {
