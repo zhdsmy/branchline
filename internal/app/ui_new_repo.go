@@ -85,7 +85,7 @@ func (a *app) newRepoModal(c *ui.Context) {
 		}
 		if st.location == cloneSSHServer {
 			ui.Field(c, "Server Folder", func() {
-				ui.TextInput(c.Key("new-repo-server-folder"), &st.serverFolder).Placeholder("user@server:/srv/repos  or  ssh://user@server:2222/srv/repos").FillWidth().Disabled(st.busy)
+				a.sshHostInputRow(c, sshTargetNewRepo, "newrepo", "new-repo-server-folder", &st.serverFolder, "user@server:/srv/repos  or  ssh://user@server:2222/srv/repos", st.busy, st.busy, false, nil)
 			})
 			ui.Field(c, "Identity file (optional)", func() {
 				ui.TextInput(c.Key("new-repo-server-identity"), &st.serverIdentity).Placeholder("~/.ssh/id_ed25519").FillWidth().Disabled(st.busy)
@@ -282,29 +282,38 @@ func initNewInto(onServer bool, parentInput string, remote store.Repo, name, bra
 }
 
 // initNewRepoHere initializes a Git repository on branch main inside the
-// existing folder the not-a-git notice names, then adds and opens it. The
-// folder's files stay exactly as they are — git init never touches them —
-// so the notice asks no further confirmation. A failure is written back
-// into the notice, which stays open; the completion of a create the notice
-// outlived is dropped with its generation.
+// existing folder the not-a-git notice names — on this Mac or, when the
+// notice came from the Add SSH form, in the folder on the server — then
+// adds and opens it. The folder's files stay exactly as they are — git
+// init never touches them — so the notice asks no further confirmation.
+// A failure is written back into the notice, which stays open; the
+// completion of a create the notice outlived is dropped with its
+// generation. The repository handle is built on the UI thread, as the
+// Add SSH form's is: the worker never reads the store or the dialogs.
 func (a *app) initNewRepoHere(st *reposUIState) {
 	if st.notGitBusy {
 		return
 	}
-	dir := st.notGitDir
-	if dir == "" {
+	r := st.notGitRepo
+	if r.Path == "" {
 		return
 	}
-	var prefs store.Settings
-	if a.store != nil {
-		prefs = a.store.Settings()
+	onServer := r.Kind == store.SSH
+	var repo *git.Repo
+	if onServer {
+		repo = a.sshRepoForForm(r)
+	} else {
+		var prefs store.Settings
+		if a.store != nil {
+			prefs = a.store.Settings()
+		}
+		repo = git.New(r.ExecutorFor(prefs))
 	}
 	st.notGitBusy, st.notGitErr = true, ""
 	st.notGitGen++
 	gen := st.notGitGen
 
 	a.spawn(func() {
-		repo := git.New(store.Repo{Kind: store.Local, Path: dir}.ExecutorFor(prefs))
 		err := repo.Init("main")
 		top := ""
 		if err == nil {
@@ -316,10 +325,27 @@ func (a *app) initNewRepoHere(st *reposUIState) {
 			}
 			st.notGitBusy = false
 			if err != nil {
-				st.notGitErr = git.RedactText(git.ConnectionMessage(err))
+				if onServer {
+					st.notGitErr = explainCloneSSHError(err)
+				} else {
+					st.notGitErr = git.RedactText(git.ConnectionMessage(err))
+				}
 				return
 			}
 			st.notGitOpen = false
+			if onServer {
+				r.Path = top
+				if r.Name == "" {
+					r.Name = store.DefaultName(top)
+				}
+				a.addAndOpenRepo(r)
+				// The create answered the Add the dialog was checking for:
+				// the dialog closes with its notice, as it does when the
+				// check itself succeeds.
+				st.sshGen++
+				st.sshOpen = false
+				return
+			}
 			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})

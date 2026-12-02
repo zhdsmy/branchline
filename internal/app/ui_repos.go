@@ -57,8 +57,13 @@ type reposUIState struct {
 
 	notGitOpen bool
 	notGitDir  string
+	// notGitRepo is the repository the notice offers to create in place:
+	// the folder of the picker for a local one, or the connection the Add
+	// SSH form checked for a server's. Location, not the bare path, is
+	// what the notice's text names.
+	notGitRepo store.Repo
 	// The create-in-place of the notice: busy while git init runs in
-	// notGitDir, the error it failed with, and the generation discarding
+	// notGitRepo, the error it failed with, and the generation discarding
 	// the completion of a create the notice no longer waits for.
 	notGitBusy bool
 	notGitErr  string
@@ -202,11 +207,17 @@ func (a *app) repoSwitcher(c *ui.Context) {
 	})
 
 	a.addSSHModal(c, st)
-	a.notGitModal(c, st)
 	a.removeErrorModal(c, st)
 	a.cloneModal(c)
 	a.newRepoModal(c)
+	// The not-a-git notice renders after the dialogs it belongs to: the
+	// one Add SSH opens floats over its dialog, so it is built later and
+	// closes first.
+	a.notGitModal(c, st)
 	a.repoRenameModal(c, st)
+	// The server folder browser renders last: it floats over whichever
+	// dialog it opened from, and only its own Escape and clicks close it.
+	a.sshBrowseModal(c)
 }
 
 // repoRow is one repository of the switcher popup: a switch button labeled
@@ -347,6 +358,7 @@ func (a *app) addLocalRepo(st *reposUIState) {
 		a.post(func() {
 			if isNotRepository(topErr) {
 				st.notGitOpen, st.notGitDir = true, dir
+				st.notGitRepo = store.Repo{Kind: store.Local, Path: dir}
 				return
 			}
 			if topErr != nil {
@@ -483,7 +495,7 @@ func (r *sshFormRequest) matches(st *reposUIState) bool {
 // the injected file-manager function of the tests.
 func (st *reposUIState) showSSHForm() {
 	gen := st.sshGen + 1
-	notGitOpen, notGitDir := st.notGitOpen, st.notGitDir
+	notGitOpen, notGitDir, notGitRepo := st.notGitOpen, st.notGitDir, st.notGitRepo
 	removeErr := st.removeErr
 	showInFinderFn := st.showInFinderFn
 	*st = reposUIState{
@@ -491,6 +503,7 @@ func (st *reposUIState) showSSHForm() {
 		sshGen:         gen,
 		notGitOpen:     notGitOpen,
 		notGitDir:      notGitDir,
+		notGitRepo:     notGitRepo,
 		removeErr:      removeErr,
 		showInFinderFn: showInFinderFn,
 	}
@@ -525,10 +538,7 @@ func (a *app) addSSHModal(c *ui.Context, st *reposUIState) {
 		ui.Text(c, "Branchline runs git on the server through your ssh, with your ~/.ssh/config, keys and agent. Verify new server keys in Terminal before connecting here.").
 			FontSize(12).TextColor(p.muted)
 		ui.Field(c, "Address", func() {
-			in := ui.TextInput(c.Key("ssh-address"), &st.sshAddress).Placeholder("user@server:/srv/app  or  ssh://user@server:2222/srv/app").FillWidth().AutoFocus()
-			if in.Submitted() {
-				submit()
-			}
+			a.sshHostInputRow(c, sshTargetAddSSH, "add", "ssh-address", &st.sshAddress, "user@server:/srv/app  or  ssh://user@server:2222/srv/app", false, st.sshBusy, true, submit)
 		})
 		ui.Field(c, "Identity file (optional)", func() {
 			in := ui.TextInput(c.Key("ssh-identity"), &st.sshIdentity).Placeholder("~/.ssh/id_ed25519").FillWidth()
@@ -655,13 +665,7 @@ func (a *app) checkSSHForm(st *reposUIState, add bool) {
 	// SSH executor keeps the server's git but applies the ENV PATH choice and
 	// the trace switches. The settings are read on the UI thread, never by the
 	// connection worker.
-	var repo *git.Repo
-	if a.openRepoFn == nil && a.store != nil {
-		prefs := a.store.Settings()
-		repo = git.New(r.ExecutorFor(prefs))
-	} else {
-		repo = a.buildGitRepo(r)
-	}
+	repo := a.sshRepoForForm(r)
 	st.sshBusy, st.sshResult = true, ""
 	gen := st.sshGen
 
@@ -682,6 +686,17 @@ func (a *app) checkSSHForm(st *reposUIState, add bool) {
 			st.sshBusy = false
 			st.sshHostKey = classifySSHHostKeyFailure(err)
 			if err != nil {
+				// An Add into a folder that is no repository is not a
+				// failure: the not-a-git notice opens over the dialog and
+				// offers to create the repository in place, as Add Local
+				// Repository's does. A Test Connection still reports the
+				// error as it always did.
+				if add && isNotRepository(err) {
+					st.notGitOpen, st.notGitDir = true, r.Location()
+					st.notGitRepo = r
+					st.notGitBusy, st.notGitErr = false, ""
+					return
+				}
 				st.sshResult, st.sshFailed = explainSSHError(err), true
 				return
 			}
