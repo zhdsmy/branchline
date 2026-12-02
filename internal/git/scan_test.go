@@ -425,14 +425,14 @@ func TestFindRepositoriesTildeSSH(t *testing.T) {
 	scanRoot := filepath.Join(home, "scanroot")
 	repoScanBuild(t, scanRoot, []string{"r repo-here", "d sub", "r sub/repo-deep"})
 	want := repoScanWant(scanRoot, "repo-here", "sub/repo-deep")
-	for _, dir := range []string{"~/scanroot", "scanroot"} {
+	for dir, wantRoot := range map[string]string{"~/scanroot": scanRoot, "scanroot": scanRoot, "~": home} {
 		ex := repoScanFakeSSH(t, dir)
 		got, err := FindRepositories(context.Background(), ex, RepoScanOptions{})
 		if err != nil {
 			t.Fatalf("scan of %q: %v", dir, err)
 		}
-		if got.Root != scanRoot {
-			t.Fatalf("scan of %q: root %q, want %q", dir, got.Root, scanRoot)
+		if got.Root != wantRoot {
+			t.Fatalf("scan of %q: root %q, want %q", dir, got.Root, wantRoot)
 		}
 		if !slices.Equal(got.Repos, want) {
 			t.Fatalf("scan of %q: repos %q, want %q", dir, got.Repos, want)
