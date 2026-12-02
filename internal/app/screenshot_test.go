@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -129,6 +130,7 @@ func screenshotStates() []screenshotState {
 		{name: "history-compare", setup: setupScreenshotHistoryCompare},
 		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree},
 		{name: "clone-dialog", setup: setupScreenshotCloneDialog, crop: screenshotCropDialog},
+		{name: "ssh-folder-browser", setup: setupScreenshotSSHFolderBrowser, crop: screenshotCropDialog},
 		{name: "merge-dialog", setup: setupScreenshotMergeDialog, crop: screenshotCropDialog},
 		{name: "reset-modal", setup: setupScreenshotResetModal, crop: screenshotCropDialog},
 		{name: "cherry-pick-modal", setup: setupScreenshotCherryPickModal, crop: screenshotCropDialog},
@@ -937,6 +939,61 @@ func setupScreenshotAddSSHModal(t *testing.T) *testHarness {
 	return h
 }
 
+// setupScreenshotSSHFolderBrowser opens the server folder browser of the
+// Add SSH dialog over a fixed folder tree and captures it with one folder
+// highlighted. The tree sits at a fixed path so the address and the path
+// line of the capture are the same on every machine; a test executor —
+// the local executor standing in for the server's — keeps the scene off
+// any real connection, and the fake ssh:// address enters only the
+// input, as it does in the other scenes.
+func setupScreenshotSSHFolderBrowser(t *testing.T) *testHarness {
+	t.Helper()
+	r, _ := buildRichRepo(t, "branchline")
+
+	root := "/tmp/branchline-test-screenshot-browse"
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("clear fixed browser tree: %v", err)
+	}
+	for _, dir := range []string{"alpha", "bravo", "charlie"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("mkdir browser fixture %s: %v", dir, err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("not a folder\n"), 0o644); err != nil {
+		t.Fatalf("write browser fixture file: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
+
+	h := newSnapshotApp(t)
+	h.openRepo(r.StoreRepo())
+	h.drain()
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return git.New(&git.LocalExecutor{Dir: meta.Path})
+	}
+	openSSHForm(t, h)
+	typeSSHForm(t, h, "ssh://alice@git.example.test:2222/tmp/branchline-test-screenshot-browse", "", "")
+	h.ui.Frame()
+	if err := h.ui.Click("Browse…"); err != nil {
+		t.Fatalf("click Browse…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if st := sshBrowseStateOf(h); st.err != "" || len(st.folders) != 3 {
+		t.Fatalf("browser listing = %q err %q, want the three fixture folders", st.folders, st.err)
+	}
+	if err := h.ui.Click("bravo"); err != nil {
+		t.Fatalf("highlight bravo: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if st := sshBrowseStateOf(h); st.highlight != 1 {
+		t.Fatalf("highlight after clicking bravo = %d, want 1", st.highlight)
+	}
+	if !h.ui.HasText("Choose Folder on git.example.test") {
+		t.Fatalf("ssh-folder-browser missing its title; texts=%q", h.ui.Texts())
+	}
+	return h
+}
+
 func setupScreenshotSyncErrorBanner(t *testing.T) *testHarness {
 	t.Helper()
 	r := newDetGitRepo(t, "branchline")
@@ -1084,8 +1141,8 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 52 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 52", len(entries))
+	if len(entries) != 54 {
+		t.Fatalf("screenshot baseline PNG count = %d, want 54", len(entries))
 	}
 	var total int64
 	for _, path := range entries {
