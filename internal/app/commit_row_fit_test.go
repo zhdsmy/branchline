@@ -188,3 +188,23 @@ func TestCommitRowFitsMinimumWindow(t *testing.T) {
 		})
 	}
 }
+
+// The caption the key button cuts in the middle is not where the whole key
+// lives: resting the pointer on the button shows the complete key in its
+// tooltip, and the default choice says whose key the commit is signed with.
+func TestCommitRowFitsKeyTooltipHasFullKey(t *testing.T) {
+	t.Run("chosen key", func(t *testing.T) {
+		_, h := openCommitRowHarness(t, "rowtip-key", commitRowSSHKey)
+		hoverButtonCenter(t, h, "Signing Key")
+		if !h.ui.HasText("Signing key: " + commitRowSSHKey) {
+			t.Fatalf("the tooltip does not carry the complete key; texts=%q", h.ui.Texts())
+		}
+	})
+	t.Run("default key", func(t *testing.T) {
+		_, h := openCommitRowHarness(t, "rowtip-default", "")
+		hoverButtonCenter(t, h, "Signing Key")
+		if !h.ui.HasText("Signing key: the default key of the git configuration or gpg") {
+			t.Fatalf("the tooltip does not name the default key choice; texts=%q", h.ui.Texts())
+		}
+	})
+}
