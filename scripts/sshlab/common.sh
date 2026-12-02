@@ -91,7 +91,9 @@ sshlab_resolve_env() {
 	SSHLAB_REMOTE_REPO="/tmp/branchline-test-${SSHLAB_ENV}"
 	_tmp_base=${TMPDIR:-/tmp}
 	_tmp_base=${_tmp_base%/}
-	SSHLAB_STATE_ROOT=${BRANCHLINE_SSHLAB_STATE:-${_tmp_base}/branchline-sshlab}
+	# The default state root carries the validated prefix, so two prefixes
+	# running the same environment never share keys, ssh_config, or wrappers.
+	SSHLAB_STATE_ROOT=${BRANCHLINE_SSHLAB_STATE:-${_tmp_base}/branchline-sshlab-${SSHLAB_PREFIX}}
 	SSHLAB_STATE_ROOT=${SSHLAB_STATE_ROOT%/}
 	_nl='
 '

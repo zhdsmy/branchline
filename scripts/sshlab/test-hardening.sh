@@ -589,4 +589,68 @@ case "$_line" in
 esac
 ok "ssh wrapper forwards -p 2222 verbatim and still passes 127.0.0.1 through"
 
+# ---------------------------------------------------------------------------
+# 6. Default state root carries the prefix: with BRANCHLINE_SSHLAB_STATE
+#    unset, two different prefixes resolve different state roots (so two
+#    groups can run the same environment without overwriting each other's
+#    ssh_config), the default prefix bl-sshlab resolves exactly
+#    <tmp>/branchline-sshlab-bl-sshlab, and an explicit
+#    BRANCHLINE_SSHLAB_STATE is honored verbatim. A docker stand-in that only
+#    answers the bounded daemon preflight keeps this offline.
+# ---------------------------------------------------------------------------
+
+STATEBIN="${WORK_DIR}/statebin"
+mkdir -p "$STATEBIN"
+cat >"${STATEBIN}/docker" <<'EOF'
+#!/bin/sh
+# Answers only the bounded daemon preflight of sshlab_require_docker_daemon.
+if [ "$1" = "version" ]; then
+	printf '27.0.0\n'
+	exit 0
+fi
+exit 1
+EOF
+chmod 755 "${STATEBIN}/docker"
+
+resolve_state_root() {
+	(
+		PATH="${STATEBIN}:$PATH"
+		unset BRANCHLINE_SSHLAB_STATE 2>/dev/null || true
+		TMPDIR=/tmp/branchline-hardening-tmp
+		BRANCHLINE_SSHLAB_PREFIX="$1"
+		. "${SCRIPT_DIR}/common.sh"
+		sshlab_resolve_env e1 >/dev/null 2>&1
+		printf '%s' "$SSHLAB_STATE_ROOT"
+	)
+}
+
+_root_one=$(resolve_state_root bl-one) || fail "state root resolution failed for bl-one"
+_root_two=$(resolve_state_root bl-two) || fail "state root resolution failed for bl-two"
+[ "$_root_one" != "$_root_two" ] || fail "prefixes bl-one and bl-two resolve the same state root '$_root_one'"
+ok "different prefixes resolve different default state roots"
+
+[ "$_root_one" = "/tmp/branchline-hardening-tmp/branchline-sshlab-bl-one" ] \
+	|| fail "default state root for bl-one is '$_root_one', want /tmp/branchline-hardening-tmp/branchline-sshlab-bl-one"
+ok "default state root is <tmp>/branchline-sshlab-<prefix>"
+
+_root_default=$(resolve_state_root bl-sshlab) || fail "state root resolution failed for bl-sshlab"
+[ "$_root_default" = "/tmp/branchline-hardening-tmp/branchline-sshlab-bl-sshlab" ] \
+	|| fail "default state root for bl-sshlab is '$_root_default', want /tmp/branchline-hardening-tmp/branchline-sshlab-bl-sshlab"
+ok "the stock bl-sshlab prefix resolves /tmp/branchline-sshlab-bl-sshlab"
+
+_root_set=$(
+	(
+		PATH="${STATEBIN}:$PATH"
+		TMPDIR=/tmp/branchline-hardening-tmp
+		BRANCHLINE_SSHLAB_PREFIX="bl-one"
+		BRANCHLINE_SSHLAB_STATE="/tmp/branchline-hardening-custom"
+		. "${SCRIPT_DIR}/common.sh"
+		sshlab_resolve_env e1 >/dev/null 2>&1
+		printf '%s' "$SSHLAB_STATE_ROOT"
+	)
+) || fail "state root resolution failed with BRANCHLINE_SSHLAB_STATE set"
+[ "$_root_set" = "/tmp/branchline-hardening-custom" ] \
+	|| fail "explicit BRANCHLINE_SSHLAB_STATE not honored: got '$_root_set'"
+ok "an explicit BRANCHLINE_SSHLAB_STATE is honored verbatim"
+
 printf 'test-hardening: PASS (%d/%d assertions passed)\n' "$PASS_COUNT" "$PASS_COUNT"

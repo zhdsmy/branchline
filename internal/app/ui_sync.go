@@ -435,8 +435,8 @@ func currentBranchOf(refs git.Refs) *git.Branch {
 	return nil
 }
 
-// defaultRemoteOf is v1's defaultRemote: origin when there is one, otherwise
-// the first remote.
+// defaultRemoteOf is the repository's primary remote: origin when there is
+// one, otherwise the first remote.
 func defaultRemoteOf(refs git.Refs) string {
 	for _, r := range refs.Remotes {
 		if r == "origin" {
@@ -527,9 +527,9 @@ func (a *app) syncPush() {
 	st.syncErr = ""
 	a.session.ClearActionErr()
 
-	// Pre-flight validation runs on the UI thread against the loaded snapshot,
-	// mirroring v1: an unborn branch, a detached HEAD, or a remoteless
-	// repository shows a dismissible error without starting git. The snapshot
+	// Pre-flight validation runs on the UI thread against the loaded snapshot:
+	// an unborn branch, a detached HEAD, or a remoteless repository shows a
+	// dismissible error without starting git. The snapshot
 	// is trusted only when the last load succeeded; a failed load — an SSH
 	// repository whose encrypted key had no askpass yet, or a repository that
 	// broke after opening — defers validation to the worker, which probes refs

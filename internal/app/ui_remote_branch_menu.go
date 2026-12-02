@@ -64,14 +64,18 @@ func (st *remoteBranchMenuUIState) clearDraft() {
 	st.rdExpectOID = ""
 }
 
-// remoteBranchIsHEADSymref reports a remote's HEAD symbolic reference, such
-// as origin/HEAD: it names the remote's default branch, not a branch of its
-// own, so neither checking it out nor deleting it is meaningful. The refs
-// parser already drops it from the sidebar; the menu double-checks so the
-// items can never act on it.
-func remoteBranchIsHEADSymref(rb git.Branch) bool {
-	_, rest, ok := strings.Cut(rb.Name, "/")
-	return ok && rest == "HEAD"
+// remoteBranchNamedHEAD reports a remote branch literally named HEAD, such
+// as origin/HEAD or team/x/HEAD — never origin/x/HEAD, a branch x/HEAD of
+// origin. It is a real branch of the remote: the refs parser only drops the
+// default-branch symbolic reference, which never reaches the sidebar as a
+// branch row. The short name HEAD cannot act on it unambiguously — git pull
+// <remote> HEAD resolves the remote's default branch, a hosting service's
+// /tree/HEAD page opens the default branch, and no local branch may bear
+// the name — so its menu drops checkout, pull, and the hosted page. Deleting
+// it stays meaningful: the delete names the exact refs/heads/HEAD reference.
+func remoteBranchNamedHEAD(rb git.Branch) bool {
+	branch, ok := strings.CutPrefix(rb.Name, rb.Remote+"/")
+	return ok && branch == "HEAD"
 }
 
 // remoteBranchCheckoutMenuItems adds the Checkout item and its separator to
@@ -79,7 +83,7 @@ func remoteBranchIsHEADSymref(rb git.Branch) bool {
 // disabled while a write or sync is busy and while a merge, rebase,
 // cherry-pick or revert is in progress.
 func (a *app) remoteBranchCheckoutMenuItems(m *ui.Menu, rb git.Branch) {
-	if remoteBranchIsHEADSymref(rb) {
+	if remoteBranchNamedHEAD(rb) {
 		return
 	}
 	snap := a.session.Snapshot()
@@ -92,11 +96,11 @@ func (a *app) remoteBranchCheckoutMenuItems(m *ui.Menu, rb git.Branch) {
 
 // remoteBranchDeleteMenuItems adds the Delete item and its separator to the
 // context menu of one remote-tracking branch of the sidebar, disabled under
-// the same conditions as Checkout.
+// the same conditions as Checkout. A branch literally named HEAD keeps it:
+// the deletion names the exact refs/heads/HEAD reference, so it is the one
+// unambiguous action on a branch whose short name resolves to the remote's
+// default branch everywhere else.
 func (a *app) remoteBranchDeleteMenuItems(m *ui.Menu, rb git.Branch) {
-	if remoteBranchIsHEADSymref(rb) {
-		return
-	}
 	snap := a.session.Snapshot()
 	disabled := a.session.Busy() || snap.Status.State != ""
 	m.Separator()
