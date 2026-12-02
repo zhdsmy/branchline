@@ -23,45 +23,6 @@ func menubarLinuxStashEntryFiles(t *testing.T, srv *sshtest.Target, repoDir stri
 	return tracked, untracked
 }
 
-// menubarLinuxInitQuotedRepo creates a repository mirroring sshtest's
-// InitRepo — same branch, initial commit and repository-local
-// configuration — inside parent on the server, in a subdirectory whose name
-// may hold characters a temp-dir prefix never could, such as spaces and
-// quotes.
-func menubarLinuxInitQuotedRepo(t *testing.T, srv *sshtest.Target, parent, leaf string) string {
-	t.Helper()
-	dir := parent + "/" + leaf
-	script := `set -eu
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
-mkdir -p -- ` + git.ShellQuote(dir) + `
-cd ` + git.ShellQuote(dir) + `
-git init -q
-git symbolic-ref HEAD refs/heads/main
-cat >> .git/config <<'EOF'
-[user]
-	name = Branchline Test
-	email = test@branchline.invalid
-[commit]
-	gpgsign = false
-[tag]
-	gpgsign = false
-[core]
-	hooksPath = /dev/null
-	autocrlf = false
-[gc]
-	auto = 0
-[maintenance]
-	auto = false
-EOF
-printf 'one\n' > a.txt
-chmod 644 a.txt
-git add a.txt
-git commit -q -m 'initial commit'
-`
-	srv.RunShell(t, script)
-	return dir
-}
-
 // The menu bar on a configured Linux SSH container (sshlab): Quick Stash of
 // the Repository menu stashes the server's whole working tree without a
 // dialog, Open in Editor stays disabled because a server has no local
@@ -111,11 +72,17 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 			t.Fatalf("server stash message = %q, want git's default starting with %q", message, "WIP on ")
 		}
 		tracked, untracked := menubarLinuxStashEntryFiles(t, srv, repo.Path)
-		if !strings.Contains(tracked, "a.txt") {
-			t.Fatalf("server stash entry's tracked files = %q, want a.txt among them", tracked)
+		if got := strings.TrimSpace(tracked); got != "a.txt" {
+			t.Fatalf("server stash entry's tracked files = %q, want a.txt", got)
 		}
-		if !strings.Contains(untracked, "new.txt") {
-			t.Fatalf("server stash entry's untracked files = %q, want new.txt among them", untracked)
+		if got := strings.TrimSpace(untracked); got != "new.txt" {
+			t.Fatalf("server stash entry's untracked files = %q, want new.txt", got)
+		}
+		if got := srv.RunGit(t, repo.Path, "show", "stash@{0}:a.txt"); got != "one\ntwo" {
+			t.Fatalf("server stashed a.txt = %q, want one\\ntwo", got)
+		}
+		if got := srv.RunGit(t, repo.Path, "show", "stash@{0}^3:new.txt"); got != "brand new" {
+			t.Fatalf("server stashed untracked new.txt = %q, want brand new", got)
 		}
 		if got := srv.ReadFile(t, repo.Path, "a.txt"); string(got) != "one\n" {
 			t.Fatalf("server working tree a.txt = %q, want the committed one\\n", string(got))
@@ -138,11 +105,10 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 		// Open in Editor is disabled on the server repository — a server has
 		// no local folder the editor could open — and choosing it scans and
 		// launches nothing.
+		repo, _ := configuredLinuxRepo(t)
 		first := t.TempDir()
 		makeAppDir(t, first, "Cursor")
 		stub := stubEditorScan(t, first)
-
-		repo, _ := configuredLinuxRepo(t)
 
 		h := newTestApp(t)
 		rig := installMenuBar(h)
@@ -158,6 +124,9 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 		}
 		clickMenuItem(t, rig, menuIDOpenInEditor)
 		h.drain()
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("disabled Open in Editor recorded an action error: %v", err)
+		}
 		if calls := rec.recorded(t); len(calls) != 0 {
 			t.Fatalf("Open in Editor ran for an SSH repository: %+v", calls)
 		}
@@ -174,7 +143,10 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 		// holds a space and a quote — and the script has removed itself.
 		srv := sshtest.ConfiguredLinux(t)
 		parent := srv.TempDir(t, "term")
-		dir := menubarLinuxInitQuotedRepo(t, srv, parent, "repo with 'quote'")
+		src := srv.InitRepo(t, "term-repo")
+		dir := parent + "/repo with 'quote'"
+		srv.RunShell(t, "mv -- "+git.ShellQuote(src)+" "+git.ShellQuote(dir))
+		resolvedDir := strings.TrimSpace(srv.RunShell(t, "cd "+git.ShellQuote(dir)+" && pwd -P"))
 		repo, err := store.ParseAddress(srv.Address(dir))
 		if err != nil {
 			t.Fatalf("parse configured Linux SSH address %q: %v", srv.Address(dir), err)
@@ -197,11 +169,18 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 		h.drain()
 
 		calls := rec.recorded(t)
+		for _, c := range calls {
+			if strings.HasPrefix(filepath.Base(c.target), "branchline-ssh-") && strings.HasSuffix(c.target, ".command") {
+				removeOnCleanup(t, c.target)
+			}
+		}
 		if len(calls) != 1 || calls[0].app != "Terminal" {
 			t.Fatalf("open calls = %+v, want exactly one open -a Terminal <script>", calls)
 		}
 		script := calls[0].target
-		removeOnCleanup(t, script)
+		if filepath.Clean(filepath.Dir(script)) != filepath.Clean(os.TempDir()) {
+			t.Fatalf("script directory %q, want temp dir %q", filepath.Dir(script), os.TempDir())
+		}
 		if !strings.HasPrefix(filepath.Base(script), "branchline-ssh-") || !strings.HasSuffix(script, ".command") {
 			t.Fatalf("script path %q is not a branchline-ssh-*.command", script)
 		}
@@ -232,8 +211,16 @@ func TestConfiguredLinuxMenuBar(t *testing.T) {
 		if err != nil {
 			t.Fatalf("running the login script: %v\n%s", err, out)
 		}
-		if !strings.Contains(string(out), dir) {
-			t.Fatalf("the remote shell printed no line holding the repository directory %q:\n%s", dir, out)
+		landed := false
+		for _, line := range strings.Split(string(out), "\n") {
+			trimmed := strings.TrimRight(line, "\r")
+			if trimmed == dir || (resolvedDir != "" && trimmed == resolvedDir) {
+				landed = true
+				break
+			}
+		}
+		if !landed {
+			t.Fatalf("the remote shell printed no exact line equal to %q (resolved %q):\n%s", dir, resolvedDir, out)
 		}
 		if _, err := os.Stat(script); !os.IsNotExist(err) {
 			t.Fatalf("the script did not delete itself after running: err=%v", err)

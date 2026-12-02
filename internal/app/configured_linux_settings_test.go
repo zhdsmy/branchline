@@ -21,7 +21,12 @@ func settingsLinuxCommitterIdent(t *testing.T, srv *sshtest.Target, repoDir stri
 	if lt < 0 || gt < lt {
 		t.Fatalf("server committer ident %q does not read as Name <email>", ident)
 	}
-	return strings.TrimSpace(ident[:lt]), ident[lt+1 : gt]
+	name = strings.TrimSpace(ident[:lt])
+	email = strings.TrimSpace(ident[lt+1 : gt])
+	if name == "" || email == "" {
+		t.Fatalf("server committer ident %q has empty name or email", ident)
+	}
+	return name, email
 }
 
 // Settings on a configured Linux SSH container (sshlab): the Commit page's
@@ -37,8 +42,8 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		// through the commit box: the server commit's last line is the
 		// trailer of the identity git itself settles on the server, and the
 		// commit's parent is the HEAD the repository started from.
-		isolatedPrefsGitConfig(t)
 		repo, srv := configuredLinuxRepo(t)
+		isolatedPrefsGitConfig(t)
 		parent := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
 		wantName, wantEmail := settingsLinuxCommitterIdent(t, srv, repo.Path)
 
@@ -61,6 +66,13 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		if got := h.store.Settings().SignedOffBy; !got {
 			t.Fatal("the Signed-off-by choice did not persist")
 		}
+		reopened, err := store.Open(h.store.Path())
+		if err != nil {
+			t.Fatalf("reopen store: %v", err)
+		}
+		if !reopened.Settings().SignedOffBy {
+			t.Fatal("Signed-off-by not persisted: reopened store reads it off")
+		}
 
 		srv.WriteFile(t, repo.Path, "ssh-signed.txt", []byte("signed\n"))
 		h.app.session.Reload()
@@ -79,12 +91,21 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 			t.Fatalf("server commit has %d Signed-off-by lines, want 1:\n%s", n, body)
 		}
 		lines := strings.Split(strings.TrimRight(body, "\n"), "\n")
+		if lines[0] != "ssh signed work" {
+			t.Fatalf("server commit subject = %q, want %q", lines[0], "ssh signed work")
+		}
 		wantTrailer := "Signed-off-by: " + wantName + " <" + wantEmail + ">"
 		if got := lines[len(lines)-1]; got != wantTrailer {
 			t.Fatalf("server commit's last line = %q, want %q", got, wantTrailer)
 		}
+		if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD")); got == parent {
+			t.Fatalf("server HEAD did not advance: still %q", got)
+		}
 		if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD^"); got != parent {
 			t.Fatalf("server commit's parent = %q, want the original HEAD %q", got, parent)
+		}
+		if got := srv.RunGit(t, repo.Path, "show", "HEAD:ssh-signed.txt"); got != "signed" {
+			t.Fatalf("server committed ssh-signed.txt = %q, want signed", got)
 		}
 	})
 
@@ -94,8 +115,8 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		// and a read plus a commit of the open SSH repository afterwards run
 		// through the server's git — the wrapper's log stays empty while the
 		// server's HEAD advances.
-		isolatedPrefsGitConfig(t)
 		repo, srv := configuredLinuxRepo(t)
+		isolatedPrefsGitConfig(t)
 
 		h := newTestApp(t)
 		openSSHRepoThroughSwitcher(t, h, repo)
@@ -120,6 +141,11 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		if errText := commitGitState(h.app).saveErr; errText != "" {
 			t.Fatalf("unexpected save error: %s", errText)
 		}
+		// Prove the wrapper logs invocations (save-time --version validation)
+		// before clearing the log for the SSH operations.
+		if lines := readLogLines(t, logFile); len(lines) == 0 {
+			t.Fatal("wrapper log is empty after Save Git Settings: expected save-time validation call")
+		}
 
 		// Every wrapper invocation so far was the save-time --version
 		// validation. From here the log must stay empty: the SSH repository
@@ -139,6 +165,9 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		if got := h.app.session.Snapshot().Status.Head; got != headBefore {
 			t.Fatalf("reloaded snapshot HEAD = %q, want the server's %q", got, headBefore)
 		}
+		if lines := readLogLines(t, logFile); len(lines) != 0 {
+			t.Fatalf("the SSH reload ran through the local wrapper: %q", lines)
+		}
 
 		// One commit through the commit box: the server's HEAD advances.
 		srv.WriteFile(t, repo.Path, "ssh-toolchain.txt", []byte("toolchain\n"))
@@ -157,6 +186,12 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		}
 		if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD^"); got != headBefore {
 			t.Fatalf("server commit's parent = %q, want %q", got, headBefore)
+		}
+		if got := srv.RunGit(t, repo.Path, "log", "-1", "--format=%s"); got != "ssh toolchain commit" {
+			t.Fatalf("server commit subject = %q, want %q", got, "ssh toolchain commit")
+		}
+		if got := srv.RunGit(t, repo.Path, "show", "HEAD:ssh-toolchain.txt"); got != "toolchain" {
+			t.Fatalf("server committed ssh-toolchain.txt = %q, want toolchain", got)
 		}
 
 		if lines := readLogLines(t, logFile); len(lines) != 0 {
@@ -198,8 +233,11 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		if got := srv.RunGit(t, repoDir, "rev-parse", "origin/main"); got != mainTip {
 			t.Fatalf("after Fetch origin/main = %q, want %q: branch updates must still arrive", got, mainTip)
 		}
-		if got := srv.RunGit(t, repoDir, "tag", "-l", "v-unreach"); got != "" {
-			t.Fatalf("server tag v-unreach fetched with the preference off: %q", got)
+		if got := srv.RunGit(t, repoDir, "for-each-ref", "refs/tags"); got != "" {
+			t.Fatalf("server tags fetched with the preference off: %q", got)
+		}
+		if remoteRefExists(t, srv, repoDir, "refs/tags/v-unreach") {
+			t.Fatal("server refs/tags/v-unreach exists with the preference off")
 		}
 		if h.ui.HasText("v-unreach") {
 			t.Fatalf("tag v-unreach visible in the sidebar with the preference off; texts=%q", h.ui.Texts())
@@ -232,8 +270,12 @@ func TestConfiguredLinuxSettings(t *testing.T) {
 		if got := srv.RunGit(t, repoDir, "rev-parse", "refs/tags/v-unreach"); got != tagged {
 			t.Fatalf("after Fetch with tags refs/tags/v-unreach = %q, want %q", got, tagged)
 		}
-		if got, want := srv.RunGit(t, bareDir, "for-each-ref", "refs/tags"), srv.RunGit(t, repoDir, "for-each-ref", "refs/tags"); got != want {
-			t.Fatalf("server repo tags = %q, want the bare's %q", want, got)
+		wantTags := srv.RunGit(t, bareDir, "for-each-ref", "refs/tags")
+		if wantTags == "" {
+			t.Fatal("fixture broken: bare repository has no tags")
+		}
+		if gotTags := srv.RunGit(t, repoDir, "for-each-ref", "refs/tags"); gotTags != wantTags {
+			t.Fatalf("server repo tags = %q, want the bare's %q", gotTags, wantTags)
 		}
 		if !h.ui.HasText("v-unreach") {
 			t.Fatalf("tag v-unreach missing from the sidebar after fetching tags over SSH; texts=%q", h.ui.Texts())
