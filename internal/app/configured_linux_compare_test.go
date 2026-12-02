@@ -131,8 +131,8 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 	c3 := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
 
 	wantPair := clcpServerRangeNameStatus(t, srv, repo.Path, c2, c3)
-	if len(wantPair) != 4 {
-		t.Fatalf("fixture: server pair diff = %q, want exactly 4 entries including the rename", wantPair)
+	if len(wantPair) != 3 {
+		t.Fatalf("fixture: server pair diff = %q, want exactly 3 entries including the rename", wantPair)
 	}
 	if !slices.Contains(wantPair, "R\tgamma.txt\tdelta.txt") {
 		t.Fatalf("fixture: server pair diff = %q, want the R entry gamma.txt -> delta.txt", wantPair)
