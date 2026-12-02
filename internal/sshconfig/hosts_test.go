@@ -298,7 +298,7 @@ func TestSSHConfigResolveRejectsAlias(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, alias := range []string{"", "-oProxyCommand=x", "two words", "tab\ttab", "new\nline"} {
+	for _, alias := range []string{"", "-oProxyCommand=x", "two words", "tab\ttab", "new\nline", "nbsp\u00a0space", "bell\x07bell"} {
 		if _, err := Resolve(context.Background(), bin, "", alias); err == nil {
 			t.Errorf("alias %q was accepted", alias)
 		}

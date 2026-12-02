@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -298,7 +299,7 @@ func checkAlias(alias string) error {
 		return fmt.Errorf("the host alias %q is not valid UTF-8", alias)
 	}
 	for _, r := range alias {
-		if r <= 0x20 || r == 0x7f {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
 			return fmt.Errorf("the host alias %q holds whitespace or control characters", alias)
 		}
 	}
