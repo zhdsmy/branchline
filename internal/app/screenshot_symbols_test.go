@@ -24,10 +24,12 @@ import (
 )
 
 // screenshotSymbolReport receives the recorder's findings: *testing.T in
-// production use, a collector in the check's own tests.
+// production use, a collector in the check's own tests. It exposes Errorf
+// rather than Fatalf because lockScreenshotEnv registers the parent test's
+// *testing.T while scenes paint inside nested t.Run subtests on child
+// goroutines, where calling FailNow on a parent T deadlocks testing.tRunner.
 type screenshotSymbolReport interface {
 	Errorf(format string, args ...any)
-	Fatalf(format string, args ...any)
 }
 
 // screenshotSymbolsRecorder records the SF Symbol names the override draws
@@ -36,13 +38,18 @@ type screenshotSymbolReport interface {
 // it — nothing else notices, since the screenshots now draw the packaged
 // fallbacks either way.
 type screenshotSymbolsRecorder struct {
-	mu   sync.Mutex
-	seen map[string]bool
-	rept screenshotSymbolReport
+	mu           sync.Mutex
+	seen         map[string]bool
+	nilFallbacks map[string]bool
+	rept         screenshotSymbolReport
 }
 
 func newScreenshotSymbolsRecorder(rept screenshotSymbolReport) *screenshotSymbolsRecorder {
-	return &screenshotSymbolsRecorder{seen: map[string]bool{}, rept: rept}
+	return &screenshotSymbolsRecorder{
+		seen:         map[string]bool{},
+		nilFallbacks: map[string]bool{},
+		rept:         rept,
+	}
 }
 
 // record notes sfName and, the first time it appears, asks the platform
@@ -64,18 +71,33 @@ func (rec *screenshotSymbolsRecorder) record(sfName string) {
 	}
 }
 
+// recordNilFallback reports once per symbol name when product code reaches
+// the screenshot override without a packaged fallback SVG.
+func (rec *screenshotSymbolsRecorder) recordNilFallback(sfName string) {
+	rec.mu.Lock()
+	reported := rec.nilFallbacks[sfName]
+	if !reported {
+		rec.nilFallbacks[sfName] = true
+	}
+	rec.mu.Unlock()
+	if reported {
+		return
+	}
+	rec.rept.Errorf("symbolIcon %q reached the screenshot override with a nil fallback", sfName)
+}
+
 // screenshotFallbackSymbolIcon builds a symbolIcon replacement that paints
 // the packaged fallback exactly as upstream paints it when the system has
 // no such symbol: the same box, role and label as upstream's Symbol, the
 // centered square inside the paint rect, and the SVG in the given color.
 // No AppKit call and no sfsymbols rasterization happens, so the pixels do
 // not depend on the host display. A nil fallback is a product defect —
-// report.Fatalf, never a silent blank — and every painted name goes into
-// the recorder.
+// reported via Errorf and skipped rather than silently painting blank — and
+// every painted name goes into the recorder.
 func screenshotFallbackSymbolIcon(rec *screenshotSymbolsRecorder) func(c *ui.Context, sfName string, fallback *ui.SVG, size float32, color ui.Color) {
 	return func(c *ui.Context, sfName string, fallback *ui.SVG, size float32, color ui.Color) {
 		if fallback == nil {
-			rec.rept.Fatalf("symbolIcon %q reached the screenshot override with a nil fallback", sfName)
+			rec.recordNilFallback(sfName)
 			return
 		}
 		e := ui.Box(c).Size(size, size).Shrink(0).Role(ui.RoleImage).Label(sfName)
@@ -178,23 +200,35 @@ func TestScreenshotSymbolFallbackOverride(t *testing.T) {
 		if typoed == nil {
 			t.Fatal("typoed symbol rendered nothing")
 		}
-		if len(rept.errors) == 0 {
-			t.Fatal("typoed symbol name branchline.nonexistent.symbol was not reported")
-		}
-		found := false
-		for _, msg := range rept.errors {
-			if strings.Contains(msg, "branchline.nonexistent.symbol") {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("no reported error names the typoed symbol; errors=%q", rept.errors)
+		errs := rept.snapshot()
+		if len(errs) != 1 || !strings.Contains(errs[0], "branchline.nonexistent.symbol") {
+			t.Fatalf("typoed symbol errors = %q, want one error naming branchline.nonexistent.symbol", errs)
 		}
 
-		rept.errors = nil
+		rept.clear()
 		renderIcon(func(c *ui.Context) { symbolIcon(c, "clock", fallbackHist, 17, white) })
-		if len(rept.errors) != 0 {
-			t.Fatalf("real symbol name clock was reported: %q", rept.errors)
+		if errs := rept.snapshot(); len(errs) != 0 {
+			t.Fatalf("real symbol name clock was reported: %q", errs)
+		}
+	})
+	if symbolIconDrawOverride != nil {
+		t.Fatal("symbolIconDrawOverride leaked past the subtest cleanup")
+	}
+
+	t.Run("a nil fallback is reported from a subtest without painting", func(t *testing.T) {
+		rept := &collectSymbolReport{}
+		installScreenshotSymbolFallbacksReporter(t, rept)
+		blank := renderIcon(func(c *ui.Context) {})
+		var got *image.RGBA
+		t.Run("nested", func(t *testing.T) {
+			got = renderIcon(func(c *ui.Context) { symbolIcon(c, "clock", nil, 17, white) })
+		})
+		if stats, _ := compareScreenshotImages(blank, got, 0); stats.DiffPixels != 0 {
+			t.Fatalf("nil fallback painted %d pixels instead of skipping", stats.DiffPixels)
+		}
+		errs := rept.snapshot()
+		if len(errs) != 1 || !strings.Contains(errs[0], "clock") {
+			t.Fatalf("nil fallback errors = %q, want one error naming clock", errs)
 		}
 	})
 	if symbolIconDrawOverride != nil {
@@ -205,14 +239,26 @@ func TestScreenshotSymbolFallbackOverride(t *testing.T) {
 // collectSymbolReport gathers the recorder's findings for the name check's
 // own test, where a successful report must not fail the run.
 type collectSymbolReport struct {
+	mu     sync.Mutex
 	errors []string
-	fatals []string
 }
 
 func (c *collectSymbolReport) Errorf(format string, args ...any) {
+	c.mu.Lock()
 	c.errors = append(c.errors, fmt.Sprintf(format, args...))
+	c.mu.Unlock()
 }
 
-func (c *collectSymbolReport) Fatalf(format string, args ...any) {
-	c.fatals = append(c.fatals, fmt.Sprintf(format, args...))
+func (c *collectSymbolReport) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.errors))
+	copy(out, c.errors)
+	return out
+}
+
+func (c *collectSymbolReport) clear() {
+	c.mu.Lock()
+	c.errors = nil
+	c.mu.Unlock()
 }

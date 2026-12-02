@@ -9,6 +9,7 @@ package app
 
 import (
 	"runtime"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -24,44 +25,60 @@ var (
 
 const symUTF8Encoding = 4
 
+var symCatalog struct {
+	once     sync.Once
+	ok       bool
+	poolPush uintptr
+	poolPop  uintptr
+	nsImage  objc.Class
+	nsString objc.Class
+}
+
+func loadScreenshotSymbolCatalog() bool {
+	symCatalog.once.Do(func() {
+		libobjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+		if err != nil {
+			return
+		}
+		if symCatalog.poolPush, err = purego.Dlsym(libobjc, "objc_autoreleasePoolPush"); err != nil {
+			return
+		}
+		if symCatalog.poolPop, err = purego.Dlsym(libobjc, "objc_autoreleasePoolPop"); err != nil {
+			return
+		}
+		if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+			return
+		}
+		symCatalog.nsImage = objc.GetClass("NSImage")
+		symCatalog.nsString = objc.GetClass("NSString")
+		symCatalog.ok = symCatalog.nsImage != 0 && symCatalog.nsString != 0
+	})
+	return symCatalog.ok
+}
+
 // screenshotSystemSymbolExists reports whether the check is meaningful on
 // this platform and, where it is, whether the system has an SF Symbol
 // named name. The lookup sends one message to NSImage inside an
 // autorelease pool on a locked thread, as upstream's rasterizer does, and
 // never asks for pixels.
 func screenshotSystemSymbolExists(name string) (checkable, exists bool) {
-	libobjc, err := purego.Dlopen("/usr/lib/libobjc.A.dylib", purego.RTLD_NOW|purego.RTLD_GLOBAL)
-	if err != nil {
-		return false, false
-	}
-	poolPush, err := purego.Dlsym(libobjc, "objc_autoreleasePoolPush")
-	if err != nil {
-		return false, false
-	}
-	poolPop, err := purego.Dlsym(libobjc, "objc_autoreleasePoolPop")
-	if err != nil {
-		return false, false
-	}
-	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
-		return false, false
-	}
-	cls := objc.GetClass("NSImage")
-	if cls == 0 {
+	if !loadScreenshotSymbolCatalog() {
 		return false, false
 	}
 
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	p, _, _ := purego.SyscallN(poolPush)
-	defer purego.SyscallN(poolPop, p)
+	p, _, _ := purego.SyscallN(symCatalog.poolPush)
+	defer purego.SyscallN(symCatalog.poolPop, p)
 
 	b := append([]byte(name), 0)
-	str := objc.Send[objc.ID](objc.Send[objc.ID](objc.ID(objc.GetClass("NSString")), symSelAlloc), symSelInit,
+	str := objc.Send[objc.ID](objc.Send[objc.ID](objc.ID(symCatalog.nsString), symSelAlloc), symSelInit,
 		unsafe.Pointer(&b[0]), uintptr(len(name)), uintptr(symUTF8Encoding))
 	runtime.KeepAlive(b)
-	if str != 0 {
-		defer objc.Send[objc.ID](str, symSelRelease)
+	if str == 0 {
+		return false, false
 	}
-	img := objc.Send[objc.ID](objc.ID(cls), symSelImage, str, objc.ID(0))
+	defer objc.Send[objc.ID](str, symSelRelease)
+	img := objc.Send[objc.ID](objc.ID(symCatalog.nsImage), symSelImage, str, objc.ID(0))
 	return true, img != 0
 }
