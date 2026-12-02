@@ -133,7 +133,9 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 
 	// Confirming discards exactly the selected line: THREE leaves the
 	// working tree, the other edited line stays, and the index never moves.
-	clickDiffLineGutter(t, h, ui.RoleInsertion, "THREE", false)
+	// The canceled question wrote nothing, so the selection is still there:
+	// the button simply asks again, and re-clicking the gutter line would
+	// only toggle it off.
 	hoverDiffLine(t, h, ui.RoleInsertion, "THREE", true)
 	mustClick(t, h, "Discard Lines")
 	h.ui.Frame()
