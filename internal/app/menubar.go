@@ -14,6 +14,7 @@ const (
 	menuIDClone              = "menu.file.clone"
 	menuIDAddLocalRepository = "menu.file.add-local-repository"
 	menuIDAddSSHRepository   = "menu.file.add-ssh-repository"
+	menuIDScanRepositories   = "menu.file.scan-repositories"
 	menuIDLocalChanges       = "menu.view.local-changes"
 	menuIDHistory            = "menu.view.history"
 	menuIDRefresh            = "menu.view.refresh"
@@ -103,6 +104,9 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			})},
 			{ID: menuIDAddSSHRepository, Label: "Add SSH Repository…", Click: click(func(a *app) {
 				a.reposUI().showSSHForm()
+			})},
+			{ID: menuIDScanRepositories, Label: "Scan for Repositories…", Click: click(func(a *app) {
+				a.scanReposShowDialog()
 			})},
 			mygo.Separator(),
 			{Role: mygo.RoleClose},
@@ -269,6 +273,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDClone:              true,
 		menuIDAddLocalRepository: true,
 		menuIDAddSSHRepository:   true,
+		menuIDScanRepositories:   true,
 		menuIDLocalChanges:       hasRepo,
 		menuIDHistory:            hasRepo,
 		menuIDRefresh:            hasRepo,

@@ -112,3 +112,186 @@ func TestRemoveDeletedRollbackAndRetry(t *testing.T) {
 		t.Fatalf("session after retry: active=%q set=%v open=%v", active, set, disk.OpenTabs())
 	}
 }
+
+func TestStoreAddReposKindsAndFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.AddRepos([]Repo{
+		{Kind: SSH, Host: "git.example.com", User: "alice", Port: 2222, Identity: "~/.ssh/id_test", Path: "/srv/alpha", Name: "alpha"},
+		{Kind: SSH, Host: "git.example.com", User: "alice", Port: 2222, Identity: "~/.ssh/id_test", Path: "/srv/beta", Name: ""},
+		{Kind: Local, Path: "/src/local", Name: "mine"},
+	})
+	if err != nil || n != 3 {
+		t.Fatalf("added %d %v, want 3", n, err)
+	}
+	repos := s.Repos()
+	if len(repos) != 3 {
+		t.Fatalf("repos %+v", repos)
+	}
+	var alpha, beta, local Repo
+	for _, r := range repos {
+		switch r.Path {
+		case "/srv/alpha":
+			alpha = r
+		case "/srv/beta":
+			beta = r
+		default:
+			local = r
+		}
+	}
+	if alpha.Kind != SSH || alpha.Host != "git.example.com" || alpha.User != "alice" || alpha.Port != 2222 || alpha.Identity != "~/.ssh/id_test" {
+		t.Fatalf("SSH fields did not survive: %+v", alpha)
+	}
+	if alpha.Name != "alpha" || local.Name != "mine" {
+		t.Fatalf("given names did not survive: %+v %+v", alpha, local)
+	}
+	if beta.Name != "beta" {
+		t.Fatalf("empty name did not default to the folder's: %+v", beta)
+	}
+	for _, r := range repos {
+		if r.ID == "" {
+			t.Fatalf("repository without an ID: %+v", r)
+		}
+		if !r.Opened.IsZero() {
+			t.Fatalf("AddRepos marked %+v opened", r)
+		}
+	}
+	// The batch survives the restart: everything was written in one save.
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again.Repos()) != 3 {
+		t.Fatalf("reopened store holds %+v", again.Repos())
+	}
+}
+
+func TestStoreAddReposSkipsDuplicates(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "repos.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssh := Repo{Kind: SSH, Host: "git.example.com", User: "alice", Port: 2222, Path: "/srv/alpha", Name: "alpha"}
+	if _, err := s.Add(ssh); err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.AddRepos([]Repo{
+		// The repository already in the list: same kind, host, user, port and path.
+		{Kind: SSH, Host: "git.example.com", User: "alice", Port: 2222, Path: "/srv/alpha", Name: "alpha"},
+		// A repeat inside the batch itself.
+		{Kind: Local, Path: "/src/b", Name: "b"},
+		{Kind: Local, Path: "/src/b", Name: "b"},
+		// The same path on another port or for another user is not the same repository.
+		{Kind: SSH, Host: "git.example.com", User: "alice", Port: 22, Path: "/srv/alpha", Name: "alpha"},
+		{Kind: SSH, Host: "git.example.com", User: "bob", Port: 2222, Path: "/srv/alpha", Name: "alpha"},
+	})
+	if err != nil || n != 3 {
+		t.Fatalf("added %d %v, want 3", n, err)
+	}
+	if got := len(s.Repos()); got != 4 {
+		t.Fatalf("repos after the batch %+v", s.Repos())
+	}
+}
+
+func TestStoreAddReposRescuesDeletedAndRollsBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "repos.json")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Add(Repo{Kind: Local, Path: "/src/a", Name: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveDeleted(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Deleted(), []string{"/src/a"}) {
+		t.Fatalf("deleted %q", s.Deleted())
+	}
+	// Adding the path back through AddRepos takes it out of Deleted, as
+	// AddMany always did.
+	n, err := s.AddRepos([]Repo{{Kind: Local, Path: "/src/a", Name: "a"}})
+	if err != nil || n != 1 {
+		t.Fatalf("added %d %v, want 1", n, err)
+	}
+	if len(s.Deleted()) != 0 {
+		t.Fatalf("AddRepos left Deleted %q", s.Deleted())
+	}
+
+	// A failed save rolls the whole batch back: nothing is in memory or on
+	// disk, and the failed call adds nothing.
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	n, err = s.AddRepos([]Repo{{Kind: Local, Path: "/src/c", Name: "c"}, {Kind: SSH, Host: "h", Path: "/srv/c", Name: "c"}})
+	if err == nil {
+		t.Fatal("AddRepos succeeded while save was blocked")
+	}
+	if n != 0 {
+		t.Fatalf("failed AddRepos reported %d added", n)
+	}
+	if got := len(s.Repos()); got != 1 {
+		t.Fatalf("failed AddRepos left %+v in memory", s.Repos())
+	}
+	if err := os.Remove(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	disk, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(disk.Repos()); got != 1 {
+		t.Fatalf("disk after the rolled-back batch holds %+v", disk.Repos())
+	}
+}
+
+// AddRepos advances the repository revision exactly as every save does, so
+// the switcher's cache notices the batch.
+func TestStoreAddReposAdvancesRevision(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "repos.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev := s.ReposRev()
+	n, err := s.AddRepos(nil)
+	if err != nil || n != 0 {
+		t.Fatalf("empty batch added %d %v", n, err)
+	}
+	if got := s.ReposRev(); got != rev {
+		t.Fatalf("an empty batch moved the revision from %d to %d", rev, got)
+	}
+	if _, err := s.AddRepos([]Repo{{Kind: Local, Path: "/src/a", Name: "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.ReposRev(); got == rev {
+		t.Fatal("AddRepos did not advance the revision")
+	}
+}
+
+// AddMany keeps its own contract on top of AddRepos: the paths are cleaned,
+// named after their folder, skipped when known, and never marked opened.
+func TestStoreAddReposAddManyUnchanged(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "repos.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := s.AddMany([]string{"/src/a", "/src/b/", "/src/a"})
+	if err != nil || n != 2 {
+		t.Fatalf("added %d %v, want 2", n, err)
+	}
+	for _, r := range s.Repos() {
+		if r.Kind != Local || r.Path != filepath.Clean(r.Path) {
+			t.Fatalf("AddMany kept an unclean path: %+v", r)
+		}
+		if r.Name == "" || !r.Opened.IsZero() {
+			t.Fatalf("AddMany produced %+v", r)
+		}
+	}
+	if n, _ := s.AddMany([]string{"/src/b"}); n != 0 {
+		t.Fatalf("AddMany added a known path again: %d", n)
+	}
+}

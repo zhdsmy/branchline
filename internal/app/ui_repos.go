@@ -203,6 +203,7 @@ func (a *app) repoSwitcher(c *ui.Context) {
 			a.switcherFootButton(c, st, "Add Local Repository…", p)
 			a.switcherFootButton(c, st, "Add SSH Repository…", p)
 			a.switcherFootButton(c, st, "Clone Repository…", p)
+			a.switcherFootButton(c, st, "Scan for Repositories…", p)
 		})
 	})
 
@@ -210,6 +211,7 @@ func (a *app) repoSwitcher(c *ui.Context) {
 	a.removeErrorModal(c, st)
 	a.cloneModal(c)
 	a.newRepoModal(c)
+	a.scanReposModal(c)
 	// The not-a-git notice renders after the dialogs it belongs to: the
 	// one Add SSH opens floats over its dialog, so it is built later and
 	// closes first.
@@ -316,6 +318,8 @@ func (a *app) switcherFootButton(c *ui.Context, st *reposUIState, label string, 
 		iconName, fb = "server.rack", fallbackSSH
 	} else if strings.Contains(label, "Clone") {
 		iconName, fb = "tray.and.arrow.down", fallbackCloneIcon
+	} else if strings.Contains(label, "Scan") {
+		iconName, fb = "magnifyingglass", fallbackScanIcon
 	} else if strings.Contains(label, "New Repository") {
 		iconName, fb = "plus.rectangle.on.folder", fallbackRepo
 	}
@@ -329,6 +333,8 @@ func (a *app) switcherFootButton(c *ui.Context, st *reposUIState, label string, 
 			st.showSSHForm()
 		} else if strings.Contains(label, "Clone") {
 			a.showCloneDialog()
+		} else if strings.Contains(label, "Scan") {
+			a.scanReposShowDialog()
 		} else if strings.Contains(label, "New Repository") {
 			a.showNewRepoDialog()
 		} else {
