@@ -57,33 +57,54 @@ func ListFolders(ctx context.Context, ex Executor) (FolderList, error) {
 	return FolderList{}, fmt.Errorf("cannot list folders with executor %T", ex)
 }
 
+// validateLocalFolder checks that dir is an absolute path naming an existing,
+// readable, and searchable folder on this machine, returning its cleaned
+// logical path. Missing paths wrap fs.ErrNotExist, non-folders wrap
+// ErrNotAFolder, and folders lacking read or search permission wrap
+// fs.ErrPermission.
+func validateLocalFolder(ctx context.Context, dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("the folder %q is not an absolute path", dir)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	root := filepath.Clean(dir)
+	info, err := os.Stat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%w: %s", ErrNotAFolder, dir)
+	}
+	// Probing "<dir>/." requires search (+x) permission on the folder itself,
+	// matching the server side's "[ -x ]" check even when the folder is empty.
+	dot := root + string(filepath.Separator) + "."
+	if strings.HasSuffix(root, string(filepath.Separator)) {
+		dot = root + "."
+	}
+	if _, err := os.Stat(dot); err != nil {
+		return "", err
+	}
+	// Opening the directory checks read (+r) permission before callers inspect
+	// anything inside it, matching the server side's "[ -r ]" check.
+	f, err := os.Open(root)
+	if err != nil {
+		return "", err
+	}
+	_ = f.Close()
+	return root, nil
+}
+
 // listLocalFolders lists Dir on this machine. Dir must be absolute: a
 // relative path of a process-wide working directory is never what the
 // caller browsed to.
 func listLocalFolders(ctx context.Context, dir string) (FolderList, error) {
-	if !filepath.IsAbs(dir) {
-		return FolderList{}, fmt.Errorf("the folder %q is not an absolute path", dir)
-	}
-	if err := ctx.Err(); err != nil {
-		return FolderList{}, err
-	}
-	info, err := os.Stat(dir)
+	root, err := validateLocalFolder(ctx, dir)
 	if err != nil {
 		return FolderList{}, err
 	}
-	if !info.IsDir() {
-		return FolderList{}, fmt.Errorf("%w: %s", ErrNotAFolder, dir)
-	}
-	// Probing "<dir>/." requires search (+x) permission on the folder itself,
-	// matching the server side's "[ -x ]" check even when the folder is empty.
-	dot := dir + string(filepath.Separator) + "."
-	if strings.HasSuffix(dir, string(filepath.Separator)) {
-		dot = dir + "."
-	}
-	if _, err := os.Stat(dot); err != nil {
-		return FolderList{}, err
-	}
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return FolderList{}, err
 	}
@@ -92,7 +113,7 @@ func listLocalFolders(ctx context.Context, dir string) (FolderList, error) {
 		if len(names) > folderListMax {
 			break
 		}
-		info, err := os.Stat(filepath.Join(dir, entry.Name()))
+		info, err := os.Stat(filepath.Join(root, entry.Name()))
 		if err != nil {
 			continue
 		}
@@ -100,7 +121,41 @@ func listLocalFolders(ctx context.Context, dir string) (FolderList, error) {
 			names = append(names, entry.Name())
 		}
 	}
-	return folderList(filepath.Clean(dir), names), nil
+	return folderList(root, names), nil
+}
+
+// parseRemoteFolderHeader parses the NUL-terminated status and logical root
+// path emitted by remoteFolderEnterScript, returning the root path and the
+// remaining NUL-terminated fields.
+func parseRemoteFolderHeader(out []byte, dir, op string) (string, [][]byte, error) {
+	fields := bytes.Split(out, []byte{0})
+	if len(fields) < 2 {
+		return "", nil, fmt.Errorf("the server answered %q to the %s of %s", printableAnswer(out), op, dir)
+	}
+	switch status := string(fields[0]); status {
+	case "NOTEXIST":
+		return "", nil, fmt.Errorf("%w: %s", fs.ErrNotExist, dir)
+	case "NOTDIR":
+		return "", nil, fmt.Errorf("%w: %s", ErrNotAFolder, dir)
+	case "PERM":
+		return "", nil, fmt.Errorf("%w: %s", fs.ErrPermission, dir)
+	case "ERROR":
+		return "", nil, fmt.Errorf("the folder %s could not be opened", dir)
+	case "OK":
+	default:
+		return "", nil, fmt.Errorf("the server answered %q to the %s of %s", printableAnswer(out), op, dir)
+	}
+	// The answer is status, path and the remaining fields, each closed by a
+	// NUL; what follows the last NUL is empty. Anything else means the bytes
+	// were cut or the server could not print NULs at all.
+	if len(fields) < 3 || len(fields[len(fields)-1]) != 0 {
+		return "", nil, fmt.Errorf("the server's answer to the %s of %s was cut short", op, dir)
+	}
+	root := string(fields[1])
+	if root == "" || !strings.HasPrefix(root, "/") {
+		return "", nil, fmt.Errorf("the server reported no absolute path for %s", dir)
+	}
+	return root, fields[2 : len(fields)-1], nil
 }
 
 // listRemoteFolders lists Dir on the server in one connection. The script
@@ -112,38 +167,12 @@ func listRemoteFolders(ctx context.Context, e *SSHExecutor) (FolderList, error) 
 	if err != nil {
 		return FolderList{}, err
 	}
-	fields := bytes.Split(out, []byte{0})
-	if len(fields) < 2 {
-		return FolderList{}, fmt.Errorf("the server answered %q to the folder listing of %s", printableAnswer(out), e.Dir)
-	}
-	switch status := string(fields[0]); status {
-	case "NOTEXIST":
-		return FolderList{}, fmt.Errorf("%w: %s", fs.ErrNotExist, e.Dir)
-	case "NOTDIR":
-		return FolderList{}, fmt.Errorf("%w: %s", ErrNotAFolder, e.Dir)
-	case "PERM":
-		return FolderList{}, fmt.Errorf("%w: %s", fs.ErrPermission, e.Dir)
-	case "ERROR":
-		return FolderList{}, fmt.Errorf("the folder %s could not be opened", e.Dir)
-	case "OK":
-	default:
-		return FolderList{}, fmt.Errorf("the server answered %q to the folder listing of %s", printableAnswer(out), e.Dir)
-	}
-	// The answer is status, path and the names, each closed by a NUL;
-	// what follows the last NUL is empty. Anything else means the bytes
-	// were cut or the server could not print NULs at all.
-	if len(fields) < 3 || len(fields[len(fields)-1]) != 0 {
-		return FolderList{}, fmt.Errorf("the server's answer to the folder listing of %s was cut short", e.Dir)
-	}
-	// pwd -L writes the logical path plus one terminating newline; the
-	// script preserves that newline through command substitution so any
-	// trailing newline in the folder name itself survives.
-	dir, ok := strings.CutSuffix(string(fields[1]), "\n")
-	if !ok || dir == "" || !strings.HasPrefix(dir, "/") {
-		return FolderList{}, fmt.Errorf("the server reported no absolute path for %s", e.Dir)
+	dir, rest, err := parseRemoteFolderHeader(out, e.Dir, "folder listing")
+	if err != nil {
+		return FolderList{}, err
 	}
 	var names []string
-	for _, field := range fields[2 : len(fields)-1] {
+	for _, field := range rest {
 		if len(field) == 0 {
 			return FolderList{}, fmt.Errorf("the server's answer to the folder listing of %s was cut short", e.Dir)
 		}
@@ -185,6 +214,27 @@ func folderList(dir string, names []string) FolderList {
 	return list
 }
 
+// remoteFolderEnterScript returns a single-line POSIX sh prologue (without
+// "!" so non-POSIX login shells pass it unchanged to /bin/sh) that validates
+// dir, enters it with CDPATH cleared, and prints "OK\0<logical-path>\0" on
+// stdout using $PWD (which cd sets without losing trailing newlines in folder
+// names). On a folder error it prints the status word and exits 0.
+func remoteFolderEnterScript(dir string) string {
+	p := RemotePath(dir)
+	var b strings.Builder
+	b.WriteString("CDPATH=; ")
+	if !strings.HasPrefix(dir, "/") && dir != "~" && !strings.HasPrefix(dir, "~/") {
+		b.WriteString("cd >/dev/null 2>&1 || { printf 'PERM\\000'; exit 0; }; ")
+	}
+	b.WriteString("if [ -e " + p + " ]; then :; else printf 'NOTEXIST\\000'; exit 0; fi; ")
+	b.WriteString("if [ -d " + p + " ]; then :; else printf 'NOTDIR\\000'; exit 0; fi; ")
+	b.WriteString("if [ -r " + p + " ] && [ -x " + p + " ]; then :; else printf 'PERM\\000'; exit 0; fi; ")
+	b.WriteString("if cd -- " + p + " >/dev/null 2>&1; then :; else printf 'ERROR\\000'; exit 0; fi; ")
+	b.WriteString("if [ -n \"$PWD\" ]; then :; else printf 'ERROR\\000'; exit 0; fi; ")
+	b.WriteString("printf 'OK\\000%s\\000' \"$PWD\"; ")
+	return b.String()
+}
+
 // folderListScript is the POSIX sh script one folder listing runs on the
 // server. It answers on standard output as NUL-closed fields: an error
 // status alone, or OK, the logical path of the folder and the name of every
@@ -193,20 +243,13 @@ func folderList(dir string, names []string) FolderList {
 // The glob covers hidden names but never . or .., and an unmatched glob
 // stays literal, which -d then correctly denies.
 func folderListScript(dir string) string {
-	p := RemotePath(dir)
-	return "CDPATH=\n" +
-		"if [ ! -e " + p + " ]; then printf 'NOTEXIST\\0'; exit 0; fi\n" +
-		"if [ ! -d " + p + " ]; then printf 'NOTDIR\\0'; exit 0; fi\n" +
-		"if [ ! -r " + p + " ] || [ ! -x " + p + " ]; then printf 'PERM\\0'; exit 0; fi\n" +
-		"if ! cd -- " + p + " >/dev/null 2>&1; then printf 'ERROR\\0'; exit 0; fi\n" +
-		"if ! p=$(pwd -L && printf x); then printf 'ERROR\\0'; exit 0; fi\n" +
-		"printf 'OK\\0%s\\0' \"${p%x}\"\n" +
+	return remoteFolderEnterScript(dir) + "\n" +
 		"n=0\n" +
 		"for f in * .[!.]* ..?*; do\n" +
 		"  if [ -d \"$f\" ]; then\n" +
 		"    n=$((n + 1))\n" +
 		"    if [ \"$n\" -gt " + strconv.Itoa(folderListMax+1) + " ]; then break; fi\n" +
-		"    printf '%s\\0' \"$f\"\n" +
+		"    printf '%s\\000' \"$f\"\n" +
 		"  fi\n" +
 		"done\n" +
 		"exit 0\n"

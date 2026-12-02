@@ -1,14 +1,19 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // repoScanBuild lays out a directory tree from a compact table, one entry
@@ -101,11 +106,14 @@ func repoScanCheck(t *testing.T, r *Repo, opts RepoScanOptions, wantRoot string,
 }
 
 // A scan finds the repositories at every depth down to the default of four
-// and no deeper, whatever shape the .git has, and never enters a
-// repository, a hidden folder or a symbolic link.
+// and no deeper, whatever shape the .git has (including a symbolic link to a
+// directory or file, but not a broken link), preserves sibling traversal
+// across recursive returns, and never enters a repository, a hidden folder
+// or a symbolic link.
 func TestFindRepositories(t *testing.T) {
 	root := t.TempDir()
 	repoScanBuild(t, root, []string{
+		"r a-before",
 		"r repo-deep1",
 		"w repo-worktree",
 		"r repo-nested",
@@ -118,24 +126,37 @@ func TestFindRepositories(t *testing.T) {
 		"r depth1/depth2/depth3/repo-deep4",
 		"d depth1/depth2/depth3/depth4",
 		"r depth1/depth2/depth3/depth4/repo-deep5",
+		"r depth1/z-after-deep",
+		"r z-after-root",
 		"d .hidden",
 		"r .hidden/repo-hidden",
 		"l link-repo=>repo-deep1",
 		"l link-dir=>depth1",
+		"d repo-gitlink-dir",
+		"l repo-gitlink-dir/.git=>../repo-deep1/.git",
+		"d repo-gitlink-file",
+		"l repo-gitlink-file/.git=>../repo-worktree/.git",
+		"d broken-gitlink",
+		"l broken-gitlink/.git=>../missing-target",
 	})
 	want := repoScanWant(root,
+		"a-before",
 		"repo-deep1",
 		"repo-worktree",
 		"repo-nested",
 		"depth1/repo-deep2",
 		"depth1/depth2/repo-deep3",
 		"depth1/depth2/depth3/repo-deep4",
+		"depth1/z-after-deep",
+		"z-after-root",
+		"repo-gitlink-dir",
+		"repo-gitlink-file",
 	)
 	bothExecutors(t, root, func(t *testing.T, r *Repo) {
 		repoScanCheck(t, r, RepoScanOptions{}, root, want, false)
 		// Depth 1 checks only the starting folder's own children.
 		repoScanCheck(t, r, RepoScanOptions{MaxDepth: 1}, root,
-			repoScanWant(root, "repo-deep1", "repo-worktree", "repo-nested"), false)
+			repoScanWant(root, "a-before", "repo-deep1", "repo-worktree", "repo-nested", "z-after-root", "repo-gitlink-dir", "repo-gitlink-file"), false)
 	})
 	if _, err := os.Stat(filepath.Join(root, "depth1/depth2/depth3/depth4/repo-deep5/.git")); err != nil {
 		t.Fatal("the depth-5 repository of the fixture is missing")
@@ -195,8 +216,9 @@ func TestFindRepositoriesSymlinkRoot(t *testing.T) {
 }
 
 // Names that quote or break a careless shell — spaces, quotes of both
-// kinds, a newline, a leading dash, non-ASCII — come through the scan
-// unchanged.
+// kinds, a newline, a leading dash, glob metacharacters in both repository
+// names and intermediate parent folders, and non-ASCII — come through the
+// scan unchanged.
 func TestFindRepositoriesSpecialNames(t *testing.T) {
 	root := t.TempDir()
 	names := []string{
@@ -207,6 +229,14 @@ func TestFindRepositoriesSpecialNames(t *testing.T) {
 		"-leading",
 		"café",
 		"仓库",
+		"dir[a]/repo",
+		"dira/other",
+		"dir*b/repo",
+		"dirXb/other",
+		"dir?c/repo",
+		"dir1/other",
+		`dir\d/repo`,
+		"dir[unclosed/repo",
 	}
 	var entries []string
 	for _, n := range names {
@@ -243,25 +273,62 @@ func TestFindRepositoriesSortTies(t *testing.T) {
 	}
 }
 
-// The repository limit ends the scan where it is met and reports exactly
-// that many, marked truncated.
+// The repository limit stops only when more repositories exist beyond the
+// limit: finding exactly MaxRepos repositories with nothing left out keeps
+// Truncated false, while finding another sets Truncated true.
 func TestFindRepositoriesTruncateRepos(t *testing.T) {
 	root := t.TempDir()
 	repoScanBuild(t, root, []string{"r repo1", "r repo2", "r repo3", "r repo4", "r repo5"})
 	bothExecutors(t, root, func(t *testing.T, r *Repo) {
 		repoScanCheck(t, r, RepoScanOptions{MaxRepos: 3}, root,
 			repoScanWant(root, "repo1", "repo2", "repo3"), true)
-		got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
-		if err != nil || len(got.Repos) != 5 || got.Truncated {
-			t.Fatalf("unlimited scan: %q truncated %v, %v", got.Repos, got.Truncated, err)
-		}
+		repoScanCheck(t, r, RepoScanOptions{MaxRepos: 5}, root,
+			repoScanWant(root, "repo1", "repo2", "repo3", "repo4", "repo5"), false)
+		repoScanCheck(t, r, RepoScanOptions{}, root,
+			repoScanWant(root, "repo1", "repo2", "repo3", "repo4", "repo5"), false)
+	})
+
+	exact := t.TempDir()
+	repoScanBuild(t, exact, []string{"r repo1", "r repo2", "r repo3"})
+	bothExecutors(t, exact, func(t *testing.T, r *Repo) {
+		repoScanCheck(t, r, RepoScanOptions{MaxRepos: 3}, exact,
+			repoScanWant(exact, "repo1", "repo2", "repo3"), false)
 	})
 }
 
-// The folder limit ends the scan where it is met: the root and plain1 are
-// the two folders read here, so the repository inside plain1 is the only
-// find, and the scan is marked truncated even though the repository at the
-// top level was never even checked.
+// Local and SSH walk entries in the same byte order (LC_ALL=C) even when the
+// remote server's locale collates differently, so hitting MaxRepos picks the
+// exact same subset on both sides.
+func TestFindRepositoriesLimitOrderParity(t *testing.T) {
+	root := t.TempDir()
+	repoScanBuild(t, root, []string{
+		"r Z-repo",
+		"r a-repo",
+		"r B-repo",
+		"r m-repo",
+		"r é-repo",
+	})
+	// Byte order is B-repo, Z-repo, a-repo, m-repo, é-repo (whereas
+	// en_US.UTF-8 puts a-repo before B-repo).
+	want := repoScanWant(root, "B-repo", "Z-repo")
+	bothExecutors(t, root, func(t *testing.T, r *Repo) {
+		repoScanCheck(t, r, RepoScanOptions{MaxRepos: 2}, root, want, true)
+	})
+
+	// Simulate a remote server whose login shell starts with en_US.UTF-8
+	// (SSHExecutor.env sets LC_ALL=C on the local ssh client, not on a real
+	// remote server, so fakeSSH must set the server locale itself).
+	bin := filepath.Join(t.TempDir(), "ssh-utf8")
+	serverUTF8SSH := strings.Replace(fakeSSH, `exec sh -c "$1"`, `LC_ALL=en_US.UTF-8; export LC_ALL; exec sh -c "$1"`, 1)
+	if err := os.WriteFile(bin, []byte(serverUTF8SSH), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ex := &SSHExecutor{Host: "devbox", Dir: root, SSH: bin, NoMultiplex: true}
+	repoScanCheck(t, New(ex), RepoScanOptions{MaxRepos: 2}, root, want, true)
+}
+
+// The folder limit bounds how many enterable folders are read and marks
+// Truncated only when another enterable folder remains beyond the limit.
 func TestFindRepositoriesTruncateFolders(t *testing.T) {
 	root := t.TempDir()
 	repoScanBuild(t, root, []string{
@@ -272,15 +339,26 @@ func TestFindRepositoriesTruncateFolders(t *testing.T) {
 		"r plain2/repo-b",
 	})
 	bothExecutors(t, root, func(t *testing.T, r *Repo) {
-		repoScanCheck(t, r, RepoScanOptions{MaxFolders: 3}, root,
+		// MaxFolders 1 reads root; plain1 sorts before repo-top and hits the limit.
+		repoScanCheck(t, r, RepoScanOptions{MaxFolders: 1}, root, nil, true)
+		// MaxFolders 2 reads root and plain1; plain2 hits the limit.
+		repoScanCheck(t, r, RepoScanOptions{MaxFolders: 2}, root,
 			repoScanWant(root, "plain1/repo-a"), true)
+		// MaxFolders 3 reads root, plain1 and plain2 — all three folders, nothing cut.
+		repoScanCheck(t, r, RepoScanOptions{MaxFolders: 3}, root,
+			repoScanWant(root, "repo-top", "plain1/repo-a", "plain2/repo-b"), false)
+		// MaxDepth 1 never enters plain1 or plain2, so MaxFolders 1 finishes cleanly.
+		repoScanCheck(t, r, RepoScanOptions{MaxDepth: 1, MaxFolders: 1}, root,
+			repoScanWant(root, "repo-top"), false)
 		repoScanCheck(t, r, RepoScanOptions{}, root,
 			repoScanWant(root, "repo-top", "plain1/repo-a", "plain2/repo-b"), false)
 	})
 }
 
-// A subfolder that cannot be read is skipped without error and without
-// truncating: the scan reports the rest of the tree.
+// Subfolders lacking read or search permission (000, r--, --x) are skipped
+// without error, without counting toward MaxFolders, and without truncating,
+// matching on both sides; an --x folder that itself holds .git is detected
+// the same way on both sides.
 func TestFindRepositoriesUnreadableSubfolder(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads whatever the permissions say")
@@ -289,24 +367,49 @@ func TestFindRepositoriesUnreadableSubfolder(t *testing.T) {
 	repoScanBuild(t, root, []string{
 		"d locked",
 		"r locked/repo-inside",
+		"d ronly",
+		"r ronly/repo-inside",
+		"d ronly/sub1",
+		"d ronly/sub2",
+		"d xonly",
+		"r xonly/repo-inside",
+		"r xonly/*",
+		"r xonly-repo",
+		"d readable",
+		"r readable/repo-ok",
 		"r visible-repo",
 	})
-	if err := os.Chmod(filepath.Join(root, "locked"), 0o000); err != nil {
-		t.Fatal(err)
+	modes := map[string]os.FileMode{
+		"locked":     0o000,
+		"ronly":      0o444,
+		"xonly":      0o111,
+		"xonly-repo": 0o111,
 	}
-	t.Cleanup(func() {
-		if err := os.Chmod(filepath.Join(root, "locked"), 0o755); err != nil {
-			t.Errorf("restore locked folder permissions: %v", err)
+	for rel, mode := range modes {
+		p := filepath.Join(root, rel)
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
 		}
-	})
+		pathToFix := p
+		t.Cleanup(func() {
+			if err := os.Chmod(pathToFix, 0o755); err != nil {
+				t.Errorf("restore %s permissions: %v", pathToFix, err)
+			}
+		})
+	}
+	want := repoScanWant(root, "visible-repo", "readable/repo-ok", "xonly-repo")
 	bothExecutors(t, root, func(t *testing.T, r *Repo) {
-		repoScanCheck(t, r, RepoScanOptions{}, root, repoScanWant(root, "visible-repo"), false)
+		repoScanCheck(t, r, RepoScanOptions{}, root, want, false)
+		// Only root and readable are enterable; skipped permission-denied
+		// folders must not consume MaxFolders or set Truncated.
+		repoScanCheck(t, r, RepoScanOptions{MaxFolders: 2}, root, want, false)
 	})
 }
 
 // The starting folder's own failures are the scan's errors: one that is
-// absent is fs.ErrNotExist, one that cannot be entered is fs.ErrPermission,
-// and one that is a plain file is neither, its message naming the path.
+// absent is fs.ErrNotExist, one that is a plain file is ErrNotAFolder, and
+// one missing read or search permission (000, r-- empty/non-empty/repo,
+// --x plain/repo) is fs.ErrPermission on both sides, while r-x scans fine.
 func TestFindRepositoriesRootErrors(t *testing.T) {
 	root := t.TempDir()
 	repoScanBuild(t, root, []string{"r repo-here"})
@@ -328,8 +431,8 @@ func TestFindRepositoriesRootErrors(t *testing.T) {
 				t.Fatalf("missing root: %v, want fs.ErrNotExist", err)
 			}
 			_, err = FindRepositories(context.Background(), ex.make(plain), RepoScanOptions{})
-			if err == nil || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-				t.Fatalf("file root: %v, want a plain error", err)
+			if !errors.Is(err, ErrNotAFolder) {
+				t.Fatalf("file root: %v, want ErrNotAFolder", err)
 			}
 			if !strings.Contains(err.Error(), plain) && !strings.Contains(err.Error(), filepath.Clean(plain)) {
 				t.Fatalf("file root error names no path: %v", err)
@@ -337,24 +440,54 @@ func TestFindRepositoriesRootErrors(t *testing.T) {
 		})
 	}
 
-	t.Run("unreadable", func(t *testing.T) {
+	t.Run("permissions", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root reads whatever the permissions say")
 		}
-		locked := filepath.Join(root, "locked-root")
-		repoScanBuild(t, locked, []string{"r repo-inside"})
-		if err := os.Chmod(locked, 0o000); err != nil {
-			t.Fatal(err)
+		cases := []struct {
+			name    string
+			entries []string
+			mode    os.FileMode
+			wantErr bool
+		}{
+			{"000", []string{"r repo-inside"}, 0o000, true},
+			{"r-- non-empty", []string{"r repo-inside"}, 0o444, true},
+			{"r-- empty", nil, 0o444, true},
+			{"r-- repo", []string{"r ."}, 0o444, true},
+			{"--x plain", []string{"r repo-inside"}, 0o111, true},
+			{"--x repo", []string{"r ."}, 0o111, true},
+			{"r-x ok", []string{"r repo-inside"}, 0o555, false},
 		}
-		t.Cleanup(func() {
-			if err := os.Chmod(locked, 0o755); err != nil {
-				t.Errorf("restore locked root permissions: %v", err)
+		for _, tc := range cases {
+			dir := filepath.Join(root, "perm-"+strings.ReplaceAll(tc.name, " ", "-"))
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
 			}
-		})
-		for _, ex := range []Executor{&LocalExecutor{Dir: locked}, repoScanFakeSSH(t, locked)} {
-			_, err := FindRepositories(context.Background(), ex, RepoScanOptions{})
-			if !errors.Is(err, fs.ErrPermission) {
-				t.Fatalf("unreadable root via %T: %v, want fs.ErrPermission", ex, err)
+			repoScanBuild(t, dir, tc.entries)
+			if err := os.Chmod(dir, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			dirToFix := dir
+			t.Cleanup(func() {
+				if err := os.Chmod(dirToFix, 0o755); err != nil {
+					t.Errorf("restore %s permissions: %v", dirToFix, err)
+				}
+			})
+			for _, ex := range []Executor{&LocalExecutor{Dir: dir}, repoScanFakeSSH(t, dir)} {
+				got, err := FindRepositories(context.Background(), ex, RepoScanOptions{})
+				if tc.wantErr {
+					if !errors.Is(err, fs.ErrPermission) {
+						t.Fatalf("%s via %T: %v, want fs.ErrPermission", tc.name, ex, err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatalf("%s via %T: %v", tc.name, ex, err)
+				}
+				want := repoScanWant(dir, "repo-inside")
+				if !slices.Equal(got.Repos, want) {
+					t.Fatalf("%s via %T: repos %q, want %q", tc.name, ex, got.Repos, want)
+				}
 			}
 		}
 	})
@@ -401,17 +534,69 @@ func TestFindRepositoriesUnknownExecutor(t *testing.T) {
 }
 
 // A scan asked for with an already-canceled context stops before reporting
-// anything, with the context's error.
+// anything, with the context's error, even when the starting folder itself
+// is a repository.
 func TestFindRepositoriesCanceled(t *testing.T) {
 	root := t.TempDir()
 	repoScanBuild(t, root, []string{"r repo-here"})
+	rootRepo := t.TempDir()
+	repoScanBuild(t, rootRepo, []string{"r ."})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	for _, ex := range []Executor{&LocalExecutor{Dir: root}, repoScanFakeSSH(t, root)} {
-		_, err := FindRepositories(ctx, ex, RepoScanOptions{})
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("canceled scan via %T: %v", ex, err)
+	for _, dir := range []string{root, rootRepo} {
+		for _, ex := range []Executor{&LocalExecutor{Dir: dir}, repoScanFakeSSH(t, dir)} {
+			_, err := FindRepositories(ctx, ex, RepoScanOptions{})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("canceled scan of %s via %T: %v", dir, ex, err)
+			}
 		}
+	}
+}
+
+// The remote scan command runs cleanly through every login shell an account
+// may use (including non-POSIX shells such as tcsh or fish), naming its
+// process group and producing the exact repository list.
+func TestFindRepositoriesLoginShells(t *testing.T) {
+	root := t.TempDir()
+	repoScanBuild(t, root, []string{
+		"r alpha",
+		"d sub",
+		"r sub/beta",
+		"l skip=>alpha",
+	})
+	want := repoScanWant(root, "alpha", "sub/beta")
+	remote := remoteShellCommand(pgidPrefix + scanScript(root, scanDefaultDepth, scanDefaultRepos, scanDefaultFolders))
+	for _, shell := range loginShells(t) {
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			if _, err := os.Stat(shell); err != nil {
+				t.Skipf("no %s on this machine", shell)
+			}
+			env, _ := shellEnv(t)
+			cmd := exec.Command(shell, "-c", remote)
+			cmd.Env = env
+			var out, downstream bytes.Buffer
+			cmd.Stdout = &out
+			pw := newPgidWriter()
+			pw.chain(&downstream)
+			cmd.Stderr = pw
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("%s: %v (stderr %q)", shell, err, downstream.String())
+			}
+			pw.finish()
+			if wantPG := cmd.Process.Pid; pw.pgid() != wantPG {
+				t.Fatalf("%s: pgid %d, want %d", shell, pw.pgid(), wantPG)
+			}
+			if downstream.Len() != 0 {
+				t.Fatalf("%s: unexpected stderr %q", shell, downstream.String())
+			}
+			got, err := scanParse(out.Bytes(), root)
+			if err != nil {
+				t.Fatalf("%s: scanParse: %v", shell, err)
+			}
+			if got.Root != root || !slices.Equal(got.Repos, want) || got.Truncated {
+				t.Fatalf("%s: got %+v, want root=%q repos=%q truncated=false", shell, got, root, want)
+			}
+		})
 	}
 }
 
@@ -507,4 +692,106 @@ func TestFindRepositoriesLoopbackSSH(t *testing.T) {
 	if len(got.Repos) >= len(want) {
 		t.Fatalf("folder limit scan found everything anyway: %q", got.Repos)
 	}
+
+	got, err = FindRepositories(context.Background(), r.Exec, RepoScanOptions{MaxRepos: len(want)})
+	if err != nil {
+		t.Fatalf("exact repo limit scan: %v", err)
+	}
+	if !slices.Equal(got.Repos, want) || got.Truncated {
+		t.Fatalf("exact repo limit scan: %q truncated %v", got.Repos, got.Truncated)
+	}
+
+	plainFile := filepath.Join(root, "plain-file")
+	if err := os.WriteFile(plainFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FindRepositories(context.Background(), srv.executor(t, filepath.Join(root, "missing")), RepoScanOptions{}); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("loopback missing root: %v, want fs.ErrNotExist", err)
+	}
+	if _, err := FindRepositories(context.Background(), srv.executor(t, plainFile), RepoScanOptions{}); !errors.Is(err, ErrNotAFolder) {
+		t.Fatalf("loopback file root: %v, want ErrNotAFolder", err)
+	}
+	if os.Geteuid() != 0 {
+		for _, tc := range []struct {
+			name string
+			mode os.FileMode
+		}{
+			{"000", 0o000},
+			{"r--", 0o444},
+			{"--x", 0o111},
+		} {
+			p := t.TempDir()
+			repoScanBuild(t, p, []string{"r repo-inside"})
+			if err := os.Chmod(p, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			dirToFix := p
+			t.Cleanup(func() { _ = os.Chmod(dirToFix, 0o755) })
+			if _, err := FindRepositories(context.Background(), srv.executor(t, p), RepoScanOptions{}); !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("loopback %s root: %v, want fs.ErrPermission", tc.name, err)
+			}
+		}
+	}
+}
+
+// Canceling an active remote scan over loopback sshd returns context.Canceled
+// promptly and stops the server's shell process group instead of letting it
+// continue walking the tree to MaxFolders.
+func TestFindRepositoriesLoopbackSSHCancel(t *testing.T) {
+	srv := startSSHD(t)
+	token := fmt.Sprintf("scancancel%d", time.Now().UnixNano())
+	root := filepath.Join(t.TempDir(), token)
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 250; i++ {
+		d := filepath.Join(root, fmt.Sprintf("d%03d", i))
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < 100; j++ {
+			if err := os.Mkdir(filepath.Join(d, fmt.Sprintf("s%02d", j)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	ex := srv.executor(t, root)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, err := FindRepositories(ctx, ex, RepoScanOptions{MaxFolders: 30000})
+		done <- err
+	}()
+
+	var pg int
+	deadline := time.Now().Add(5 * time.Second)
+	for pg == 0 {
+		for _, e := range psEntries(t) {
+			if e[0] == e[1] && strings.HasPrefix(e[2], "/bin/sh -c ") && strings.Contains(e[2], token) {
+				if v, err := strconv.Atoi(e[1]); err == nil {
+					pg = v
+					break
+				}
+			}
+		}
+		if pg == 0 {
+			if time.Now().After(deadline) {
+				t.Fatal("remote scan shell never appeared")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	cancelAt := time.Now()
+	cancel()
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("FindRepositories did not return within five seconds of cancellation")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled loopback scan: %v, want context.Canceled", err)
+	}
+	waitGroupGone(t, pg, cancelAt.Add(5*time.Second))
 }

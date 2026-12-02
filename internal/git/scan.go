@@ -2,11 +2,11 @@ package git
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
+	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,15 +38,6 @@ const (
 	scanDefaultDepth   = 4
 	scanDefaultRepos   = 500
 	scanDefaultFolders = 20000
-)
-
-// Exit codes of the remote scan script, one per way the starting folder
-// can fail. They are the script's contract with scanSSH; the small numbers
-// leave 1 and 2 to the shell's own failures and 255 to ssh itself.
-const (
-	scanExitNotExist   = 3
-	scanExitPermission = 4
-	scanExitNotFolder  = 5
 )
 
 // FindRepositories scans the folder the executor's Dir names, and the
@@ -132,21 +123,14 @@ func scanSort(paths []string) {
 	})
 }
 
-// scanLocal scans this machine. The folder count that bounds the scan is
-// the count of folders the scan tried to read, the root included, because
-// the remote side cannot tell an unreadable folder apart from an empty
-// one and the two sides must agree.
+// scanLocal scans this machine. A folder counts toward MaxFolders only
+// when it is readable and searchable (entered to read its entries), so
+// unreadable subfolders are skipped without consuming the folder budget or
+// marking the scan truncated, matching the remote script.
 func scanLocal(ctx context.Context, ex *LocalExecutor, maxDepth, maxRepos, maxFolders int) (RepoScan, error) {
-	if !filepath.IsAbs(ex.Dir) {
-		return RepoScan{}, fmt.Errorf("scan: %q is not an absolute path", ex.Dir)
-	}
-	root := filepath.Clean(ex.Dir)
-	st, err := os.Stat(root)
+	root, err := validateLocalFolder(ctx, ex.Dir)
 	if err != nil {
 		return RepoScan{}, fmt.Errorf("scan: %w", err)
-	}
-	if !st.IsDir() {
-		return RepoScan{}, fmt.Errorf("scan: %s exists but is not a folder", root)
 	}
 	if scanHasDotGit(root) {
 		return RepoScan{Root: root, Repos: []string{root}}, nil
@@ -160,7 +144,9 @@ func scanLocal(ctx context.Context, ex *LocalExecutor, maxDepth, maxRepos, maxFo
 }
 
 // scanWalk carries the limits and the running totals of one scan. stop is
-// set the moment a limit is reached, ending the walk with Truncated.
+// set only when another repository or enterable folder exists beyond a
+// limit, so meeting a limit exactly without leaving anything out keeps
+// Truncated false.
 type scanWalk struct {
 	maxDepth   int
 	maxRepos   int
@@ -170,24 +156,12 @@ type scanWalk struct {
 	stop       bool
 }
 
-// limited notes one more folder read and reports whether the scan must
-// stop: the limit is reached the moment the count meets it, even when the
-// entries of exactly that last folder would have finished the scan anyway
-// — a scan at its limit cannot know nothing more follows.
-func (s *scanWalk) limited() bool {
-	s.folders++
-	if s.folders >= s.maxFolders {
-		s.stop = true
-		return true
-	}
-	return false
-}
-
 func (s *scanWalk) addRepo(path string) {
-	s.repos = append(s.repos, path)
 	if len(s.repos) >= s.maxRepos {
 		s.stop = true
+		return
 	}
+	s.repos = append(s.repos, path)
 }
 
 func (s *scanWalk) localDir(ctx context.Context, dir string, depth int) error {
@@ -197,18 +171,40 @@ func (s *scanWalk) localDir(ctx context.Context, dir string, depth int) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if s.limited() {
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		// A folder that cannot be read or entered is skipped, unless it is
-		// the starting folder itself, whose failure the caller reports.
+	// Check both search (x) and read (r) before consuming the folder budget:
+	// an r-- folder lets ReadDir succeed while blocking traversal of its
+	// entries, and an --x folder fails Open; either must be skipped without
+	// counting toward MaxFolders or recursing into untraversable entries.
+	if _, err := os.Stat(scanJoin(dir, ".")); err != nil {
 		if depth == 0 {
 			return fmt.Errorf("scan: %w", err)
 		}
 		return nil
 	}
+	f, err := os.Open(dir)
+	if err != nil {
+		if depth == 0 {
+			return fmt.Errorf("scan: %w", err)
+		}
+		return nil
+	}
+	if s.folders >= s.maxFolders {
+		_ = f.Close()
+		s.stop = true
+		return nil
+	}
+	s.folders++
+	entries, err := f.ReadDir(-1)
+	_ = f.Close()
+	if err != nil {
+		if depth == 0 {
+			return fmt.Errorf("scan: %w", err)
+		}
+		return nil
+	}
+	slices.SortFunc(entries, func(a, b os.DirEntry) int {
+		return strings.Compare(a.Name(), b.Name())
+	})
 	for _, entry := range entries {
 		if s.stop {
 			return nil
@@ -251,51 +247,62 @@ func (s *scanWalk) localDir(ctx context.Context, dir string, depth int) error {
 	return nil
 }
 
-// scanSSH scans the server in one connection: the script walks the tree
-// on the server, prints every repository path NUL-terminated — names can
-// hold newlines, so nothing line-based can carry them — and ends with the
-// starting folder's logical path and the truncation flag, each terminated
-// the same. The stream is therefore: the repository paths in scan order,
-// then the root, then "1" when a limit ended the scan or "0" when it
-// finished. A path is absolute and the flag is one digit, so the fields
-// cannot be mistaken for one another.
+// runScanShell runs the remote scan script under /bin/sh with remote
+// process-group cancellation so canceling ctx ends the server's walk right
+// away instead of leaving it running to MaxFolders.
+func runScanShell(ctx context.Context, ex *SSHExecutor, script string) ([]byte, error) {
+	if err := ex.Validate(); err != nil {
+		return nil, err
+	}
+	prog := ex.SSH
+	if prog == "" {
+		prog = sshProgram()
+	}
+	remote := remoteShellCommand(pgidPrefix + script)
+	cmd := exec.CommandContext(ctx, prog, ex.SSHArgs(remote)...)
+	cmd.Env = ex.env()
+	pw := newPgidWriter()
+	cancel := func(c *exec.Cmd) {
+		configureShellCancel(c)
+		configureSSHCancel(c, ex, pw)
+	}
+	return ex.runContext(ctx, cmd, nil, []string{"ssh"}, nil, pw, cancel)
+}
+
+// scanSSH scans the server in one connection: the shared folder prologue
+// prints the status and starting folder's logical path NUL-terminated,
+// then the script prints every repository path NUL-terminated — names can
+// hold newlines, so nothing line-based can carry them — and ends with "1"
+// when a limit ended the scan or "0" when it finished, also NUL-terminated.
 func scanSSH(ctx context.Context, ex *SSHExecutor, maxDepth, maxRepos, maxFolders int) (RepoScan, error) {
-	out, err := ex.RunShell(ctx, scanScript(ex.Dir, maxDepth, maxRepos, maxFolders))
+	if err := ctx.Err(); err != nil {
+		return RepoScan{}, err
+	}
+	out, err := runScanShell(ctx, ex, scanScript(ex.Dir, maxDepth, maxRepos, maxFolders))
 	if err != nil {
 		if ctx.Err() != nil {
 			return RepoScan{}, ctx.Err()
 		}
-		var ge *Error
-		if errors.As(err, &ge) {
-			switch ge.ExitCode {
-			case scanExitNotExist:
-				return RepoScan{}, fmt.Errorf("scan: %s: %w", ex.Dir, fs.ErrNotExist)
-			case scanExitPermission:
-				return RepoScan{}, fmt.Errorf("scan: %s: %w", ex.Dir, fs.ErrPermission)
-			case scanExitNotFolder:
-				return RepoScan{}, fmt.Errorf("scan: %s exists but is not a folder", ex.Dir)
-			}
-		}
 		return RepoScan{}, err
 	}
-	return scanParse(string(out))
+	return scanParse(out, ex.Dir)
 }
 
-func scanParse(out string) (RepoScan, error) {
-	fields := strings.Split(out, "\x00")
-	if len(fields) < 3 || fields[len(fields)-1] != "" {
+func scanParse(out []byte, dir string) (RepoScan, error) {
+	root, rest, err := parseRemoteFolderHeader(out, dir, "repository scan")
+	if err != nil {
+		return RepoScan{}, fmt.Errorf("scan: %w", err)
+	}
+	if len(rest) < 1 {
 		return RepoScan{}, fmt.Errorf("scan: the server answered with a truncated stream")
 	}
-	flag := fields[len(fields)-2]
+	flag := string(rest[len(rest)-1])
 	if flag != "0" && flag != "1" {
 		return RepoScan{}, fmt.Errorf("scan: the server answered with a bad truncation flag %q", flag)
 	}
-	root := fields[len(fields)-3]
-	if !strings.HasPrefix(root, "/") {
-		return RepoScan{}, fmt.Errorf("scan: the server answered with a root that is not absolute: %q", root)
-	}
 	var repos []string
-	for _, p := range fields[:len(fields)-3] {
+	for _, field := range rest[:len(rest)-1] {
+		p := string(field)
 		if !strings.HasPrefix(p, "/") {
 			return RepoScan{}, fmt.Errorf("scan: the server answered with a path that is not absolute: %q", p)
 		}
@@ -307,64 +314,53 @@ func scanParse(out string) (RepoScan, error) {
 
 // scanScript is the POSIX sh program the server runs. It uses nothing
 // beyond what BusyBox carries: test, cd, printf, globbing and arithmetic.
-// The glob never matches names starting with a dot, which is exactly the
-// hidden-folder rule; links fail the -d test once -L names them, so they
-// are never followed; an unreadable folder globs to nothing and is left
-// behind. Entries expand in byte order under LC_ALL=C, matching the
-// sorted order os.ReadDir returns on this machine, so both sides meet
-// their limits at the same folder.
+// The script is written on a single line without "!" so that remoteShellCommand
+// passes cleanly through non-POSIX login shells such as csh, tcsh and fish
+// before exec'ing /bin/sh. The glob never matches names starting with a
+// dot, which is exactly the hidden-folder rule; links are rejected by -L
+// before -d; unreadable or unsearchable subfolders return before counting
+// toward MaxFolders or globbing. Entries expand in byte order under
+// LC_ALL=C, matching the sorted order scanLocal walks, so both sides meet
+// their limits at the exact same entry. scan_prefix and scan_child are
+// never read after the recursive scan call, while $2 is a positional
+// parameter local to each invocation.
 func scanScript(dir string, maxDepth, maxRepos, maxFolders int) string {
-	rp := RemotePath(dir)
 	var b strings.Builder
-	b.WriteString("LC_ALL=C\nexport LC_ALL\n")
-	if !strings.HasPrefix(dir, "/") && dir != "~" && !strings.HasPrefix(dir, "~/") {
-		// A relative path means one under the login directory. sshd starts
-		// the shell there, but nothing promises it, so the script goes
-		// itself: the checks below and the final cd must not depend on
-		// wherever the connection happened to start.
-		fmt.Fprintf(&b, "cd || { echo 'scan: cannot enter the login directory' >&2; exit %d; }\n", scanExitPermission)
-	}
-	// The starting folder's own failures are the scan's errors, one exit
-	// code each; a folder met deeper down is only skipped.
-	fmt.Fprintf(&b, "if [ -e %s ]; then :; else echo 'scan: the folder does not exist' >&2; exit %d; fi\n", rp, scanExitNotExist)
-	fmt.Fprintf(&b, "if [ -d %s ]; then :; else echo 'scan: not a folder' >&2; exit %d; fi\n", rp, scanExitNotFolder)
-	fmt.Fprintf(&b, "if [ -r %s ] && [ -x %s ]; then :; else echo 'scan: the folder cannot be read' >&2; exit %d; fi\n", rp, rp, scanExitPermission)
-	fmt.Fprintf(&b, "cd %s || { echo 'scan: cannot enter the folder' >&2; exit %d; }\n", rp, scanExitPermission)
-	b.WriteString("scan_root=$PWD\n")
-	fmt.Fprintf(&b, "scan_maxdepth=%s\nscan_maxrepos=%s\nscan_maxfolders=%s\n",
+	b.WriteString("LC_ALL=C; export LC_ALL; ")
+	b.WriteString(remoteFolderEnterScript(dir))
+	b.WriteString("scan_root=$PWD; ")
+	fmt.Fprintf(&b, "scan_maxdepth=%s; scan_maxrepos=%s; scan_maxfolders=%s; ",
 		strconv.Itoa(maxDepth), strconv.Itoa(maxRepos), strconv.Itoa(maxFolders))
-	b.WriteString(`scan_count=0
-scan_rcount=0
-scan_stop=0
-scan() {
-  if [ "$scan_stop" = 1 ]; then return; fi
-  scan_count=$((scan_count + 1))
-  if [ "$scan_count" -ge "$scan_maxfolders" ]; then scan_stop=1; return; fi
-  for scan_child in "$1"/*; do
-    if [ "$scan_stop" = 1 ]; then return; fi
-    if [ -d "$scan_child" ] && [ ! -L "$scan_child" ]; then
-      if [ -d "$scan_child/.git" ] || [ -f "$scan_child/.git" ]; then
-        printf '%s\000' "$scan_child"
-        scan_rcount=$((scan_rcount + 1))
-        if [ "$scan_rcount" -ge "$scan_maxrepos" ]; then scan_stop=1; return; fi
-      elif [ "$(($2 + 1))" -lt "$scan_maxdepth" ]; then
-        scan "$scan_child" "$(($2 + 1))"
-      fi
-    fi
-  done
-}
-`)
+	b.WriteString("scan_count=0; scan_rcount=0; scan_stop=0; ")
+	b.WriteString("scan() { " +
+		"if [ \"$scan_stop\" = 1 ]; then return; fi; " +
+		"if [ -r \"$1\" ] && [ -x \"$1\" ]; then :; else return; fi; " +
+		"if [ \"$scan_count\" -ge \"$scan_maxfolders\" ]; then scan_stop=1; return; fi; " +
+		"scan_count=$((scan_count + 1)); " +
+		"scan_prefix=$1; if [ \"$scan_prefix\" = / ]; then scan_prefix=\"\"; fi; " +
+		"for scan_child in \"$scan_prefix\"/*; do " +
+		"if [ \"$scan_stop\" = 1 ]; then return; fi; " +
+		"if [ -L \"$scan_child\" ]; then :; " +
+		"elif [ -d \"$scan_child\" ]; then " +
+		"if [ -d \"$scan_child/.git\" ] || [ -f \"$scan_child/.git\" ]; then " +
+		"if [ \"$scan_rcount\" -ge \"$scan_maxrepos\" ]; then scan_stop=1; return; fi; " +
+		"printf '%s\\000' \"$scan_child\"; " +
+		"scan_rcount=$((scan_rcount + 1)); " +
+		"elif [ \"$(($2 + 1))\" -lt \"$scan_maxdepth\" ]; then " +
+		"scan \"$scan_child\" \"$(($2 + 1))\"; " +
+		"fi; " +
+		"fi; " +
+		"done; " +
+		"}; ")
 	// A starting folder that is itself a repository is the whole result;
 	// nothing below it is looked at. The scan runs from inside the folder
 	// so that the logical working directory is the root the app shows.
-	b.WriteString(`if [ -d .git ] || [ -f .git ]; then
-  printf '%s\000' "$scan_root"
-else
-  scan "$scan_root" 0
-fi
-printf '%s\000' "$scan_root"
-if [ "$scan_stop" = 1 ]; then printf '1\000'; else printf '0\000'; fi
-exit 0
-`)
+	b.WriteString("if [ -d .git ] || [ -f .git ]; then " +
+		"printf '%s\\000' \"$scan_root\"; " +
+		"else " +
+		"scan \"$scan_root\" 0; " +
+		"fi; " +
+		"if [ \"$scan_stop\" = 1 ]; then printf '1\\000'; else printf '0\\000'; fi; " +
+		"exit 0")
 	return b.String()
 }
