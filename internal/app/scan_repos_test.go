@@ -401,6 +401,9 @@ func TestScanReposAddUsesTopLevelResolution(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 
+	if !h.ui.HasText("Added 1 repository.") {
+		t.Fatalf("the singular added toast is missing; texts=%q", h.ui.Texts())
+	}
 	want := filepath.Join(real, "one")
 	found := false
 	for _, r := range h.store.Repos() {
