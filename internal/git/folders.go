@@ -1,0 +1,208 @@
+package git
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// folderListMax bounds the folder names one listing returns and, on a
+// server, the names it sends: at most one more, so the sender can tell a
+// full listing from a cut one.
+const folderListMax = 5000
+
+// ErrNotAFolder says the path of a folder listing exists but is not a
+// folder.
+var ErrNotAFolder = errors.New("the path is not a folder")
+
+// FolderList is the content of one folder, for browsing a machine or a
+// server for a place to put a repository. Whether any folder is a
+// repository is not part of it.
+type FolderList struct {
+	// Path is the absolute path of the listed folder. On a server it is
+	// the logical path: symbolic links on the way are not resolved.
+	Path string
+	// Folders are the names of the subfolders, without their path, sorted
+	// case-insensitively with the exact spelling breaking ties.
+	Folders []string
+	// Truncated says the folder held more than Folders shows.
+	Truncated bool
+}
+
+// ListFolders lists the subfolders of the executor's Dir on this machine or
+// on its server. Hidden subfolders and symbolic links to folders count;
+// plain files, links to files and dangling links do not. Names are returned
+// exactly as they are — spaces, quotes, newlines and non-ASCII letters
+// survive — and at most folderListMax come back, with Truncated set when
+// the folder holds more.
+//
+// A missing folder is an fs.ErrNotExist error, one that cannot be entered
+// or read is fs.ErrPermission, and a path that exists but is not a folder
+// is ErrNotAFolder, the same on both sides. Anything else, a broken
+// connection or a canceled context, comes back as it happened.
+func ListFolders(ctx context.Context, ex Executor) (FolderList, error) {
+	switch e := ex.(type) {
+	case *LocalExecutor:
+		return listLocalFolders(ctx, e.Dir)
+	case *SSHExecutor:
+		return listRemoteFolders(ctx, e)
+	}
+	return FolderList{}, fmt.Errorf("cannot list folders with executor %T", ex)
+}
+
+// listLocalFolders lists Dir on this machine. Dir must be absolute: a
+// relative path of a process-wide working directory is never what the
+// caller browsed to.
+func listLocalFolders(ctx context.Context, dir string) (FolderList, error) {
+	if !filepath.IsAbs(dir) {
+		return FolderList{}, fmt.Errorf("the folder %q is not an absolute path", dir)
+	}
+	if err := ctx.Err(); err != nil {
+		return FolderList{}, err
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return FolderList{}, err
+	}
+	if !info.IsDir() {
+		return FolderList{}, fmt.Errorf("%w: %s", ErrNotAFolder, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return FolderList{}, err
+	}
+	var names []string
+	var unreadable error
+	for _, entry := range entries {
+		if len(names) > folderListMax {
+			break
+		}
+		info, err := os.Stat(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			// An entry that vanished is skipped; one that cannot be
+			// inspected at all means the folder cannot really be read.
+			if errors.Is(err, fs.ErrPermission) {
+				unreadable = err
+			}
+			continue
+		}
+		if info.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) == 0 && unreadable != nil {
+		return FolderList{}, unreadable
+	}
+	return folderList(filepath.Clean(dir), names), nil
+}
+
+// listRemoteFolders lists Dir on the server in one connection. The script
+// is POSIX sh and needs nothing a BusyBox server lacks — no git, no find,
+// no ls -0: the shell's own glob and test builtin do the work, and printf's
+// NUL keeps names with newlines apart.
+func listRemoteFolders(ctx context.Context, e *SSHExecutor) (FolderList, error) {
+	out, err := e.RunShell(ctx, folderListScript(e.Dir))
+	if err != nil {
+		return FolderList{}, err
+	}
+	fields := bytes.Split(out, []byte{0})
+	if len(fields) < 2 {
+		return FolderList{}, fmt.Errorf("the server answered %q to the folder listing of %s", printableAnswer(out), e.Dir)
+	}
+	switch status := string(fields[0]); status {
+	case "NOTEXIST":
+		return FolderList{}, fmt.Errorf("%w: %s", fs.ErrNotExist, e.Dir)
+	case "NOTDIR":
+		return FolderList{}, fmt.Errorf("%w: %s", ErrNotAFolder, e.Dir)
+	case "PERM":
+		return FolderList{}, fmt.Errorf("%w: %s", fs.ErrPermission, e.Dir)
+	case "ERROR":
+		return FolderList{}, fmt.Errorf("the folder %s could not be opened", e.Dir)
+	case "OK":
+	default:
+		return FolderList{}, fmt.Errorf("the server answered %q to the folder listing of %s", printableAnswer(out), e.Dir)
+	}
+	// The answer is status, path and the names, each closed by a NUL;
+	// what follows the last NUL is empty. Anything else means the bytes
+	// were cut or the server could not print NULs at all.
+	if len(fields) < 3 || len(fields[len(fields)-1]) != 0 {
+		return FolderList{}, fmt.Errorf("the server's answer to the folder listing of %s was cut short", e.Dir)
+	}
+	dir := strings.TrimSuffix(string(fields[1]), "\n")
+	if dir == "" || !strings.HasPrefix(dir, "/") {
+		return FolderList{}, fmt.Errorf("the server reported no absolute path for %s", e.Dir)
+	}
+	var names []string
+	for _, field := range fields[2 : len(fields)-1] {
+		if len(field) == 0 {
+			return FolderList{}, fmt.Errorf("the server's answer to the folder listing of %s was cut short", e.Dir)
+		}
+		names = append(names, string(field))
+	}
+	return folderList(dir, names), nil
+}
+
+// printableAnswer abbreviates a corrupt server answer for the error without
+// spreading its control characters.
+func printableAnswer(out []byte) string {
+	s := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, string(out))
+	if len(s) > 80 {
+		s = s[:80] + "…"
+	}
+	return s
+}
+
+// folderList sorts the names and cuts them at folderListMax. Both sides
+// collect at most one name more than that, so a longer list always means
+// the folder held more.
+func folderList(dir string, names []string) FolderList {
+	slices.SortFunc(names, func(a, b string) int {
+		if c := strings.Compare(strings.ToLower(a), strings.ToLower(b)); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	})
+	list := FolderList{Path: dir, Folders: names}
+	if len(names) > folderListMax {
+		list.Folders = names[:folderListMax]
+		list.Truncated = true
+	}
+	return list
+}
+
+// folderListScript is the POSIX sh script one folder listing runs on the
+// server. It answers on standard output as NUL-closed fields: an error
+// status alone, or OK, the logical path of the folder and the name of every
+// subfolder, stopping one past folderListMax. Test's -e follows symbolic
+// links, so a link to a folder is a folder and a dangling one is nothing.
+// The glob covers hidden names but never . or .., and an unmatched glob
+// stays literal, which -d then correctly denies.
+func folderListScript(dir string) string {
+	p := RemotePath(dir)
+	return "if [ ! -e " + p + " ]; then printf 'NOTEXIST\\0'; exit 0; fi\n" +
+		"if [ ! -d " + p + " ]; then printf 'NOTDIR\\0'; exit 0; fi\n" +
+		"if [ ! -r " + p + " ] || [ ! -x " + p + " ]; then printf 'PERM\\0'; exit 0; fi\n" +
+		"if ! cd " + p + " 2>/dev/null; then printf 'ERROR\\0'; exit 0; fi\n" +
+		"printf 'OK\\0%s\\0' \"$(pwd -L)\"\n" +
+		"n=0\n" +
+		"for f in * .[!.]* ..?*; do\n" +
+		"  if [ -d \"$f\" ]; then\n" +
+		"    n=$((n + 1))\n" +
+		"    if [ \"$n\" -gt " + strconv.Itoa(folderListMax+1) + " ]; then break; fi\n" +
+		"    printf '%s\\0' \"$f\"\n" +
+		"  fi\n" +
+		"done\n" +
+		"exit 0\n"
+}
