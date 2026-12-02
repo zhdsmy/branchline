@@ -26,15 +26,20 @@ func TestConfiguredLinuxFileHistory(t *testing.T) {
 	srv.WriteFile(t, repo.Path, oldPath, []byte("l1\nl2\n"))
 	srv.RunGit(t, repo.Path, "add", "--", oldPath)
 	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "create 说明 one")
+	cCreate := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
 	srv.WriteFile(t, repo.Path, oldPath, []byte("l1\nl2\nl3\n"))
 	srv.RunGit(t, repo.Path, "add", "--", oldPath)
 	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "extend 说明 one")
+	cExtendOld := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
 	srv.RunGit(t, repo.Path, "mv", "--", oldPath, newPath)
 	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "rename 说明 one to two")
 	rename := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
 	srv.WriteFile(t, repo.Path, newPath, []byte("l1\nl2\nl3\nl4\n"))
 	srv.RunGit(t, repo.Path, "add", "--", newPath)
 	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "extend 说明 two")
+	cExtendNew := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
+
+	constructedHashes := []string{cExtendNew, rename, cExtendOld, cCreate}
 
 	// The oracle: the server's own git log --follow of the file at its
 	// current name, hash and subject per line.
@@ -44,6 +49,9 @@ func TestConfiguredLinuxFileHistory(t *testing.T) {
 		hash, subject, _ := strings.Cut(line, "\x00")
 		wantHashes = append(wantHashes, hash)
 		wantSubjects = append(wantSubjects, subject)
+	}
+	if !slices.Equal(wantHashes, constructedHashes) {
+		t.Fatalf("fixture: server's git log --follow hashes = %q, want constructed %q", wantHashes, constructedHashes)
 	}
 	if len(wantSubjects) != 4 {
 		t.Fatalf("fixture: server's git log --follow subjects = %q, want exactly the four of the file", wantSubjects)
@@ -113,16 +121,34 @@ func TestConfiguredLinuxFileHistory(t *testing.T) {
 		}
 	}
 
-	// The rename commit's diff reads as a rename: no line added or removed.
+	// The rename commit's diff reads as a rename: no error, and no line added or removed.
 	if err := h.ui.Click(fileCommitRowLabel(rename, "rename 说明 one to two")); err != nil {
 		t.Fatalf("click rename file commit row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
+	if st.diff.err != nil {
+		t.Fatalf("SSH diff of the pure rename failed: %v", st.diff.err)
+	}
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); len(ins) != 0 {
 		t.Fatalf("SSH diff of the pure rename shows %q added lines, want none", ins)
 	}
 	if del := diffAccessLines(h.ui, ui.RoleDeletion); len(del) != 0 {
 		t.Fatalf("SSH diff of the pure rename shows %q deleted lines, want none", del)
+	}
+
+	// Pre-rename modification diffed at its old path shows only the line it added.
+	if err := h.ui.Click(fileCommitRowLabel(cExtendOld, "extend 说明 one")); err != nil {
+		t.Fatalf("click extend 说明 one file commit row: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if st.diff.err != nil {
+		t.Fatalf("SSH diff of pre-rename edit failed: %v", st.diff.err)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Equal(ins, []string{"l3"}) {
+		t.Fatalf("SSH diff of pre-rename edit insertions = %q, want [l3]", ins)
+	}
+	if del := diffAccessLines(h.ui, ui.RoleDeletion); len(del) != 0 {
+		t.Fatalf("SSH diff of pre-rename edit deletions = %q, want none", del)
 	}
 
 	// The oldest commit diffed at its old path shows the file's original
@@ -132,16 +158,28 @@ func TestConfiguredLinuxFileHistory(t *testing.T) {
 		t.Fatalf("click create 说明 one file commit row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "l1") || !slices.Contains(ins, "l2") {
-		t.Fatalf("SSH diff of the pre-rename commit insertions = %q, want the original lines l1 and l2", ins)
+	if st.diff.err != nil {
+		t.Fatalf("SSH diff of pre-rename create failed: %v", st.diff.err)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Equal(ins, []string{"l1", "l2"}) {
+		t.Fatalf("SSH diff of the pre-rename commit insertions = %q, want [l1 l2]", ins)
+	}
+	if del := diffAccessLines(h.ui, ui.RoleDeletion); len(del) != 0 {
+		t.Fatalf("SSH diff of the pre-rename commit deletions = %q, want none", del)
 	}
 	newest := st.histCommits[0]
 	if err := h.ui.Click(fileCommitRowLabel(newest.Hash, "extend 说明 two")); err != nil {
 		t.Fatalf("click extend 说明 two file commit row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "l4") {
-		t.Fatalf("SSH diff of the newest commit insertions = %q, want the added line l4", ins)
+	if st.diff.err != nil {
+		t.Fatalf("SSH diff of newest commit failed: %v", st.diff.err)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Equal(ins, []string{"l4"}) {
+		t.Fatalf("SSH diff of the newest commit insertions = %q, want [l4]", ins)
+	}
+	if del := diffAccessLines(h.ui, ui.RoleDeletion); len(del) != 0 {
+		t.Fatalf("SSH diff of the newest commit deletions = %q, want none", del)
 	}
 	if row, ok := h.ui.AccessByRole(ui.RoleListItem, fileCommitRowLabel(newest.Hash, "extend 说明 two")); !ok || !row.Selected {
 		t.Fatalf("SSH selected file commit row access = %+v (found=%v), want Selected=true", row, ok)

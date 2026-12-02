@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,11 +11,11 @@ import (
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
-// cldlServerIndexBlob is the blob hash of path in the index of the server
-// repository, "" when the path is not in the index.
-func cldlServerIndexBlob(t *testing.T, srv *sshtest.Target, dir, rel string) string {
+// cldlServerBlob returns the blob hash resolved by rev-parse for spec
+// (for example ":a.txt" for the index or "<rev>:a.txt" for a commit).
+func cldlServerBlob(t *testing.T, srv *sshtest.Target, dir, spec string) string {
 	t.Helper()
-	return strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "--verify", "--quiet", ":"+rel))
+	return strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "--verify", "--quiet", spec))
 }
 
 // cldlServerBlobHash hashes content as a blob the server's own way, so a
@@ -27,18 +28,11 @@ func cldlServerBlobHash(t *testing.T, srv *sshtest.Target, dir string, content [
 	return strings.TrimSpace(string(out))
 }
 
-// cldlServerCommitBlob is the blob hash of path in rev of the server
-// repository, "" when rev does not carry it.
-func cldlServerCommitBlob(t *testing.T, srv *sshtest.Target, dir, rev, rel string) string {
-	t.Helper()
-	return strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "--verify", "--quiet", rev+":"+rel))
-}
-
-// cldlServerFileHash hashes the exact bytes of the file rel in the server
-// repository's working tree as a blob.
+// cldlServerFileHash hashes the exact raw bytes of the file rel in the server
+// repository's working tree as a blob without applying filters.
 func cldlServerFileHash(t *testing.T, srv *sshtest.Target, dir, rel string) string {
 	t.Helper()
-	return strings.TrimSpace(srv.RunGit(t, dir, "hash-object", "--", rel))
+	return strings.TrimSpace(srv.RunGit(t, dir, "hash-object", "--no-filters", "--", rel))
 }
 
 // Staging and discarding by lines on a configured Linux SSH container
@@ -51,13 +45,27 @@ func cldlServerFileHash(t *testing.T, srv *sshtest.Target, dir, rel string) stri
 func TestConfiguredLinuxDiffLines(t *testing.T) {
 	repo, srv := configuredLinuxRepo(t)
 
-	// a.txt is a committed seven-line file; the working tree then edits the
-	// third line and adds a fourth.
+	// a.txt is a committed seven-line file; keep.txt is a second committed
+	// file modified in the working tree so every action proves it leaves
+	// unrelated files untouched in both working tree and index.
 	srv.WriteFile(t, repo.Path, "a.txt", []byte("one\ntwo\nthree\nfour\nfive\nsix\nseven\n"))
-	srv.RunGit(t, repo.Path, "add", "--", "a.txt")
+	srv.WriteFile(t, repo.Path, "keep.txt", []byte("keep v1\n"))
+	srv.RunGit(t, repo.Path, "add", "--", "a.txt", "keep.txt")
 	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "seven lines")
-	committedBlob := cldlServerCommitBlob(t, srv, repo.Path, "HEAD", "a.txt")
+	committedBlob := cldlServerBlob(t, srv, repo.Path, "HEAD:a.txt")
+	keepBlob := cldlServerBlob(t, srv, repo.Path, "HEAD:keep.txt")
 	srv.WriteFile(t, repo.Path, "a.txt", []byte("one\ntwo\nTHREE\nfour-NEW\nfive\nsix\nseven\n"))
+	srv.WriteFile(t, repo.Path, "keep.txt", []byte("keep dirty\n"))
+
+	assertKeepUntouched := func(phase string) {
+		t.Helper()
+		if got := string(srv.ReadFile(t, repo.Path, "keep.txt")); got != "keep dirty\n" {
+			t.Fatalf("server worktree keep.txt changed by %s: %q", phase, got)
+		}
+		if got := cldlServerBlob(t, srv, repo.Path, ":keep.txt"); got != keepBlob {
+			t.Fatalf("server index keep.txt changed by %s: %q, want %q", phase, got, keepBlob)
+		}
+	}
 
 	h := newTestApp(t)
 	openSSHRepoThroughSwitcher(t, h, repo)
@@ -77,15 +85,23 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 		t.Fatalf("SSH stage lines action error: %v", err)
 	}
 	wantBlob := cldlServerBlobHash(t, srv, repo.Path, []byte("one\ntwo\nTHREE\nthree\nfour\nfive\nsix\nseven\n"))
-	if got := cldlServerIndexBlob(t, srv, repo.Path, "a.txt"); got != wantBlob {
+	if got := cldlServerBlob(t, srv, repo.Path, ":a.txt"); got != wantBlob {
 		t.Fatalf("server index blob of a.txt after staging one line = %q, want %q (only THREE staged)", got, wantBlob)
 	}
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")); got != "a.txt" {
 		t.Fatalf("server staged files after staging one line = %q, want exactly a.txt", got)
 	}
+	cachedPatch := srv.RunGit(t, repo.Path, "diff", "--cached", "--", "a.txt")
+	if ins := clcpDiffContentLines(cachedPatch, '+'); !slices.Equal(ins, []string{"THREE"}) {
+		t.Fatalf("server git diff --cached added lines = %q, want [THREE]", ins)
+	}
+	if del := clcpDiffContentLines(cachedPatch, '-'); len(del) != 0 {
+		t.Fatalf("server git diff --cached removed lines = %q, want none", del)
+	}
 	if got := string(srv.ReadFile(t, repo.Path, "a.txt")); got != "one\ntwo\nTHREE\nfour-NEW\nfive\nsix\nseven\n" {
 		t.Fatalf("server worktree a.txt changed by staging lines: %q", got)
 	}
+	assertKeepUntouched("staging lines")
 
 	// Unstage the hunk over SSH: the index returns to the committed state
 	// byte for byte.
@@ -99,15 +115,16 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("SSH unstage hunk action error: %v", err)
 	}
-	if got := cldlServerIndexBlob(t, srv, repo.Path, "a.txt"); got != committedBlob {
+	if got := cldlServerBlob(t, srv, repo.Path, ":a.txt"); got != committedBlob {
 		t.Fatalf("server index blob of a.txt after unstaging the hunk = %q, want the committed %q", got, committedBlob)
 	}
-	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")); got != "" {
-		t.Fatalf("server staged files after unstaging the hunk = %q, want none", got)
+	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached")); got != "" {
+		t.Fatalf("server git diff --cached after unstaging the hunk = %q, want empty", got)
 	}
 	if got := string(srv.ReadFile(t, repo.Path, "a.txt")); got != "one\ntwo\nTHREE\nfour-NEW\nfive\nsix\nseven\n" {
 		t.Fatalf("server worktree a.txt changed by unstaging the hunk: %q", got)
 	}
+	assertKeepUntouched("unstaging hunk")
 
 	// Discard Lines asks first: Cancel writes nothing on the server.
 	mustClick(t, h, "Unstaged a.txt")
@@ -127,9 +144,13 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 	if got := string(srv.ReadFile(t, repo.Path, "a.txt")); got != "one\ntwo\nTHREE\nfour-NEW\nfive\nsix\nseven\n" {
 		t.Fatalf("server worktree a.txt changed by the canceled discard: %q", got)
 	}
-	if got := cldlServerIndexBlob(t, srv, repo.Path, "a.txt"); got != committedBlob {
+	if got := cldlServerBlob(t, srv, repo.Path, ":a.txt"); got != committedBlob {
 		t.Fatalf("server index changed by the canceled discard: %q, want %q", got, committedBlob)
 	}
+	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached")); got != "" {
+		t.Fatalf("server git diff --cached changed by canceled discard: %q", got)
+	}
+	assertKeepUntouched("canceled discard")
 
 	// Confirming discards exactly the selected line: THREE leaves the
 	// working tree, the other edited line stays, and the index never moves.
@@ -147,9 +168,13 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 	if got, want := string(srv.ReadFile(t, repo.Path, "a.txt")), "one\ntwo\nfour-NEW\nfive\nsix\nseven\n"; got != want {
 		t.Fatalf("server worktree a.txt after discarding one line =\n%q\nwant\n%q", got, want)
 	}
-	if got := cldlServerIndexBlob(t, srv, repo.Path, "a.txt"); got != committedBlob {
+	if got := cldlServerBlob(t, srv, repo.Path, ":a.txt"); got != committedBlob {
 		t.Fatalf("server index moved by the confirmed discard: %q, want %q", got, committedBlob)
 	}
+	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached")); got != "" {
+		t.Fatalf("server git diff --cached moved by confirmed discard: %q", got)
+	}
+	assertKeepUntouched("confirmed discard")
 
 	// Two selected lines of an untracked file stage alone: the index gains
 	// exactly them, the rest of the file stays untracked work.
@@ -162,14 +187,27 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 	clickDiffLineGutter(t, h, ui.RoleInsertion, "alpha", false)
 	clickDiffLineGutter(t, h, ui.RoleInsertion, "beta", true)
 	hoverDiffLine(t, h, ui.RoleInsertion, "alpha", true)
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Discard Lines"); ok {
+		t.Fatal("untracked file shows a Discard Lines button")
+	}
 	mustClick(t, h, "Stage Lines")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("SSH stage lines of untracked file action error: %v", err)
 	}
 	wantNew := cldlServerBlobHash(t, srv, repo.Path, []byte("alpha\nbeta\n"))
-	if got := cldlServerIndexBlob(t, srv, repo.Path, "new.txt"); got != wantNew {
+	if got := cldlServerBlob(t, srv, repo.Path, ":new.txt"); got != wantNew {
 		t.Fatalf("server index blob of new.txt = %q, want %q (only alpha and beta staged)", got, wantNew)
+	}
+	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")); got != "new.txt" {
+		t.Fatalf("server staged files after staging untracked lines = %q, want exactly new.txt", got)
+	}
+	newPatch := srv.RunGit(t, repo.Path, "diff", "--cached", "--", "new.txt")
+	if ins := clcpDiffContentLines(newPatch, '+'); !slices.Equal(ins, []string{"alpha", "beta"}) {
+		t.Fatalf("server git diff --cached for new.txt added lines = %q, want [alpha beta]", ins)
+	}
+	if del := clcpDiffContentLines(newPatch, '-'); len(del) != 0 {
+		t.Fatalf("server git diff --cached for new.txt removed lines = %q, want none", del)
 	}
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "status", "--porcelain", "--", "new.txt")); got != "AM new.txt" {
 		t.Fatalf("server status of new.txt after staging two lines = %q, want added-and-modified", got)
@@ -177,4 +215,5 @@ func TestConfiguredLinuxDiffLines(t *testing.T) {
 	if got := string(srv.ReadFile(t, repo.Path, "new.txt")); got != "alpha\nbeta\ngamma\n" {
 		t.Fatalf("server worktree new.txt changed by staging lines: %q", got)
 	}
+	assertKeepUntouched("staging untracked lines")
 }

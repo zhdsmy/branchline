@@ -85,17 +85,34 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 		scriptDir := srv.TempDir(t, "filter-scripts")
 		cleanLog := scriptDir + "/clean.log"
 
-		srv.RunShell(t, "cat > "+git.ShellQuote(scriptDir+"/filter-clean.sh")+" <<'EOF'\n#!/bin/sh\necho ran >> "+scriptDir+"/clean.log\nexec cat\nEOF\nchmod +x "+git.ShellQuote(scriptDir+"/filter-clean.sh"))
-		srv.RunGit(t, repoDir, "config", "filter.x.clean", "sh "+scriptDir+"/filter-clean.sh")
+		filterScript := clunWriteExecutable(t, srv, scriptDir, "filter-clean.sh",
+			"#!/bin/sh\necho ran >> "+git.ShellQuote(cleanLog)+"\nexec cat\n")
+		srv.RunGit(t, repoDir, "config", "filter.x.clean", "sh "+git.ShellQuote(filterScript))
 		srv.WriteFile(t, repoDir, ".gitattributes", []byte("*.txt filter=x\n"))
 		srv.WriteFile(t, repoDir, "f.txt", []byte("hello\n"))
 		srv.RunGit(t, repoDir, "add", ".gitattributes", "f.txt")
 		srv.RunGit(t, repoDir, "commit", "-q", "-m", "filter setup")
+		// Remove the log written during add/commit, rewrite f.txt with a
+		// same-length edit ("HELLO\n" vs "hello\n") and a stale mtime: keeping
+		// the byte size equal avoids Git 2.54's size-mismatch fast path while
+		// the content and mtime change force both the guarded read and the
+		// unguarded control to hash f.txt through its clean-filter path.
+		srv.WriteFile(t, repoDir, "f.txt", []byte("HELLO\n"))
 		srv.RunShell(t, "rm -f "+git.ShellQuote(cleanLog)+" && touch -t 202001010000 "+git.ShellQuote(repoDir+"/f.txt"))
 
 		repo := srv.Repo(t, repoDir)
-		if _, err := repo.StatusOpts(false); err != nil {
+		st, err := repo.StatusOpts(false)
+		if err != nil {
 			t.Fatalf("SSH status read: %v", err)
+		}
+		found := false
+		for _, f := range st.Unstaged {
+			if f.Path == "f.txt" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("modified f.txt missing in passive StatusOpts over SSH: %+v", st.Unstaged)
 		}
 		if clunPathExists(t, srv, cleanLog) {
 			t.Fatal("the server's own clean filter ran on a passive status read over SSH")
@@ -112,7 +129,10 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 	// A branch whose upstream is named like the --upload-pack option is
 	// fast-forwarded as the refspec it is: the name behind the separator
 	// reaches git fetch as a reference, the branch moves to the upstream's
-	// commit, and the script the option value would name never runs.
+	// commit, and the script the option value would name never runs. The
+	// trailing semicolon keeps the ref valid while making an unguarded
+	// git fetch execute the script before the refspec suffix, so the
+	// control proves the trap is live on the server.
 	t.Run("upload-pack", func(t *testing.T) {
 		srv := sshtest.ConfiguredLinux(t)
 		repoDir := srv.InitRepo(t, "untrusted-uploadpack")
@@ -126,7 +146,7 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 		ahead := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD"))
 		base := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD~1"))
 
-		upstream := "--upload-pack=" + script
+		upstream := "--upload-pack=" + script + ";"
 		srv.RunGit(t, repoDir, "update-ref", "refs/heads/"+upstream, ahead)
 		srv.RunGit(t, repoDir, "update-ref", "refs/heads/mine", base)
 
@@ -143,6 +163,17 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 		}
 		if clunPathExists(t, srv, marker) {
 			t.Fatal("the --upload-pack program ran on the server: the upstream name was read as the option, not the refspec")
+		}
+
+		// Control: without the "--" separator, git fetch interprets the
+		// same refspec argument as --upload-pack and runs the script on the
+		// server, proving the trap is live.
+		srv.RunGit(t, repoDir, "update-ref", "refs/heads/mine", base)
+		srv.RunShell(t,
+			"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C git -C "+git.ShellQuote(repoDir)+
+				" fetch . "+git.ShellQuote(upstream+":refs/heads/mine")+" >/dev/null 2>&1 || true")
+		if !clunPathExists(t, srv, marker) {
+			t.Fatal("control: unguarded git fetch on the server did not execute the --upload-pack trap; the fixture is broken")
 		}
 	})
 }

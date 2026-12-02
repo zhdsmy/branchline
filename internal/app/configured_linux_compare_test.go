@@ -50,11 +50,9 @@ func clcpNameStatusLines(out string) []string {
 	return lines
 }
 
-// clcpServerDiffContentLines extracts the content lines of one file's patch
-// in a git diff run on the server, as gitDiffContentLines does locally.
-func clcpServerDiffContentLines(t *testing.T, srv *sshtest.Target, dir string, sign byte, args ...string) []string {
-	t.Helper()
-	out := srv.RunGit(t, dir, args...)
+// clcpDiffContentLines extracts the added ('+') or removed ('-') content lines
+// from a unified git diff patch, skipping patch headers.
+func clcpDiffContentLines(out string, sign byte) []string {
 	var lines []string
 	for _, l := range strings.Split(out, "\n") {
 		if len(l) < 2 || l[0] != sign {
@@ -68,36 +66,26 @@ func clcpServerDiffContentLines(t *testing.T, srv *sshtest.Target, dir string, s
 	return lines
 }
 
-// clcpAssertServerDiff asserts the diff panel shows exactly the content
-// lines of the server-side git diff invocation: every added line an
-// insertion, every removed line a deletion, and nothing else.
+// clcpServerDiffContentLines extracts the content lines of one file's patch
+// in a git diff run on the server.
+func clcpServerDiffContentLines(t *testing.T, srv *sshtest.Target, dir string, sign byte, args ...string) []string {
+	t.Helper()
+	return clcpDiffContentLines(srv.RunGit(t, dir, args...), sign)
+}
+
+// clcpAssertServerDiff asserts the diff panel shows line-by-line the exact
+// added and removed content lines of the server-side git diff invocation.
 func clcpAssertServerDiff(t *testing.T, h *testHarness, srv *sshtest.Target, dir string, args ...string) {
 	t.Helper()
 	ins := diffAccessLines(h.ui, ui.RoleInsertion)
 	del := diffAccessLines(h.ui, ui.RoleDeletion)
 	wantIns := clcpServerDiffContentLines(t, srv, dir, '+', args...)
 	wantDel := clcpServerDiffContentLines(t, srv, dir, '-', args...)
-	for _, l := range wantIns {
-		if !slices.Contains(ins, l) {
-			t.Fatalf("insertions %q miss range-diff added line %q", ins, l)
-		}
-		if slices.Contains(del, l) {
-			t.Fatalf("added line %q wrongly shows as a deletion too", l)
-		}
+	if !slices.Equal(ins, wantIns) {
+		t.Fatalf("insertions %q do not match server diff added lines %q", ins, wantIns)
 	}
-	for _, l := range wantDel {
-		if !slices.Contains(del, l) {
-			t.Fatalf("deletions %q miss range-diff removed line %q", del, l)
-		}
-		if slices.Contains(ins, l) {
-			t.Fatalf("removed line %q wrongly shows as an insertion too", l)
-		}
-	}
-	if len(ins) != len(wantIns) {
-		t.Fatalf("insertions %q are not exactly the server diff added lines %q", ins, wantIns)
-	}
-	if len(del) != len(wantDel) {
-		t.Fatalf("deletions %q are not exactly the server diff removed lines %q", del, wantDel)
+	if !slices.Equal(del, wantDel) {
+		t.Fatalf("deletions %q do not match server diff removed lines %q", del, wantDel)
 	}
 }
 
@@ -194,6 +182,12 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 		t.Fatalf("click File delta.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
+	if hv.diff.req.Kind != diffRangeFile {
+		t.Fatalf("SSH pure-rename diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	}
+	if hv.diff.err != nil {
+		t.Fatalf("SSH pure-rename diff error: %v", hv.diff.err)
+	}
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); len(ins) != 0 {
 		t.Fatalf("SSH pure-rename diff insertions = %q, want none", ins)
 	}
@@ -208,6 +202,10 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 	}
 	h.ui.Frame()
 	h.drain()
+	if hv.compare.base.Hash != c3 || hv.compare.target.Hash != c2 {
+		t.Fatalf("SSH direction after swap = %s…%s, want base %s target %s",
+			short7(hv.compare.base.Hash), short7(hv.compare.target.Hash), short7(c3), short7(c2))
+	}
 	wantSwapped := clcpServerRangeNameStatus(t, srv, repo.Path, c3, c2)
 	if got := compareFileLines(hv.compare.files); !slices.Equal(got, wantSwapped) {
 		t.Fatalf("SSH swapped compare files = %q, want the server's inverted diff --name-status %q", got, wantSwapped)
@@ -216,6 +214,9 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 		t.Fatalf("click File beta.txt after swap: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
+	if hv.diff.err != nil {
+		t.Fatalf("SSH swapped beta.txt diff error: %v", hv.diff.err)
+	}
 	clcpAssertServerDiff(t, h, srv, repo.Path, "diff", c3, c2, "--", "beta.txt")
 	if del := diffAccessLines(h.ui, ui.RoleDeletion); !slices.Contains(del, "beta v1") {
 		t.Fatalf("SSH inverted beta.txt diff deletions = %q, want beta v1", del)
@@ -297,9 +298,10 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 	if hv.mode != historyCompareLocal {
 		t.Fatalf("SSH mode after the activation = %d, want historyCompareLocal", hv.mode)
 	}
-	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "edited again") {
-		t.Fatalf("diff insertions after the activation = %q, want the freshly written line", ins)
+	if hv.diff.err != nil {
+		t.Fatalf("SSH compare-local diff error after activation: %v", hv.diff.err)
 	}
+	clcpAssertServerDiff(t, h, srv, repo.Path, "diff", root, "--", "a.txt")
 	if got := compareFileLines(hv.compareLocal.files); !slices.Equal(got, wantLocal) {
 		t.Fatalf("SSH compare-local files after the edit = %q, want the unchanged difference %q", got, wantLocal)
 	}
