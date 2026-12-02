@@ -509,6 +509,15 @@ func searchResultCount(n int, more bool) string {
 	return fmt.Sprintf("%d results", n)
 }
 
+// showInHistoryTooltip is the Show in History button's tooltip: what it
+// does once a result is chosen, or why it cannot be clicked while none is.
+func showInHistoryTooltip(selected bool) string {
+	if !selected {
+		return "Select a search result to show its commit in the history graph"
+	}
+	return "Show the selected commit in the history graph"
+}
+
 // searchResultsPane renders the count bar with the Show in History action,
 // the virtualized result list and the More Results footer.
 func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
@@ -531,7 +540,7 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 				Radius(6).
 				Center().
 				Label("Show in History").
-				Tooltip("Show the selected commit in the history graph").
+				Tooltip(showInHistoryTooltip(st.selHash != "")).
 				Disabled(st.selHash == "").
 				FocusRing(false).
 				Border(1, p.border)
