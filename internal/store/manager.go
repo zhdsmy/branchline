@@ -56,13 +56,31 @@ func (s *Store) ResetDeleted() error {
 // AddMany adds the local repositories at paths not in the list yet, and
 // returns how many it added. They are not marked opened.
 func (s *Store) AddMany(paths []string) (int, error) {
+	rs := make([]Repo, 0, len(paths))
+	for _, p := range paths {
+		rs = append(rs, Repo{Kind: Local, Path: filepath.Clean(p), Name: DefaultName(p)})
+	}
+	return s.AddRepos(rs)
+}
+
+// AddRepos adds the repositories not already in the list — and not
+// repeating one earlier in rs — and returns how many it added. Duplicates
+// are judged by Same, so an SSH repository repeats only one on the same
+// host with the same user, port and path. They are not marked opened, the
+// whole batch saves in one write, and a failed save rolls the list back:
+// either every new repository is in the list or none is. The local paths
+// added come out of the paths RemoveDeleted remembered, so a rescan of
+// the source folders finds them again.
+func (s *Store) AddRepos(rs []Repo) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previousRepos := append([]Repo(nil), s.data.Repos...)
 	previousDeleted := append([]string(nil), s.data.Deleted...)
 	added := 0
-	for _, p := range paths {
-		r := Repo{Kind: Local, Path: filepath.Clean(p), Name: DefaultName(p)}
+	for _, r := range rs {
+		if r.Name == "" {
+			r.Name = DefaultName(r.Path)
+		}
 		known := false
 		for _, o := range s.data.Repos {
 			if o.Same(r) {
@@ -75,7 +93,9 @@ func (s *Store) AddMany(paths []string) (int, error) {
 		}
 		r.ID = newID()
 		s.data.Repos = append(s.data.Repos, r)
-		s.data.Deleted = slices.DeleteFunc(s.data.Deleted, func(d string) bool { return d == r.Path })
+		if r.Kind == Local {
+			s.data.Deleted = slices.DeleteFunc(s.data.Deleted, func(d string) bool { return d == r.Path })
+		}
 		added++
 	}
 	if added == 0 {
