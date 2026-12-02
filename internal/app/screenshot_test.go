@@ -1138,8 +1138,6 @@ func setupScreenshotDeleteBranchModal(t *testing.T) *testHarness {
 // list row, and the footer with Back and the counted Add button.
 func setupScreenshotScanRepositories(t *testing.T) *testHarness {
 	t.Helper()
-	r, _ := buildRichRepo(t, "branchline")
-
 	root := "/tmp/branchline-test-screenshot-scan"
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatalf("clear fixed scan tree: %v", err)
@@ -1153,8 +1151,6 @@ func setupScreenshotScanRepositories(t *testing.T) *testHarness {
 	t.Cleanup(func() { _ = os.RemoveAll(root) })
 
 	h := newSnapshotApp(t, store.Repo{Kind: store.Local, Path: filepath.Join(root, "bravo"), Name: "bravo"})
-	h.openRepo(r.StoreRepo())
-	h.drain()
 	scanReposOpenDialog(t, h)
 	scanReposScanAndWait(t, h, root)
 	if !h.ui.HasText("Found 5 repositories in ") || !h.ui.HasText("In list") {
