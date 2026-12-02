@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -71,6 +73,17 @@ func hfsshHashes(h *testHarness) []string {
 	return out
 }
 
+// hfsshEqualSet reports whether got and want carry the exact same set of
+// commit hashes (with identical multiplicity), independent of multi-branch
+// tie-breaking order between git rev-list and git log --topo-order.
+func hfsshEqualSet(got, want []string) bool {
+	a := slices.Clone(got)
+	b := slices.Clone(want)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
 // hfsshMergeFixture builds the merged-branch fixture on the server, mirroring
 // the local first-parent paging fixture: main commits, a feature commit on a
 // side branch deleted again after the merge, so the feature commit is
@@ -133,13 +146,8 @@ func TestHistoryFilterLoopbackSSHCurrentBranch(t *testing.T) {
 	if !h.ui.HasText("feature only work") {
 		t.Fatalf("feature commit missing again after switching back; texts=%q", h.ui.Texts())
 	}
-	if got := hfsshHashes(h); len(got) != len(wantAll) {
-		t.Fatalf("unfiltered SSH commits = %d, want the %d the server walks on every ref", len(got), len(wantAll))
-	}
-	for _, hash := range wantAll {
-		if !slices.Contains(hfsshHashes(h), hash) {
-			t.Fatalf("server commit %s missing from the unfiltered SSH history %q", hash, hfsshHashes(h))
-		}
+	if got := hfsshHashes(h); !hfsshEqualSet(got, wantAll) {
+		t.Fatalf("unfiltered SSH commits = %q, want the server's walk across every ref %q", got, wantAll)
 	}
 }
 
@@ -192,6 +200,9 @@ func TestHistoryFilterLoopbackSSHFirstParent(t *testing.T) {
 	if len(snap.Commits) != 3 || !snap.More {
 		t.Fatalf("first page = %d commits (More=%v), want 3 (More=true)", len(snap.Commits), snap.More)
 	}
+	if got := hfsshHashes(h); !slices.Equal(got, wantChain[:3]) {
+		t.Fatalf("first page SSH commits = %q, want prefix %q", got, wantChain[:3])
+	}
 	if h.ui.HasText("main 1") {
 		t.Fatalf("oldest commit visible before Load More; texts=%q", h.ui.Texts())
 	}
@@ -223,6 +234,17 @@ func TestHistoryFilterLoopbackSSHFirstParent(t *testing.T) {
 func TestHistoryFilterLoopbackSSHPerRepository(t *testing.T) {
 	repoA, srv := loopbackSSHRepo(t)
 	hfsshTwoBranchFixture(t, srv, repoA.Path)
+	// Also merge and delete a second side branch on repoA so restoring both
+	// Current Branch and First Parent Only has an observable effect on the
+	// server's commit walk — not only on the stored booleans.
+	srv.RunGit(t, repoA.Path, "checkout", "-q", "-b", "merged-side", "HEAD~1")
+	srv.WriteFile(t, repoA.Path, "merged-side.txt", []byte("side\n"))
+	srv.RunGit(t, repoA.Path, "add", "--", "merged-side.txt")
+	srv.RunGit(t, repoA.Path, "commit", "-q", "-m", "merged side work")
+	srv.RunGit(t, repoA.Path, "checkout", "-q", "main")
+	srv.RunGit(t, repoA.Path, "merge", "--no-ff", "-m", "merge side into main", "merged-side")
+	srv.RunGit(t, repoA.Path, "branch", "-q", "-d", "merged-side")
+	wantRepoAFiltered := strings.Fields(srv.RunGit(t, repoA.Path, "rev-list", "--first-parent", "HEAD"))
 
 	// A second server repository on the same loopback sshd, as unfiltered as
 	// a repository the user never touched.
@@ -234,6 +256,7 @@ func TestHistoryFilterLoopbackSSHPerRepository(t *testing.T) {
 	repoB.Name = store.DefaultName(repoB.Path)
 	repoB.Identity = srv.Identity
 	hfsshTwoBranchFixture(t, srv, repoB.Path)
+	wantRepoBAll := strings.Fields(srv.RunGit(t, repoB.Path, "rev-list", "--branches", "--remotes", "--tags", "HEAD"))
 
 	h := hfsshOpenHistory(t, repoA)
 	driveHistoryBranchSelect(t, h, 1)
@@ -243,6 +266,9 @@ func TestHistoryFilterLoopbackSSHPerRepository(t *testing.T) {
 	h.drain()
 	if !h.app.session.HistoryCurrentBranch() || !h.app.session.HistoryFirstParent() {
 		t.Fatal("setup: the filters never turned on")
+	}
+	if got := hfsshHashes(h); !slices.Equal(got, wantRepoAFiltered) {
+		t.Fatalf("filtered repoA commits = %q, want server rev-list --first-parent HEAD %q", got, wantRepoAFiltered)
 	}
 
 	// The store write landed before the repositories switch.
@@ -269,8 +295,17 @@ func TestHistoryFilterLoopbackSSHPerRepository(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("second repository SSH load failed: %v", err)
 	}
+	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "History Branches"); !ok || sel.Value != "All Branches" {
+		t.Fatalf("repoB branch select access = %+v (found=%v), want All Branches", sel, ok)
+	}
+	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "First Parent Only"); !ok || cb.Checked {
+		t.Fatalf("repoB First Parent checkbox access = %+v (found=%v), want unchecked", cb, ok)
+	}
 	if !h.ui.HasText("feature only work") {
 		t.Fatalf("the second repository did not open on All Branches; texts=%q", h.ui.Texts())
+	}
+	if got := hfsshHashes(h); !hfsshEqualSet(got, wantRepoBAll) {
+		t.Fatalf("repoB commits = %q, want unfiltered server walk %q", got, wantRepoBAll)
 	}
 
 	mustClick(t, h, "Repository Switcher")
@@ -285,10 +320,19 @@ func TestHistoryFilterLoopbackSSHPerRepository(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("SSH load after switching back failed: %v", err)
 	}
-	if h.ui.HasText("feature only work") {
-		t.Fatalf("feature commit visible after switching back to the filtered repository; texts=%q", h.ui.Texts())
+	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "History Branches"); !ok || sel.Value != "Current Branch" {
+		t.Fatalf("repoA branch select access after switch = %+v (found=%v), want Current Branch", sel, ok)
 	}
-	if !h.ui.HasText("main work") {
-		t.Fatalf("main history incomplete after switching back; texts=%q", h.ui.Texts())
+	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "First Parent Only"); !ok || !cb.Checked {
+		t.Fatalf("repoA First Parent checkbox access after switch = %+v (found=%v), want checked", cb, ok)
+	}
+	if h.ui.HasText("feature only work") || h.ui.HasText("merged side work") {
+		t.Fatalf("filtered-out commit visible after switching back to repoA; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("merge side into main") || !h.ui.HasText("main work") {
+		t.Fatalf("main first-parent history incomplete after switching back; texts=%q", h.ui.Texts())
+	}
+	if got := hfsshHashes(h); !slices.Equal(got, wantRepoAFiltered) {
+		t.Fatalf("repoA commits after switch = %q, want server rev-list --first-parent HEAD %q", got, wantRepoAFiltered)
 	}
 }

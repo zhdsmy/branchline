@@ -1,12 +1,12 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -31,22 +31,26 @@ func ctsshOpenRepo(t *testing.T, repo store.Repo) *testHarness {
 	return h
 }
 
-// ctsshExists reports whether relPath exists on disk inside remoteDir on the
-// server, using POSIX sh compatible with GNU and BusyBox.
-func ctsshExists(t *testing.T, srv *sshtest.Target, remoteDir, relPath string) bool {
-	t.Helper()
-	full := remoteDir + "/" + relPath
-	out := strings.TrimSpace(srv.RunShell(t,
-		"if [ -e "+git.ShellQuote(full)+" ]; then printf present; else printf absent; fi"))
-	return out == "present"
-}
-
 // ctsshStaged reports whether path differs between HEAD and the index on the
 // server — the answer diff --cached gives, because every tracked file has an
 // index entry whether or not the user staged it.
 func ctsshStaged(t *testing.T, srv *sshtest.Target, remoteDir, path string) bool {
 	t.Helper()
 	return strings.TrimSpace(srv.RunGit(t, remoteDir, "diff", "--cached", "--name-only", "--", path)) != ""
+}
+
+// ctsshStagedPaths returns the sorted list of paths differing between HEAD and
+// the index on the server, reading git with core.quotepath=false so spaced and
+// non-ASCII names compare verbatim.
+func ctsshStagedPaths(t *testing.T, srv *sshtest.Target, remoteDir string) []string {
+	t.Helper()
+	out := strings.TrimSpace(srv.RunGit(t, remoteDir, "-c", "core.quotepath=false", "diff", "--cached", "--name-only"))
+	if out == "" {
+		return nil
+	}
+	lines := strings.Split(out, "\n")
+	slices.Sort(lines)
+	return lines
 }
 
 // Over a real loopback SSH connection, typing into the Local Changes filter
@@ -90,6 +94,9 @@ func TestChangesFilterLoopbackSSHStageShown(t *testing.T) {
 			t.Fatalf("server diff --cached missing %s after Stage Shown; cached=%q", path, srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only"))
 		}
 	}
+	if got := ctsshStagedPaths(t, srv, repo.Path); !slices.Equal(got, []string{"match-a.txt", "match-b.txt"}) {
+		t.Fatalf("server staged paths after Stage Shown = %q, want [match-a.txt match-b.txt]", got)
+	}
 	if ctsshStaged(t, srv, repo.Path, "hidden.txt") {
 		t.Fatal("hidden.txt reached the server index although the filter hides it")
 	}
@@ -99,9 +106,10 @@ func TestChangesFilterLoopbackSSHStageShown(t *testing.T) {
 }
 
 // changesTreeSSHFixture builds the server working tree the tree-mode SSH
-// tests share: a folder whose name carries a space with a nested file, a
-// folder with a non-ASCII name, both with tracked edits, and an outside
-// folder of its own, everything committed first and then modified.
+// tests share: a folder whose name carries a space with a nested file and an
+// untracked file, a folder with a non-ASCII name carrying both tracked edits
+// and an untracked file, and an outside folder of its own, with tracked files
+// committed first and then modified.
 func changesTreeSSHFixture(t *testing.T, srv *sshtest.Target, repoDir string) {
 	t.Helper()
 	srv.WriteFile(t, repoDir, "dir with space/first.txt", []byte("first\n"))
@@ -117,6 +125,7 @@ func changesTreeSSHFixture(t *testing.T, srv *sshtest.Target, repoDir string) {
 	srv.WriteFile(t, repoDir, "dir with space/nested/second.txt", []byte("second\nedited\n"))
 	srv.WriteFile(t, repoDir, "目录/one.txt", []byte("one\nedited\n"))
 	srv.WriteFile(t, repoDir, "目录/two.txt", []byte("two\nedited\n"))
+	srv.WriteFile(t, repoDir, "目录/fresh.txt", []byte("fresh-dir\n"))
 	srv.WriteFile(t, repoDir, "other/outside.txt", []byte("outside\nedited\n"))
 	srv.WriteFile(t, repoDir, "dir with space/fresh.txt", []byte("fresh\n"))
 }
@@ -124,11 +133,13 @@ func changesTreeSSHFixture(t *testing.T, srv *sshtest.Target, repoDir string) {
 // Over a real loopback SSH connection, the folder rows of the tree view act
 // on exactly the files under their folder — names with spaces and non-ASCII
 // bytes included: Stage Folder moves the folder's files at every depth into
-// the server's index and Unstage Folder moves them back out, while the files
-// outside the folder never change their index state.
+// the server's index and Unstage Folder moves them back out, while files
+// outside the folder — unstaged or already staged — keep their index state.
 func TestChangesTreeLoopbackSSHFolderStageUnstage(t *testing.T) {
 	repo, srv := loopbackSSHRepo(t)
 	changesTreeSSHFixture(t, srv, repo.Path)
+	srv.WriteFile(t, repo.Path, "other/staged-keep.txt", []byte("keep\n"))
+	srv.RunGit(t, repo.Path, "add", "--", "other/staged-keep.txt")
 
 	h := ctsshOpenRepo(t, repo)
 	mustClick(t, h, "Show as Tree")
@@ -138,8 +149,9 @@ func TestChangesTreeLoopbackSSHFolderStageUnstage(t *testing.T) {
 	}
 	for _, label := range []string{
 		"Unstaged Folder dir with space, 3 files",
-		"Unstaged Folder 目录, 2 files",
+		"Unstaged Folder 目录, 3 files",
 		"Unstaged Folder other, 1 file",
+		"Staged Folder other, 1 file",
 	} {
 		if _, ok := treeFolderShown(h, label); !ok {
 			t.Fatalf("folder row %q missing in tree mode; texts=%q", label, h.ui.Texts())
@@ -152,19 +164,29 @@ func TestChangesTreeLoopbackSSHFolderStageUnstage(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("unexpected Stage Folder error over SSH: %v", err)
 	}
-	for _, path := range []string{"dir with space/first.txt", "dir with space/nested/second.txt", "dir with space/fresh.txt"} {
+	for _, path := range []string{"dir with space/first.txt", "dir with space/nested/second.txt", "dir with space/fresh.txt", "other/staged-keep.txt"} {
 		if !ctsshStaged(t, srv, repo.Path, path) {
 			t.Fatalf("server diff --cached missing %s after Stage Folder; cached=%q", path, srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only"))
 		}
 	}
-	for _, path := range []string{"目录/one.txt", "目录/two.txt", "other/outside.txt"} {
+	for _, path := range []string{"目录/one.txt", "目录/two.txt", "目录/fresh.txt", "other/outside.txt"} {
 		if ctsshStaged(t, srv, repo.Path, path) {
 			t.Fatalf("%s was staged although it is outside the folder; cached=%q", path, srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only"))
 		}
 	}
+	wantAfterStage := []string{
+		"dir with space/first.txt",
+		"dir with space/fresh.txt",
+		"dir with space/nested/second.txt",
+		"other/staged-keep.txt",
+	}
+	if got := ctsshStagedPaths(t, srv, repo.Path); !slices.Equal(got, wantAfterStage) {
+		t.Fatalf("server staged paths after Stage Folder = %q, want %q", got, wantAfterStage)
+	}
 
 	// The staged copies reappear under a staged folder row, whose Unstage
-	// moves exactly them back out of the index.
+	// moves exactly them back out of the index while keeping staged files
+	// outside the folder intact.
 	if _, ok := treeFolderShown(h, "Staged Folder dir with space, 3 files"); !ok {
 		t.Fatalf("the staged copies did not reappear under a staged folder row; texts=%q", h.ui.Texts())
 	}
@@ -179,17 +201,19 @@ func TestChangesTreeLoopbackSSHFolderStageUnstage(t *testing.T) {
 			t.Fatalf("%s is still in the server index after Unstage Folder; cached=%q", path, srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only"))
 		}
 	}
-	staged := srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")
-	if strings.TrimSpace(staged) != "" {
-		t.Fatalf("server index still holds %q after Unstage Folder, want empty", staged)
+	if !ctsshStaged(t, srv, repo.Path, "other/staged-keep.txt") {
+		t.Fatal("other/staged-keep.txt was unstaged although it is outside the folder")
+	}
+	if got := ctsshStagedPaths(t, srv, repo.Path); !slices.Equal(got, []string{"other/staged-keep.txt"}) {
+		t.Fatalf("server staged paths after Unstage Folder = %q, want [other/staged-keep.txt]", got)
 	}
 }
 
 // Over a real loopback SSH connection, Discard Folder of the non-ASCII
 // folder asks first: Cancel leaves every byte on the server untouched, and
-// Confirm Discard reverts exactly the tracked files under the folder to
-// their HEAD content byte for byte, while everything outside the folder —
-// the other folders' edits and the untracked file — survives unchanged.
+// Confirm Discard reverts the tracked files under the folder to their HEAD
+// content byte for byte and removes its untracked file, while everything
+// outside the folder — sibling edits and untracked files — survives unchanged.
 func TestChangesTreeLoopbackSSHFolderDiscard(t *testing.T) {
 	repo, srv := loopbackSSHRepo(t)
 	changesTreeSSHFixture(t, srv, repo.Path)
@@ -198,6 +222,7 @@ func TestChangesTreeLoopbackSSHFolderDiscard(t *testing.T) {
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
 
+	beforeStatus := srv.RunGit(t, repo.Path, "status", "--porcelain")
 	mustClick(t, h, "Discard Folder 目录")
 	h.ui.Frame()
 	if !h.ui.HasText("Discard changes?") {
@@ -209,10 +234,17 @@ func TestChangesTreeLoopbackSSHFolderDiscard(t *testing.T) {
 	if h.ui.HasText("Discard changes?") {
 		t.Fatalf("Cancel did not close the confirmation; texts=%q", h.ui.Texts())
 	}
+	if got := srv.RunGit(t, repo.Path, "status", "--porcelain"); got != beforeStatus {
+		t.Fatalf("Cancel altered server status: before=%q after=%q", beforeStatus, got)
+	}
 	for path, want := range map[string]string{
-		"目录/one.txt":               "one\nedited\n",
-		"目录/two.txt":               "two\nedited\n",
-		"dir with space/first.txt": "first\nedited\n",
+		"目录/one.txt":                       "one\nedited\n",
+		"目录/two.txt":                       "two\nedited\n",
+		"目录/fresh.txt":                     "fresh-dir\n",
+		"dir with space/first.txt":         "first\nedited\n",
+		"dir with space/nested/second.txt": "second\nedited\n",
+		"dir with space/fresh.txt":         "fresh\n",
+		"other/outside.txt":                "outside\nedited\n",
 	} {
 		if got := string(srv.ReadFile(t, repo.Path, path)); got != want {
 			t.Fatalf("Cancel altered server %s: content=%q want %q", path, got, want)
@@ -235,6 +267,9 @@ func TestChangesTreeLoopbackSSHFolderDiscard(t *testing.T) {
 			t.Fatalf("server %s not reverted to HEAD after Discard Folder: content=%q want %q", path, got, want)
 		}
 	}
+	if remotePathExists(t, srv, repo.Path, "目录/fresh.txt") {
+		t.Fatal("untracked 目录/fresh.txt survived Discard Folder")
+	}
 	// Everything outside the folder keeps its bytes exactly: the edits of the
 	// sibling folders and the untracked file inside the spaced folder.
 	for path, want := range map[string]string{
@@ -247,7 +282,7 @@ func TestChangesTreeLoopbackSSHFolderDiscard(t *testing.T) {
 			t.Fatalf("server %s outside the folder changed: content=%q want %q", path, got, want)
 		}
 	}
-	if !ctsshExists(t, srv, repo.Path, "dir with space/fresh.txt") {
+	if !remotePathExists(t, srv, repo.Path, "dir with space/fresh.txt") {
 		t.Fatal("the untracked file inside the spaced folder was deleted although only 目录 was discarded")
 	}
 	if got := srv.RunGit(t, repo.Path, "status", "--porcelain", "--", "目录"); strings.TrimSpace(got) != "" {

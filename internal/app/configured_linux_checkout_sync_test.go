@@ -41,6 +41,7 @@ func TestConfiguredLinuxCheckoutSync(t *testing.T) {
 	srv.WriteFile(t, repoDir, "feat.txt", []byte("feat\n"))
 	srv.RunGit(t, repoDir, "add", "--", "feat.txt")
 	srv.RunGit(t, repoDir, "commit", "-q", "-m", "feature work")
+	featureTip := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD"))
 	srv.RunGit(t, repoDir, "checkout", "-q", "main")
 
 	h := newTestApp(t)
@@ -91,6 +92,9 @@ func TestConfiguredLinuxCheckoutSync(t *testing.T) {
 	parents := strings.Fields(srv.RunGit(t, repoDir, "rev-list", "--parents", "-1", "feature"))
 	if len(parents) != 3 {
 		t.Fatalf("server feature parents after the merge = %q, want a merge commit with two parents", parents)
+	}
+	if parents[1] != featureTip {
+		t.Fatalf("first parent of the server merge = %q, want feature tip %q", parents[1], featureTip)
 	}
 	if parents[2] != upstreamTip {
 		t.Fatalf("second parent of the server merge = %q, want the upstream tip %q", parents[2], upstreamTip)

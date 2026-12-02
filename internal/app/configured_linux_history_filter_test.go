@@ -15,7 +15,11 @@ import (
 func TestConfiguredLinuxHistoryFilter(t *testing.T) {
 	repo, srv := configuredLinuxRepo(t)
 	featureHash := hfsshTwoBranchFixture(t, srv, repo.Path)
+	wantAll := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "--branches", "--remotes", "--tags", "HEAD"))
 	wantCurrent := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "HEAD"))
+	if !slices.Contains(wantAll, featureHash) {
+		t.Fatal("fixture broken: the feature commit is not in the unfiltered server walk")
+	}
 	if slices.Contains(wantCurrent, featureHash) {
 		t.Fatal("fixture broken: the feature commit is in the server walk of HEAD")
 	}
@@ -50,11 +54,15 @@ func TestConfiguredLinuxHistoryFilter(t *testing.T) {
 	if !h.ui.HasText("feature only work") {
 		t.Fatalf("feature commit missing again after switching back; texts=%q", h.ui.Texts())
 	}
+	if got := hfsshHashes(h); !hfsshEqualSet(got, wantAll) {
+		t.Fatalf("unfiltered SSH commits = %q, want the server's walk across every ref %q", got, wantAll)
+	}
 
 	// The feature branch is merged and deleted on the server: its commit is
 	// now reachable only through the merge's second parent.
 	srv.RunGit(t, repo.Path, "merge", "--no-ff", "-m", "merge feature into main", "feature")
 	srv.RunGit(t, repo.Path, "branch", "-q", "-d", "feature")
+	wantMergedAll := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "HEAD"))
 	wantChain := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "--first-parent", "HEAD"))
 	if slices.Contains(wantChain, featureHash) {
 		t.Fatal("fixture broken: the feature commit is in the server's first-parent chain")
@@ -66,6 +74,9 @@ func TestConfiguredLinuxHistoryFilter(t *testing.T) {
 	}
 	if !h.ui.HasText("feature only work") {
 		t.Fatalf("feature commit missing before the first-parent filter: HEAD reaches it through the merge; texts=%q", h.ui.Texts())
+	}
+	if got := hfsshHashes(h); !hfsshEqualSet(got, wantMergedAll) {
+		t.Fatalf("merged SSH commits before first-parent filter = %q, want server rev-list HEAD %q", got, wantMergedAll)
 	}
 
 	// First Parent Only: the feature commit leaves while the merge stays, and
