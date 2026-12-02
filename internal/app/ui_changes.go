@@ -1237,10 +1237,10 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-			// Checkboxes and buttons do not shrink in a row, and the HEAD
-			// hash keeps its width too: the key button is the one control
-			// whose content has no natural limit, so it is the one that
-			// gives room up when the row runs out of it.
+			// Checkboxes and buttons do not shrink in a row (ButtonBase is
+			// Shrink(0)), and the HEAD hash keeps its width too: the key
+			// button is the one control whose content has no natural limit,
+			// so it asks to shrink and gives room up when the row fills.
 			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
 			if amendBox.Changed() {
 				a.amendToggled()
@@ -1257,10 +1257,6 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 				if s.signKey != "" {
 					keyName = s.signKey
 				}
-				// Buttons do not shrink in a row (ButtonBase is Shrink(0)),
-				// so the key button asks for it back: it is the one control
-				// of the row whose content has no natural limit, and the
-				// one that gives room up when the row runs out of it.
 				keyBtn := ui.Button(c.Key("sign-key-button"), "").
 					Label("Signing Key").
 					Tooltip(signingKeyTooltip(s.signKey)).

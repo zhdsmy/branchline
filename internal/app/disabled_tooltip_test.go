@@ -78,32 +78,77 @@ func hoverButtonCenter(t *testing.T, h *testHarness, infoName string) {
 	if b.W == 0 {
 		t.Fatalf("%q has no visible bounds %+v", infoName, b)
 	}
+	// Move away first so a control dismissed by a prior click clears its
+	// dismissed state before the pointer re-enters it.
+	h.ui.Move(0, 0)
+	h.ui.Frame()
 	h.ui.Move(b.X+b.W/2, b.Y+b.H/2)
 	h.ui.Advance(1200 * time.Millisecond)
 	h.ui.Frame()
 }
 
-// A disabled Decrease Context Lines button — the entire file is on in a
-// fresh install — shows why it cannot be clicked when the pointer rests
-// on it, and not the action it would do.
+// Disabled context-line buttons show why they cannot be clicked when the
+// pointer rests on them: turning off Show Entire File while the entire file
+// shows, and the minimum or maximum limit once stepped to either end.
 func TestDisabledTooltipContextButtonHover(t *testing.T) {
 	_, h := openRowsDiff(t, 16)
 
-	btn, ok := h.ui.AccessByRole(ui.RoleButton, "Decrease Context Lines")
-	if !ok {
-		t.Fatalf("Decrease Context Lines missing; texts=%q", h.ui.Texts())
-	}
-	if !btn.Disabled {
-		t.Fatal("Decrease Context Lines is enabled although the entire file shows")
+	for _, name := range []string{"Decrease Context Lines", "Increase Context Lines"} {
+		btn, ok := h.ui.AccessByRole(ui.RoleButton, name)
+		if !ok {
+			t.Fatalf("%q missing; texts=%q", name, h.ui.Texts())
+		}
+		if !btn.Disabled {
+			t.Fatalf("%q is enabled although the entire file shows", name)
+		}
+		hoverButtonCenter(t, h, name)
+		if !h.ui.HasText("Turn off Show Entire File to change the context lines") {
+			t.Fatalf("%q tooltip did not explain Show Entire File; texts=%q", name, h.ui.Texts())
+		}
 	}
 
+	// Turn off Show Entire File and step down to the minimum tier (0 lines).
+	mustClick(t, h, "Show Entire File")
+	h.drain()
+	for range len(diffContextTiers) {
+		btn := diffOptionsButton(t, h, "Decrease Context Lines")
+		if btn.Disabled {
+			break
+		}
+		mustClick(t, h, "Decrease Context Lines")
+		h.drain()
+	}
+	if btn := diffOptionsButton(t, h, "Decrease Context Lines"); !btn.Disabled {
+		t.Fatal("Decrease Context Lines still enabled after stepping down every tier")
+	}
 	hoverButtonCenter(t, h, "Decrease Context Lines")
-
-	if !h.ui.HasText("Turn off Show Entire File to change the context lines") {
-		t.Fatalf("the disabled button's tooltip did not say why; texts=%q", h.ui.Texts())
+	if !h.ui.HasText("Already showing no unchanged lines around changes") {
+		t.Fatalf("minimum-tier tooltip missing; texts=%q", h.ui.Texts())
 	}
 	if h.ui.HasText("Show fewer unchanged lines around changes") {
-		t.Fatal("the disabled button shows the enabled action as its tooltip")
+		t.Fatal("disabled Decrease button still shows the enabled action as its tooltip")
+	}
+
+	// Step up to the widest tier and confirm Increase explains the ceiling.
+	for range len(diffContextTiers) {
+		btn := diffOptionsButton(t, h, "Increase Context Lines")
+		if btn.Disabled {
+			break
+		}
+		mustClick(t, h, "Increase Context Lines")
+		h.drain()
+	}
+	if btn := diffOptionsButton(t, h, "Increase Context Lines"); !btn.Disabled {
+		t.Fatal("Increase Context Lines still enabled after stepping up every tier")
+	}
+	hoverButtonCenter(t, h, "Increase Context Lines")
+	most := diffContextTiers[len(diffContextTiers)-1]
+	wantMost := fmt.Sprintf("Already showing the most unchanged lines (%d) around changes", most)
+	if !h.ui.HasText(wantMost) {
+		t.Fatalf("maximum-tier tooltip %q missing; texts=%q", wantMost, h.ui.Texts())
+	}
+	if h.ui.HasText("Show more unchanged lines around changes") {
+		t.Fatal("disabled Increase button still shows the enabled action as its tooltip")
 	}
 }
 

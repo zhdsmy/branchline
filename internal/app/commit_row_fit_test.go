@@ -16,8 +16,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// commitRowFingerprint40 is a full-length OpenPGP fingerprint shape.
-const commitRowFingerprint40 = "0123456789ABCDEF0123AB12CD34EF567890"
+// commitRowFingerprint40 is a full 40-character OpenPGP fingerprint shape.
+const commitRowFingerprint40 = "0123456789ABCDEF01234567AB12CD34EF567890"
 
 // commitRowSSHKey is a user.signingkey value in the key::ssh-ed25519 shape:
 // far longer than any fingerprint, so the key button can never show it all.
@@ -205,6 +205,61 @@ func TestCommitRowFitsKeyTooltipHasFullKey(t *testing.T) {
 		hoverButtonCenter(t, h, "Signing Key")
 		if !h.ui.HasText("Signing key: the default key of the git configuration or gpg") {
 			t.Fatalf("the tooltip does not name the default key choice; texts=%q", h.ui.Texts())
+		}
+	})
+}
+
+// Replacing Button's built-in text with a truncating child keeps the same
+// button metrics when the key fits, keeps the accessible name "Signing Key",
+// and stays focusable and activatable from the keyboard.
+func TestCommitRowFitsKeyButtonAccessAndKeyboard(t *testing.T) {
+	t.Run("short key matches plain button metrics", func(t *testing.T) {
+		tt := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).Fill().Padding(12).Gap(8).Children(func() {
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					ui.Button(c.Key("plain"), "Key: Default").Label("Plain").FontSize(11).Padding(2, 6)
+				})
+				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+					b := ui.Button(c.Key("child"), "").Label("Child").FontSize(11).Padding(2, 6).Shrink(1).MaxWidth(signKeyButtonMaxWidth)
+					b.Children(func() {
+						ui.Text(c, "Key: Default").SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+					})
+				})
+			})
+		}, 400, 120)
+		tt.Frame()
+		plain, ok := tt.AccessByRole(ui.RoleButton, "Plain")
+		if !ok {
+			t.Fatal("Plain button missing")
+		}
+		child, ok := tt.AccessByRole(ui.RoleButton, "Child")
+		if !ok {
+			t.Fatal("Child button missing")
+		}
+		if plain.Bounds.W != child.Bounds.W || plain.Bounds.H != child.Bounds.H {
+			t.Fatalf("short key button bounds = %+v, want same W/H as plain button %+v", child.Bounds, plain.Bounds)
+		}
+	})
+
+	t.Run("keyboard focus and activation open dialog", func(t *testing.T) {
+		_, h := openCommitRowHarness(t, "rowkey-kbd", commitRowFingerprint40)
+		// Focus the Sign Commit checkbox right before the key button by
+		// toggling it off and back on, then Tab onto Signing Key and press Space.
+		mustClick(t, h, "Sign Commit")
+		mustClick(t, h, "Sign Commit")
+		h.ui.Key(0, ui.KeyTab)
+		h.ui.Frame()
+		btn, ok := h.ui.AccessByRole(ui.RoleButton, "Signing Key")
+		if !ok {
+			t.Fatalf("Signing Key button missing; texts=%q", h.ui.Texts())
+		}
+		if !btn.Focused {
+			t.Fatalf("Tab from Sign Commit did not focus Signing Key; info=%+v", btn)
+		}
+		h.ui.Key(0, ui.KeySpace)
+		h.drain()
+		if !h.ui.HasText("Signing key Default") || !h.ui.HasText("Cancel") {
+			t.Fatalf("pressing Space on Signing Key did not open the key dialog; texts=%q", h.ui.Texts())
 		}
 	})
 }

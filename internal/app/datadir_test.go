@@ -454,9 +454,35 @@ func TestDataDirConfigureMyGoPath(t *testing.T) {
 		}
 	})
 
+	t.Run("logs path blocked by file returns error without calling setPath", func(t *testing.T) {
+		overrideDir := filepath.Join(t.TempDir(), "blocked-logs")
+		if err := os.MkdirAll(overrideDir, 0o755); err != nil {
+			t.Fatalf("mkdir overrideDir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(overrideDir, "logs"), []byte("file"), 0o644); err != nil {
+			t.Fatalf("write blocking logs file: %v", err)
+		}
+		calls := 0
+		_, overridden, err := configureDataDir(fixedLookupEnv(overrideDir), func(mygo.PathName, string) { calls++ })
+		if err == nil || overridden {
+			t.Fatalf("got overridden %v err %v, want error and false", overridden, err)
+		}
+		if calls != 0 {
+			t.Fatalf("setPath called %d times, want 0", calls)
+		}
+	})
+
 	t.Run("valid applies override through mygo.App.SetPath", func(t *testing.T) {
 		overrideDir := filepath.Join(t.TempDir(), "smoke", "appdata")
 		t.Setenv(envDataDir, overrideDir)
+		// Pre-populate all three overrides with a temporary sentinel before
+		// calling configureDataDir so a regression that fails to set one of
+		// them fails the assertion below without falling back to mygo's real
+		// ~/Library defaults (which mygo.App.Path creates on first use).
+		sentinel := filepath.Join(t.TempDir(), "sentinel")
+		mygo.App.SetPath(mygo.PathUserData, sentinel)
+		mygo.App.SetPath(mygo.PathLogs, sentinel)
+		mygo.App.SetPath(mygo.PathCache, sentinel)
 		// Restore the process-level path overrides before any other test or
 		// the real application path resolution can observe them.
 		t.Cleanup(func() {
