@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -111,6 +112,34 @@ func (d *diffPanel) diffToolBtn(c *ui.Context, key, label, tooltip, sfName strin
 	return b
 }
 
+// diffContextLessTooltip is the Decrease Context Lines button's tooltip:
+// what it does while it can be clicked, or why it cannot — the entire file
+// shows whatever the context count is, and no fewer unchanged lines than
+// none exist.
+func diffContextLessTooltip(entire, canLess bool) string {
+	switch {
+	case entire:
+		return "Turn off Show Entire File to change the context lines"
+	case !canLess:
+		return "Already showing no unchanged lines around changes"
+	}
+	return "Show fewer unchanged lines around changes"
+}
+
+// diffContextMoreTooltip is the Increase Context Lines button's tooltip:
+// what it does while it can be clicked, or why it cannot — the entire file
+// shows whatever the context count is, and the widest tier is the most the
+// stepper offers.
+func diffContextMoreTooltip(entire, canMore bool) string {
+	switch {
+	case entire:
+		return "Turn off Show Entire File to change the context lines"
+	case !canMore:
+		return fmt.Sprintf("Already showing the most unchanged lines (%d) around changes", diffContextTiers[len(diffContextTiers)-1])
+	}
+	return "Show more unchanged lines around changes"
+}
+
 // diffOptionsGroup renders the diff toolbar's four choices together: the
 // entire file, the context line count in both directions, and line wrapping.
 // They are global for every diff panel, as the ignore-whitespace toggle is.
@@ -133,11 +162,11 @@ func (d *diffPanel) diffOptionsGroup(c *ui.Context, s *repoSession, scope string
 			if entireBtn.Clicked() {
 				d.toggleEntireFile(s, scope)
 			}
-			lessBtn := d.diffToolBtn(c, "diff-context-less", "Decrease Context Lines", "Show fewer unchanged lines around changes", "minus", fallbackDiffLess, false, entire || !canLess, p)
+			lessBtn := d.diffToolBtn(c, "diff-context-less", "Decrease Context Lines", diffContextLessTooltip(entire, canLess), "minus", fallbackDiffLess, false, entire || !canLess, p)
 			if lessBtn.Clicked() {
 				d.stepContextLines(s, scope, false)
 			}
-			moreBtn := d.diffToolBtn(c, "diff-context-more", "Increase Context Lines", "Show more unchanged lines around changes", "plus", fallbackDiffMore, false, entire || !canMore, p)
+			moreBtn := d.diffToolBtn(c, "diff-context-more", "Increase Context Lines", diffContextMoreTooltip(entire, canMore), "plus", fallbackDiffMore, false, entire || !canMore, p)
 			if moreBtn.Clicked() {
 				d.stepContextLines(s, scope, true)
 			}
