@@ -527,6 +527,8 @@ func TestBranchMenuPushTrackedCurrentNonCurrentAndRenamedUpstream(t *testing.T) 
 	if err := h.ui.ChooseMenuItem("Push to 'origin/main'…"); err != nil {
 		t.Fatalf("choose Push to 'origin/main'…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("push main failed: %v", err)
@@ -542,6 +544,8 @@ func TestBranchMenuPushTrackedCurrentNonCurrentAndRenamedUpstream(t *testing.T) 
 	if err := h.ui.ChooseMenuItem("Push to 'origin/main'…"); err != nil {
 		t.Fatalf("choose Push to 'origin/main'… again: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("up-to-date push returned error: %v", err)
@@ -557,6 +561,8 @@ func TestBranchMenuPushTrackedCurrentNonCurrentAndRenamedUpstream(t *testing.T) 
 	if err := h.ui.ChooseMenuItem("Push to 'origin/feature'…"); err != nil {
 		t.Fatalf("choose Push to 'origin/feature'…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("push feature failed: %v", err)
@@ -575,6 +581,8 @@ func TestBranchMenuPushTrackedCurrentNonCurrentAndRenamedUpstream(t *testing.T) 
 	if err := h.ui.ChooseMenuItem("Push to 'origin/release'…"); err != nil {
 		t.Fatalf("choose Push to 'origin/release'…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("push work->release failed: %v", err)
@@ -612,6 +620,8 @@ func TestBranchMenuPushUntrackedSingleAndMultiRemoteSetsUpstream(t *testing.T) {
 	if err := h.ui.ChooseMenuItem("Push to 'origin'…"); err != nil {
 		t.Fatalf("choose Push to 'origin'…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("push solo failed: %v", err)
@@ -643,6 +653,8 @@ func TestBranchMenuPushUntrackedSingleAndMultiRemoteSetsUpstream(t *testing.T) {
 	if err := h.ui.ChooseMenuItem("Push to", "upstream…"); err != nil {
 		t.Fatalf("choose Push to -> upstream…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("push multi to upstream failed: %v", err)
@@ -685,6 +697,8 @@ func TestBranchMenuPushNonFastForwardRefusedWithoutForce(t *testing.T) {
 	if err := h.ui.ChooseMenuItem("Push to 'origin/feature'…"); err != nil {
 		t.Fatalf("choose Push to 'origin/feature'…: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 
 	if err := h.app.session.ActionErr(); err == nil {
@@ -699,8 +713,10 @@ func TestBranchMenuPushNonFastForwardRefusedWithoutForce(t *testing.T) {
 }
 
 // The push guard refuses without writing to any remote when the local branch
-// moved, the target remote was removed, the branch's upstream changed, or
-// reading references failed after the menu item was chosen.
+// moved, the target remote was removed, or reading references failed after the
+// menu item was chosen. A retargeted upstream is none of them: the dialog's
+// confirm pushes to the remote and remote branch it shows, whatever the
+// tracking configuration drifted to.
 func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 	t.Run("branch moved externally", func(t *testing.T) {
 		repo := newGitRepo(t, "push-guard-moved")
@@ -721,6 +737,8 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		if err := h.ui.ChooseMenuItem("Push to 'origin/feature'…"); err != nil {
 			t.Fatalf("choose Push to 'origin/feature'…: %v", err)
 		}
+		h.ui.Frame()
+		confirmOpenPushDialog(t, h)
 		worker := h.queue.WaitWorker(t)
 
 		// Externally move feature to a new commit before the worker runs.
@@ -755,6 +773,8 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		if err := h.ui.ChooseMenuItem("Push to 'origin'…"); err != nil {
 			t.Fatalf("choose Push to 'origin'…: %v", err)
 		}
+		h.ui.Frame()
+		confirmOpenPushDialog(t, h)
 		worker := h.queue.WaitWorker(t)
 
 		repo.Git("remote", "remove", "origin")
@@ -768,6 +788,10 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		}
 	})
 
+	// An upstream retargeted behind the open dialog is no guard failure: the
+	// user confirmed the push to the exact remote and remote branch the
+	// dialog shows, not to whatever the tracking configuration points at, so
+	// the push reaches that explicit target and nothing else.
 	t.Run("upstream changed externally", func(t *testing.T) {
 		repo := newGitRepo(t, "push-guard-upstream")
 		initHash := repo.CommitFile("a.txt", "one\n", "init")
@@ -776,7 +800,7 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		repo.Git("push", "-u", "origin", "feature")
 		repo.Git("push", "origin", "refs/heads/feature:refs/heads/other")
 		repo.Git("fetch", "origin")
-		repo.CommitFile("f.txt", "f\n", "feature commit")
+		featureTip := repo.CommitFile("f.txt", "f\n", "feature commit")
 		repo.Checkout("main")
 
 		h := newTestApp(t)
@@ -789,6 +813,8 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		if err := h.ui.ChooseMenuItem("Push to 'origin/feature'…"); err != nil {
 			t.Fatalf("choose Push to 'origin/feature'…: %v", err)
 		}
+		h.ui.Frame()
+		confirmOpenPushDialog(t, h)
 		worker := h.queue.WaitWorker(t)
 
 		repo.Git("branch", "--set-upstream-to=origin/other", "feature")
@@ -796,12 +822,17 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		h.queue.ReleaseWorker(worker)
 		h.drain()
 
-		assertRepoErrorShown(t, h, "upstream changed")
-		if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/feature")); got != initHash {
-			t.Fatalf("bare refs/heads/feature moved to %q, want unchanged %q", got, initHash)
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("push to the dialog's explicit target failed after upstream drift: %v", err)
+		}
+		if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/feature")); got != featureTip {
+			t.Fatalf("bare refs/heads/feature = %q, want pushed %q", got, featureTip)
 		}
 		if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/other")); got != initHash {
 			t.Fatalf("bare refs/heads/other moved to %q, want unchanged %q", got, initHash)
+		}
+		if got := strings.TrimSpace(repo.Git("config", "branch.feature.merge")); got != "refs/heads/other" {
+			t.Fatalf("branch.feature.merge = %q, want the retargeted refs/heads/other untouched", got)
 		}
 	})
 
@@ -824,6 +855,8 @@ func TestBranchMenuPushGuardsExternalStateChanges(t *testing.T) {
 		if err := h.ui.ChooseMenuItem("Push to 'origin/feature'…"); err != nil {
 			t.Fatalf("choose Push to 'origin/feature'…: %v", err)
 		}
+		h.ui.Frame()
+		confirmOpenPushDialog(t, h)
 		h.drain()
 
 		assertRepoErrorShown(t, h, "reading repository references failed")
@@ -910,6 +943,8 @@ func TestBranchMenuPushUntrackedNonCurrentLoopbackSSH(t *testing.T) {
 	if err := h.ui.ChooseMenuItem("Push to 'origin'…"); err != nil {
 		t.Fatalf("choose Push to 'origin'… over SSH: %v", err)
 	}
+	h.ui.Frame()
+	confirmOpenPushDialog(t, h)
 	h.drain()
 
 	if err := h.app.session.ActionErr(); err != nil {

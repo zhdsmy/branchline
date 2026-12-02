@@ -174,10 +174,13 @@ func TestUntrustedDashNames(t *testing.T) {
 	})
 
 	// A current branch whose upstream sits on a remote named
-	// --receive-pack=<program>: pushing it through the Push to item of its
-	// sidebar row treats the name as the remote, so the push reaches the bare
-	// repository — the branch is published there — without ever running the
-	// program.
+	// --receive-pack=<program>: the Push to item of its sidebar row opens the
+	// Push dialog preselected with that remote, and confirming the push never
+	// reaches git at all — the dialog's guard refuses a remote name starting
+	// with "-" before any command runs, so the program never executes and
+	// neither the bare repository nor the tracking reference moves. Where the
+	// direct push the menu ran before could treat the name as the remote, the
+	// dialog refuses it outright.
 	t.Run("push", func(t *testing.T) {
 		isolatedPrefsGitConfig(t)
 
@@ -225,17 +228,26 @@ func TestUntrustedDashNames(t *testing.T) {
 		if err := h.ui.ChooseMenuItem("Push to '" + upstream + "'…"); err != nil {
 			t.Fatalf("choose Push to '%s'…: %v; menu=%q", upstream, err, h.ui.Menu())
 		}
+		h.ui.Frame()
+		if !pushDialogUI(h.app).open {
+			t.Fatalf("Push dialog did not open for the dash-named upstream; texts=%q", h.ui.Texts())
+		}
+		if st := pushDialogUI(h.app); st.remote != evil || st.dest != "main" || st.branch != "main" {
+			t.Fatalf("dialog preselection = (branch %q, remote %q, dest %q), want (main, %q, main)", st.branch, st.remote, st.dest, evil)
+		}
+		confirmOpenPushDialog(t, h)
 		h.drain()
 
+		// The marker comes first: it is the security assertion, and it must
+		// be the failure a weakened protection produces rather than a
+		// mismatch of which error the push surfaced.
 		untrustedMarkerAbsent(t, marker)
-		if err := h.app.session.ActionErr(); err != nil {
-			t.Fatalf("pushing to the dash-named remote failed: %v", err)
+		assertRepoErrorShown(t, h, "invalid remote")
+		if got := gitOutTrim(t, bareDir, "rev-parse", "refs/heads/main"); got != base {
+			t.Fatalf("bare refs/heads/main after the refused push = %q, want unchanged %q", got, base)
 		}
-		if got := gitOutTrim(t, bareDir, "rev-parse", "refs/heads/main"); got != ahead {
-			t.Fatalf("bare refs/heads/main after the push = %q, want the pushed commit %q", got, ahead)
-		}
-		if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/remotes/"+evil+"/main"); got != ahead {
-			t.Fatalf("remote-tracking ref after the push = %q, want %q", got, ahead)
+		if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/remotes/"+evil+"/main"); got != base {
+			t.Fatalf("remote-tracking ref after the refused push = %q, want unchanged %q", got, base)
 		}
 	})
 }
