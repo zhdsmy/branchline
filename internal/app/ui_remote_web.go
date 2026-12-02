@@ -173,10 +173,11 @@ func (a *app) remoteWebMenuItems(m *ui.Menu, remote string) {
 
 // remoteBranchWebMenuItems appends the remote branch row's hosted web
 // entries: View on '<service>' opens the branch's page on the service, the
-// branch name without its remote prefix. The synthetic remote HEAD never
-// offers it.
+// branch name without its remote prefix. A remote branch literally named
+// HEAD never offers it, because a hosting service's /tree/HEAD page opens
+// the remote's default branch rather than that branch.
 func (a *app) remoteBranchWebMenuItems(m *ui.Menu, rb git.Branch) {
-	if rb.Name == rb.Remote+"/HEAD" {
+	if remoteBranchNamedHEAD(rb) {
 		return
 	}
 	rawurl, known := remoteSnapshotURL(a, rb.Remote)

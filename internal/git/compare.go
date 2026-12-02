@@ -247,7 +247,9 @@ func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
 		}
 		return []byte(target), nil
 	case info.IsDir():
-		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr != nil {
+			return nil, pinErr
+		} else if pin != "" {
 			return []byte("Subproject commit " + pin + "\n"), nil
 		}
 		// A directory that is no submodule cannot be read as a file; that

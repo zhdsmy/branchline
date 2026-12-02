@@ -9,17 +9,17 @@ import (
 )
 
 // remoteHeadBranchFixture builds a repository whose origin carries a branch
-// literally named HEAD next to the ordinary feature, fetched in as plain
-// tracking references. The fetch URL is a hosted one while pushes land in a
-// real local bare repository, so the menus see a hosted remote and the whole
-// fixture works offline.
+// literally named HEAD next to the ordinary feature and a nested x/HEAD
+// branch, fetched in as plain tracking references. The fetch URL is a hosted
+// one while pushes land in a real local bare repository, so the menus see a
+// hosted remote and the whole fixture works offline.
 func remoteHeadBranchFixture(t *testing.T, name, hostedURL string) (*gitRepoFixture, string) {
 	t.Helper()
 	repo := newGitRepo(t, name)
 	repo.CommitFile("a.txt", "one\n", "initial commit")
 	bareDir := repo.AddBareRemote("origin")
 	runGitCommand(t, bareDir, "symbolic-ref", "HEAD", "refs/heads/main")
-	repo.Git("push", "-q", "origin", "main:refs/heads/HEAD", "main:refs/heads/feature")
+	repo.Git("push", "-q", "origin", "main:refs/heads/HEAD", "main:refs/heads/feature", "main:refs/heads/x/HEAD")
 	repo.Git("fetch", "-q", "origin")
 	repo.Git("remote", "set-url", "origin", hostedURL)
 	repo.Git("remote", "set-url", "--push", "origin", bareDir)
@@ -109,13 +109,14 @@ func TestRemoteHeadBranchMenuLocal(t *testing.T) {
 
 	assertRemoteHeadBranchMenu(t, h, "origin/HEAD", "Delete 'origin/HEAD'…")
 	assertOrdinaryRemoteBranchMenu(t, h, "origin/feature", "Delete 'origin/feature'…")
+	assertOrdinaryRemoteBranchMenu(t, h, "origin/x/HEAD", "Delete 'origin/x/HEAD'…")
 
 	chooseRemoteBranchDelete(t, h, "origin/HEAD", "Delete 'origin/HEAD'…")
 
 	if bareRefExists(t, bareDir, "refs/heads/HEAD") {
 		t.Fatal("refs/heads/HEAD survived the confirmed delete on the server")
 	}
-	for _, ref := range []string{"refs/heads/feature", "refs/heads/main"} {
+	for _, ref := range []string{"refs/heads/feature", "refs/heads/main", "refs/heads/x/HEAD"} {
 		if !bareRefExists(t, bareDir, ref) {
 			t.Fatalf("%s is gone even though only HEAD was deleted", ref)
 		}
