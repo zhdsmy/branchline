@@ -65,7 +65,7 @@ sh scripts/sshlab/down.sh e3
 
 ## 3. State Directory, SSH Isolation & `internal/sshtest` Integration
 
-- **State Directory**: Defaults to `${TMPDIR:-/tmp}/branchline-sshlab/<env>` (override root directory via `BRANCHLINE_SSHLAB_STATE`).
+- **State Directory**: Defaults to `${TMPDIR:-/tmp}/branchline-sshlab-<prefix>/<env>`, where `<prefix>` is the validated `BRANCHLINE_SSHLAB_PREFIX` (`bl-sshlab` unless overridden), so two prefixes running the same environment never overwrite each other's keys or `ssh_config` (override the root directory via `BRANCHLINE_SSHLAB_STATE`).
 - **Published sshd Port**: Each test container is launched with `-p 127.0.0.1::22`, publishing its sshd on a Docker-assigned ephemeral host port bound to loopback only. `docker port <container> 22/tcp` supplies the port, validated as a numeric `127.0.0.1` binding. Because Docker may assign a different host port when a container is recreated, `fault.sh <env> start` and `up.sh` re-read the port and refresh `ssh_config`, `known_hosts`, and `meta.env` on every start or reuse.
 - **Disposable Keypair**: `up.sh` generates a per-environment Ed25519 keypair (`id_ed25519`, `id_ed25519.pub`) inside `${STATE_DIR}` and injects the public key into `/root/.ssh/authorized_keys` inside the container via `docker exec`.
 - **Verified `known_hosts` (No `ssh-keyscan`, No `StrictHostKeyChecking=no`)**:
@@ -98,7 +98,7 @@ sh scripts/sshlab/regression.sh e1
 
 ### Evidence & Log Paths Preserved After Teardown
 
-`down.sh` (and the `regression.sh` cleanup trap) removes the container and runtime SSH keys/config while preserving logs and gate artifacts under `${STATE_DIR}/logs/` (default: `${TMPDIR:-/tmp}/branchline-sshlab/<env>/logs/`):
+`down.sh` (and the `regression.sh` cleanup trap) removes the container and runtime SSH keys/config while preserving logs and gate artifacts under `${STATE_DIR}/logs/` (default: `${TMPDIR:-/tmp}/branchline-sshlab-<prefix>/<env>/logs/`):
 
 - **Targeted `ConfiguredLinux` Verification (`test.sh e1`)**:
   Runs each dynamically discovered `TestConfiguredLinux*` test with `-p 1 -race -count=1 -timeout=10m` and `BRANCHLINE_REQUIRE_LINUX=1`.
@@ -135,13 +135,13 @@ The app multiplexes SSH connections through `/tmp/branchline-<16hex>` sockets ha
 
 ```sh
 sh scripts/sshlab/regression.sh --verify-only \
-  --manifest /tmp/branchline-sshlab/e1/logs/regression-e1-manifest.json \
-  --json /tmp/branchline-sshlab/e1/logs/regression-e1.json \
+  --manifest /tmp/branchline-sshlab-bl-sshlab/e1/logs/regression-e1-manifest.json \
+  --json /tmp/branchline-sshlab-bl-sshlab/e1/logs/regression-e1.json \
   --exit-code 0
 
 python3 scripts/sshlab/check-results.py verify \
-  --manifest /tmp/branchline-sshlab/e1/logs/configured-linux-e1-manifest.json \
-  --json /tmp/branchline-sshlab/e1/logs/configured-linux-e1.json \
+  --manifest /tmp/branchline-sshlab-bl-sshlab/e1/logs/configured-linux-e1-manifest.json \
+  --json /tmp/branchline-sshlab-bl-sshlab/e1/logs/configured-linux-e1.json \
   --exit-code 0
 ```
 
