@@ -374,6 +374,48 @@ func TestScanReposAddAndRescanInList(t *testing.T) {
 	closeDialog(t, h)
 }
 
+// The repositories are saved at the working tree root TopLevel answers,
+// not at the path the scan reported: scanning through a symbolic link
+// stores the resolved paths, as opening the same folders directly would.
+func TestScanReposAddUsesTopLevelResolution(t *testing.T) {
+	real := scanReposTree(t)
+	link := real + "-scan-link"
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, link)
+
+	// The rows show the logical paths the scan walked.
+	for _, row := range scanReposStateOf(h).rows {
+		if !strings.HasPrefix(row.path, link) {
+			t.Fatalf("row %q is not under the logical scan root %q", row.path, link)
+		}
+	}
+	mustClick(t, h, "Select All")
+	h.ui.Frame()
+	mustClick(t, h, "one")
+	h.ui.Frame()
+	mustClick(t, h, "Add 1 Repository")
+	h.ui.Frame()
+	h.drain()
+
+	want := filepath.Join(real, "one")
+	found := false
+	for _, r := range h.store.Repos() {
+		if strings.Contains(r.Path, "scan-link") {
+			t.Fatalf("the repository was saved at the scan path instead of TopLevel's: %+v", r)
+		}
+		if r.Path == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%q missing among %+v, want the path TopLevel answered", want, h.store.Repos())
+	}
+}
+
 // A scanned folder whose .git pointer is broken is found by the scan like
 // any other, but its check fails at Add time: it is listed with the reason,
 // unchecked, while the rest of the selection joins the list.
