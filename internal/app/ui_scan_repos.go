@@ -22,6 +22,14 @@ import (
 // way pickLocalFolderFn substitutes the system folder panel.
 var scanReposFn = git.FindRepositories
 
+// scanReposTopLevelFn resolves one scanned repository's working tree root
+// under ctx. It is a package-level variable so tests can hold or fail
+// checks deterministically; callers capture it on the UI thread before
+// spawning workers.
+var scanReposTopLevelFn = func(ctx context.Context, r *git.Repo) (string, error) {
+	return r.WithContext(ctx).TopLevel()
+}
+
 // scanReposTimeout is how long one scan may take before the dialog calls it
 // too large a folder. It is a package-level variable so tests can scan with
 // a shorter deadline.
@@ -31,6 +39,11 @@ var scanReposTimeout = 60 * time.Second
 // once: they are processes, and a large scan adding everything must not
 // start them all.
 const scanReposCheckWorkers = 4
+
+// scanReposMaxFailureLines caps how many per-folder failure lines render in
+// the scrollable failure report above the list: hundreds of failures keep
+// the dialog bounded and report the rest in one trailing line.
+const scanReposMaxFailureLines = 20
 
 // The scan steps the dialog moves through: the location form, the same
 // form locked while the scan runs, and the result list the checked
@@ -70,13 +83,12 @@ type scanReposUIState struct {
 	conn      store.Repo
 	repo      *git.Repo
 	root      string
-	display   string
 	rows      []scanReposRow
 	truncated bool
 
-	// busy is the scan in flight, with cancel ending it; checking is the
-	// Add in flight, with checkDone of checkTotal checks answered. Neither
-	// can be re-entered.
+	// busy is the scan in flight, checking is the Add in flight (with
+	// checkDone of checkTotal checks answered), and cancel ends whichever
+	// one is running. Neither can be re-entered.
 	busy       bool
 	cancel     context.CancelFunc
 	checking   bool
@@ -194,9 +206,9 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 	}
 
 	repo := a.scanReposRepoFor(conn)
+	scanFn := scanReposFn
 	ctx, cancel := context.WithTimeout(context.Background(), scanReposTimeout)
 	st.conn, st.repo = conn, repo
-	st.display = conn.Path
 	st.busy, st.cancel = true, cancel
 	st.step = scanStepScanning
 	st.gen++
@@ -204,7 +216,7 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 
 	a.spawn(func() {
 		defer cancel()
-		scan, err := scanReposFn(ctx, repo.Exec, git.RepoScanOptions{})
+		scan, err := scanFn(ctx, repo.Exec, git.RepoScanOptions{})
 		a.post(func() {
 			if !st.open || gen != st.gen {
 				return
@@ -222,7 +234,7 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 				case errors.Is(err, context.DeadlineExceeded):
 					st.err = "The scan took longer than 60 seconds. Choose a folder with fewer subfolders."
 				default:
-					st.err = scanReposErrorText(err, st.display, conn.Kind == store.SSH)
+					st.err = scanReposErrorText(err, conn.Path, conn.Kind == store.SSH)
 				}
 				return
 			}
@@ -351,57 +363,83 @@ func scanReposAddedText(n int) string {
 	return fmt.Sprintf("Added %d repositories.", n)
 }
 
+// scanReposCheckItem pairs a checked row's index with its path, captured on
+// the UI thread before the check workers start.
+type scanReposCheckItem struct {
+	idx  int
+	path string
+}
+
 // scanReposAdd starts the checks of the checked rows in a background
 // worker, at most scanReposCheckWorkers of them at once. Each check is
 // read-only — TopLevel, never a write — and answers the working tree root
 // the repository is added with. When every check has answered, the
 // successes join the list in one save on the UI thread: all of them, or
 // none of them when the list cannot be saved. Canceling or closing the
-// dialog while the checks run drops the completion, so nothing is added.
+// dialog while the checks run cancels ctx — stopping queued checks from
+// starting and canceling the in-flight ones — and drops the completion, so
+// nothing is added or written to state.
 func (a *app) scanReposAdd(st *scanReposUIState) {
 	if st.checking || st.busy {
 		return
 	}
-	var indexes []int
-	paths := map[int]string{}
+	var items []scanReposCheckItem
 	for i := range st.rows {
 		if st.rows[i].checked && !st.rows[i].inList {
-			indexes = append(indexes, i)
-			paths[i] = st.rows[i].path
+			items = append(items, scanReposCheckItem{idx: i, path: st.rows[i].path})
 		}
 	}
-	if len(indexes) == 0 {
+	if len(items) == 0 {
 		return
 	}
 	// The workers read only what they captured here: the rows belong to the
 	// UI thread.
 	repo := st.repo
 	conn := st.conn
+	topLevel := scanReposTopLevelFn
+	ctx, cancel := context.WithCancel(context.Background())
 	st.checking = true
-	st.checkDone, st.checkTotal = 0, len(indexes)
+	st.cancel = cancel
+	st.checkDone, st.checkTotal = 0, len(items)
 	st.err, st.note = "", ""
 	st.failures, st.addedNote = nil, ""
 	st.gen++
 	gen := st.gen
 
 	a.spawn(func() {
-		tops := make([]string, len(indexes))
-		fails := make([]error, len(indexes))
+		defer cancel()
+		tops := make([]string, len(items))
+		fails := make([]error, len(items))
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		done := 0
 		sem := make(chan struct{}, scanReposCheckWorkers)
-		for k, idx := range indexes {
+	dispatch:
+		for k, item := range items {
+			select {
+			case <-ctx.Done():
+				break dispatch
+			case sem <- struct{}{}:
+			}
+			if ctx.Err() != nil {
+				<-sem
+				break
+			}
 			wg.Add(1)
-			sem <- struct{}{}
-			go func(k, idx int) {
+			go func(k int, p string) {
 				defer wg.Done()
 				defer func() { <-sem }()
+				if ctx.Err() != nil {
+					return
+				}
 				rowRepo := repo
-				if ex, ok := sshBrowseExecutor(repo, paths[idx]); ok {
+				if ex, ok := sshBrowseExecutor(repo, p); ok {
 					rowRepo = git.New(ex)
 				}
-				top, err := rowRepo.TopLevel()
+				top, err := topLevel(ctx, rowRepo)
+				if ctx.Err() != nil {
+					return
+				}
 				tops[k], fails[k] = top, err
 				mu.Lock()
 				done++
@@ -413,19 +451,24 @@ func (a *app) scanReposAdd(st *scanReposUIState) {
 					}
 					st.checkDone = n
 				})
-			}(k, idx)
+			}(k, item.path)
 		}
 		wg.Wait()
+		if ctx.Err() != nil {
+			return
+		}
 		a.post(func() {
 			if !st.open || gen != st.gen {
 				// The dialog closed or moved on while the checks ran:
 				// nothing is added.
 				return
 			}
+			st.cancel = nil
+			cancel()
 			st.checking = false
 			var rs []store.Repo
 			var failed []int
-			for k := range indexes {
+			for k := range items {
 				if fails[k] != nil {
 					failed = append(failed, k)
 					continue
@@ -452,7 +495,7 @@ func (a *app) scanReposAdd(st *scanReposUIState) {
 			// The rows that failed stay behind, unchecked, with their
 			// reasons; everything else is in the list now.
 			for _, k := range failed {
-				idx := indexes[k]
+				idx := items[k].idx
 				st.rows[idx].checked = false
 			}
 			if len(failed) == 0 {
@@ -463,7 +506,7 @@ func (a *app) scanReposAdd(st *scanReposUIState) {
 			}
 			lines := make([]string, 0, len(failed))
 			for _, k := range failed {
-				idx := indexes[k]
+				idx := items[k].idx
 				reason := git.RedactText(fails[k].Error())
 				if conn.Kind == store.SSH {
 					reason = explainSSHError(fails[k])
@@ -627,11 +670,18 @@ func (a *app) scanReposForm(c *ui.Context, st *scanReposUIState, p palette, subm
 	ui.Text(c, "Finds Git repositories up to 4 levels below this folder. Hidden folders and symbolic links are skipped.").FontSize(12).TextColor(p.muted)
 
 	if st.busy {
+		// Moving focus off the clicked Scan button (which becomes Stop) onto
+		// the status row prevents a subsequent Enter press from activating Stop
+		// while keeping Tab navigation to Cancel and Stop intact.
 		ui.Row(c.Key("scan-repos-status")).
 			FillWidth().
 			Role(ui.RoleStatus).
 			Label("Repository Scan Status").
 			Busy(true).
+			Focusable().
+			TabStop(false).
+			FocusRing(false).
+			AutoFocus().
 			Gap(8).
 			AlignItems(ui.Center).
 			Children(func() {
@@ -681,9 +731,22 @@ func (a *app) scanReposResults(c *ui.Context, st *scanReposUIState, p palette) {
 			Children(func() {
 				ui.Column(c).FillWidth().Gap(4).Children(func() {
 					ui.Text(c, st.addedNote).FontSize(12.5).TextColor(p.danger)
-					for _, line := range st.failures {
-						ui.Text(c, line).FontSize(12).TextColor(p.muted)
-					}
+					ui.Scroll(c.Key("scan-repos-failures-scroll")).FillWidth().MaxHeight(120).Shrink(0).Children(func() {
+						ui.Column(c).FillWidth().Gap(4).Children(func() {
+							shown := st.failures
+							more := 0
+							if len(shown) > scanReposMaxFailureLines {
+								more = len(shown) - scanReposMaxFailureLines
+								shown = shown[:scanReposMaxFailureLines]
+							}
+							for _, line := range shown {
+								ui.Text(c, line).FontSize(12).TextColor(p.muted)
+							}
+							if more > 0 {
+								ui.Text(c, fmt.Sprintf("and %d more", more)).FontSize(12).TextColor(p.faint)
+							}
+						})
+					})
 				})
 			})
 	}
@@ -732,6 +795,7 @@ func (a *app) scanReposResults(c *ui.Context, st *scanReposUIState, p palette) {
 							}
 						})
 					})
+				st.focusFirstRow = false
 				if st.truncated {
 					ui.Row(c.Key("scan-repos-truncated")).
 						FillWidth().
@@ -744,6 +808,8 @@ func (a *app) scanReposResults(c *ui.Context, st *scanReposUIState, p palette) {
 						})
 				}
 			})
+	} else {
+		st.focusFirstRow = false
 	}
 
 	if st.checking {
@@ -768,8 +834,9 @@ func (a *app) scanReposResults(c *ui.Context, st *scanReposUIState, p palette) {
 func (a *app) scanReposPickFolder(st *scanReposUIState) {
 	win := a.win
 	gen := st.gen
+	pick := pickLocalFolderFn
 	a.spawn(func() {
-		dir, err := pickLocalFolderFn(win)
+		dir, err := pick(win)
 		if err != nil || dir == "" {
 			return
 		}

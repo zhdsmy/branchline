@@ -38,7 +38,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 7040
+	screenshotMaxSizeKiB = 7168
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"

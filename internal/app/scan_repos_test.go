@@ -2,10 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,6 +53,37 @@ func scanReposStubScan(t *testing.T, fn func(ctx context.Context, ex git.Executo
 	prev := scanReposFn
 	scanReposFn = fn
 	t.Cleanup(func() { scanReposFn = prev })
+}
+
+// scanReposStubTopLevel substitutes the per-repository TopLevel check of
+// Add, restoring the real one afterwards.
+func scanReposStubTopLevel(t *testing.T, fn func(ctx context.Context, r *git.Repo) (string, error)) {
+	t.Helper()
+	prev := scanReposTopLevelFn
+	scanReposTopLevelFn = fn
+	t.Cleanup(func() { scanReposTopLevelFn = prev })
+}
+
+// scanReposLocalTree lists every path below dir on this machine so tests can
+// verify that scanning and checking write nothing into any folder.
+func scanReposLocalTree(t *testing.T, dir string) string {
+	t.Helper()
+	var entries []string
+	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, rel+":"+d.Type().String())
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk local tree %s: %v", dir, err)
+	}
+	return strings.Join(entries, "\n")
 }
 
 // scanReposStubTimeout shortens the scan deadline, restoring it afterwards.
@@ -285,6 +319,9 @@ func TestScanReposSelectAll(t *testing.T) {
 			t.Fatalf("row %q not checked after Select All", rel)
 		}
 	}
+	if scanReposCheck(t, h, "one").Checked {
+		t.Fatal("Select All checked an In list row")
+	}
 	if !h.ui.HasText("Add 4 Repositories") {
 		t.Fatalf("the primary button does not count the four addable rows; texts=%q", h.ui.Texts())
 	}
@@ -293,10 +330,11 @@ func TestScanReposSelectAll(t *testing.T) {
 
 // Adding a selection saves exactly the checked rows — with the working tree
 // root TopLevel answered as their path and the folder name as their name —
-// marks nothing opened, keeps the current repository open, and a rescan
-// shows the added rows as In list.
+// marks nothing opened, keeps the current repository open, writes nothing
+// into the scanned folders, and a rescan shows the added rows as In list.
 func TestScanReposAddAndRescanInList(t *testing.T) {
 	root := scanReposTree(t)
+	before := scanReposLocalTree(t, root)
 	other := newGitRepo(t, "scan-current")
 	other.CommitFile("a.txt", "one\n", "initial commit")
 	h := newTestApp(t)
@@ -360,6 +398,9 @@ func TestScanReposAddAndRescanInList(t *testing.T) {
 	}
 	if !h.app.session.HasRepo() || h.app.session.Meta().ID != currentID {
 		t.Fatal("adding scanned repositories moved the open repository")
+	}
+	if after := scanReposLocalTree(t, root); after != before {
+		t.Fatalf("local scanned folders changed\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 
 	// A rescan shows the added rows as In list.
@@ -596,6 +637,9 @@ func scanReposWaitStarted(t *testing.T, started <-chan struct{}) {
 // the form returns to the location step saying the scan stopped, with the
 // folder still in the input.
 func TestScanReposStopCancelsScan(t *testing.T) {
+	// Keep the deadline short so a regression that forgets to cancel ctx
+	// fails promptly instead of holding cleanup open for 60 seconds.
+	scanReposStubTimeout(t, 2*time.Second)
 	started, errs := scanReposBlockingScan(t)
 	h := newTestApp(t)
 	scanReposOpenDialog(t, h)
@@ -641,6 +685,7 @@ func TestScanReposStopCancelsScan(t *testing.T) {
 // and the dialog closes.
 func scanReposCancelScanCase(t *testing.T, name string, cancel func(t *testing.T, h *testHarness)) {
 	t.Run(name, func(t *testing.T) {
+		scanReposStubTimeout(t, 2*time.Second)
 		started, errs := scanReposBlockingScan(t)
 		h := newTestApp(t)
 		scanReposOpenDialog(t, h)
@@ -972,9 +1017,25 @@ func TestScanReposSSHBrowseWritesAddressBackLoopbackSSH(t *testing.T) {
 		t.Fatalf("Tab did not move into the identity field: %+v; texts=%q", identity, h.ui.Texts())
 	}
 
-	// Escape with the browser open closed only it; Escape again closes the
-	// dialog — proven here because the browser is long closed: the dialog
-	// answers its own Escape.
+	// Opening the browser again and pressing Escape closes only the browser,
+	// leaving the scan dialog open; Escape a second time closes the dialog.
+	if err := h.ui.Click("Browse…"); err != nil {
+		t.Fatalf("reopen Browse…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Choose Folder on ") {
+		t.Fatalf("the folder browser did not reopen; texts=%q", h.ui.Texts())
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if h.ui.HasText("Choose Folder on ") {
+		t.Fatal("Escape did not close the folder browser")
+	}
+	if !scanReposStateOf(h).open {
+		t.Fatal("Escape over the folder browser also closed the scan dialog")
+	}
+
 	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()
 	if scanReposStateOf(h).open {
@@ -1114,4 +1175,329 @@ func TestScanReposLoopbackSSH(t *testing.T) {
 	if fmt.Sprint(snap.Commits[0].Subject) != "initial commit" {
 		t.Fatalf("first commit subject = %q, want initial commit", snap.Commits[0].Subject)
 	}
+}
+
+// Canceling or pressing Escape while Add checks are running cancels the
+// in-flight checks, prevents queued rows beyond the 4-worker limit from ever
+// starting, adds nothing, and leaves dialog state untouched after close.
+func TestScanReposCancelDuringCheckStopsQueuedChecks(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel func(t *testing.T, h *testHarness)
+	}{
+		{
+			name: "cancel_button",
+			cancel: func(t *testing.T, h *testHarness) {
+				mustClick(t, h, "Cancel")
+			},
+		},
+		{
+			name: "escape",
+			cancel: func(t *testing.T, h *testHarness) {
+				h.ui.Key(0, ui.KeyEscape)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const totalRows = 12
+			repos := make([]string, totalRows)
+			for i := range totalRows {
+				repos[i] = fmt.Sprintf("/fake/root/repo-%02d", i)
+			}
+			scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+				return git.RepoScan{Root: "/fake/root", Repos: repos}, nil
+			})
+
+			entered := make(chan struct{}, totalRows)
+			release := make(chan struct{})
+			var releaseOnce sync.Once
+			t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+
+			var started, canceled, cur, maxConc atomic.Int32
+			scanReposStubTopLevel(t, func(ctx context.Context, r *git.Repo) (string, error) {
+				n := cur.Add(1)
+				defer cur.Add(-1)
+				for {
+					prev := maxConc.Load()
+					if n <= prev || maxConc.CompareAndSwap(prev, n) {
+						break
+					}
+				}
+				started.Add(1)
+				entered <- struct{}{}
+				select {
+				case <-ctx.Done():
+					canceled.Add(1)
+					return "", ctx.Err()
+				case <-release:
+					return r.Exec.Describe(), nil
+				}
+			})
+
+			h := newTestApp(t)
+			scanReposOpenDialog(t, h)
+			scanReposScanAndWait(t, h, "/fake/root")
+			mustClick(t, h, fmt.Sprintf("Add %d Repositories", totalRows))
+			h.ui.Frame()
+
+			for range scanReposCheckWorkers {
+				select {
+				case <-entered:
+				case <-time.After(queueTimeout):
+					t.Fatalf("only %d checks started, want %d", started.Load(), scanReposCheckWorkers)
+				}
+			}
+
+			// Plain Enter and ⌘↩ do nothing while checks are in flight.
+			h.ui.Key(0, ui.KeyEnter)
+			h.ui.Frame()
+			h.ui.Key(ui.Cmd, ui.KeyEnter)
+			h.ui.Frame()
+			if st := scanReposStateOf(h); !st.open || !st.checking {
+				t.Fatalf("Enter or ⌘↩ disrupted running checks: open=%v checking=%v", st.open, st.checking)
+			}
+
+			tc.cancel(t, h)
+			h.ui.Frame()
+			h.drain()
+
+			if got := started.Load(); got != scanReposCheckWorkers {
+				t.Fatalf("started %d checks after %s, want at most %d (queued checks must not start)", got, tc.name, scanReposCheckWorkers)
+			}
+			if got := maxConc.Load(); got > scanReposCheckWorkers {
+				t.Fatalf("concurrent checks reached %d, want <= %d", got, scanReposCheckWorkers)
+			}
+			if got := canceled.Load(); got != scanReposCheckWorkers {
+				t.Fatalf("canceled %d in-flight checks, want %d", got, scanReposCheckWorkers)
+			}
+			st := scanReposStateOf(h)
+			if st.open || st.checking || st.checkDone != 0 || st.addedNote != "" || len(st.failures) != 0 {
+				t.Fatalf("closed dialog state was mutated: open=%v checking=%v done=%d addedNote=%q failures=%d",
+					st.open, st.checking, st.checkDone, st.addedNote, len(st.failures))
+			}
+			if len(h.store.Repos()) != 0 {
+				t.Fatalf("canceled add saved repositories: %+v", h.store.Repos())
+			}
+			if h.app.toast != "" {
+				t.Fatalf("canceled add set toast %q", h.app.toast)
+			}
+		})
+	}
+}
+
+// Hundreds of check failures keep the results dialog inside the window with
+// a scrollable capped failure list, leaving the footer buttons visible and
+// clickable.
+func TestScanReposLongFailureListBounded(t *testing.T) {
+	const totalRows = 200
+	repos := make([]string, totalRows)
+	for i := range totalRows {
+		repos[i] = fmt.Sprintf("/fake/many/repo-%03d", i)
+	}
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{Root: "/fake/many", Repos: repos}, nil
+	})
+	scanReposStubTopLevel(t, func(ctx context.Context, r *git.Repo) (string, error) {
+		return "", errors.New("fatal: not a git repository")
+	})
+
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, "/fake/many")
+	mustClick(t, h, fmt.Sprintf("Add %d Repositories", totalRows))
+	h.ui.Frame()
+	h.drain()
+
+	if !scanReposStateOf(h).open {
+		t.Fatal("dialog closed despite failed checks")
+	}
+	if !h.ui.HasText("Added 0 repositories. 200 folders could not be added:") {
+		t.Fatalf("failure header missing; texts=%q", h.ui.Texts())
+	}
+	wantMore := fmt.Sprintf("and %d more", totalRows-scanReposMaxFailureLines)
+	if !h.ui.HasText(wantMore) {
+		t.Fatalf("overflow summary %q missing; texts=%q", wantMore, h.ui.Texts())
+	}
+	if !h.ui.HasText("repo-000:") {
+		t.Fatalf("first failure line missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("repo-199:") {
+		t.Fatal("uncapped failure list rendered row 199")
+	}
+
+	dlg, ok := h.ui.AccessByRole(ui.RoleDialog, "Scan for Repositories")
+	if !ok {
+		t.Fatal("dialog accessibility node missing")
+	}
+	if dlg.Bounds.Y < 0 || dlg.Bounds.Y+dlg.Bounds.H > 800 {
+		t.Fatalf("dialog overflowed the 800px window: bounds=%+v", dlg.Bounds)
+	}
+	for _, btn := range []string{"Cancel", "Back"} {
+		info, ok := h.ui.AccessByRole(ui.RoleButton, btn)
+		if !ok {
+			t.Fatalf("button %q missing", btn)
+		}
+		if info.Bounds.Y < 0 || info.Bounds.Y+info.Bounds.H > 800 {
+			t.Fatalf("button %q pushed outside window: bounds=%+v", btn, info.Bounds)
+		}
+	}
+	mustClick(t, h, "Back")
+	h.ui.Frame()
+	if scanReposStateOf(h).step != scanStepChoose {
+		t.Fatalf("Back from long failure list left step %d, want choose", scanReposStateOf(h).step)
+	}
+	closeDialog(t, h)
+}
+
+// Plain Enter submits inside the Folder input, plain Enter and ⌘↩ do nothing
+// while a scan runs (including after clicking Scan with the mouse) while Tab
+// and Escape still work, and Back returns from results with the local and SSH
+// inputs preserved.
+func TestScanReposBackPreservesInputsAndEnterBehavior(t *testing.T) {
+	scanReposStubTimeout(t, 2*time.Second)
+
+	// 1. Enter in the Folder input starts the scan; Enter and ⌘↩ during the
+	// scan do not stop it; Escape cancels and closes.
+	started, errs := scanReposBlockingScan(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	h.ui.Type("/tmp")
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	scanReposWaitStarted(t, started)
+
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	h.ui.Frame()
+	st := scanReposStateOf(h)
+	if st.step != scanStepScanning || !st.busy {
+		t.Fatalf("Enter or ⌘↩ stopped a scan started by Enter: step=%d busy=%v note=%q", st.step, st.busy, st.note)
+	}
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	select {
+	case err := <-errs:
+		if err != context.Canceled {
+			t.Fatalf("Escape ended scan with %v, want canceled", err)
+		}
+	case <-time.After(queueTimeout):
+		t.Fatal("Escape after Tab did not cancel the scan")
+	}
+	h.drain()
+
+	// 2. Clicking Scan with the mouse must not leave focus on Stop so that a
+	// plain Enter press immediately stops the scan.
+	started2, errs2 := scanReposBlockingScan(t)
+	scanReposOpenDialog(t, h)
+	scanReposScan(t, h, "/tmp")
+	scanReposWaitStarted(t, started2)
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	st = scanReposStateOf(h)
+	if st.step != scanStepScanning || !st.busy {
+		t.Fatalf("plain Enter after mouse-clicking Scan triggered Stop: step=%d busy=%v note=%q", st.step, st.busy, st.note)
+	}
+	mustClick(t, h, "Stop")
+	h.ui.Frame()
+	select {
+	case err := <-errs2:
+		if err != context.Canceled {
+			t.Fatalf("Stop ended scan with %v, want canceled", err)
+		}
+	case <-time.After(queueTimeout):
+		t.Fatal("Stop did not cancel the scan")
+	}
+	h.drain()
+
+	// 3. Back from results preserves both local and SSH inputs.
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{Root: "/tmp/projects", Repos: []string{"/tmp/projects/a"}}, nil
+	})
+	focusField(t, h, "Folder")
+	h.ui.Key(ui.Cmd, ui.KeyA)
+	h.ui.Type("/tmp/projects")
+	h.ui.Frame()
+	mustClick(t, h, "Scan")
+	h.ui.Frame()
+	h.drain()
+	if scanReposStateOf(h).step != scanStepResults {
+		t.Fatalf("local scan did not reach results: step=%d err=%q", scanReposStateOf(h).step, scanReposStateOf(h).err)
+	}
+	mustClick(t, h, "Back")
+	h.ui.Frame()
+	st = scanReposStateOf(h)
+	if st.step != scanStepChoose || st.folder != "/tmp/projects" {
+		t.Fatalf("after local Back: step=%d folder=%q, want choose and /tmp/projects", st.step, st.folder)
+	}
+
+	mustClick(t, h, "SSH Server")
+	h.ui.Frame()
+	h.ui.Type("alice@example.test:/srv/repos")
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	h.ui.Type("~/.ssh/id_scan_test")
+	h.ui.Frame()
+	mustClick(t, h, "Scan")
+	h.ui.Frame()
+	h.drain()
+	if scanReposStateOf(h).step != scanStepResults {
+		t.Fatalf("SSH scan did not reach results: step=%d err=%q", scanReposStateOf(h).step, scanReposStateOf(h).err)
+	}
+	mustClick(t, h, "Back")
+	h.ui.Frame()
+	st = scanReposStateOf(h)
+	if st.step != scanStepChoose || st.location != cloneSSHServer ||
+		st.serverFolder != "alice@example.test:/srv/repos" || st.serverIdentity != "~/.ssh/id_scan_test" {
+		t.Fatalf("after SSH Back: step=%d loc=%d folder=%q identity=%q",
+			st.step, st.location, st.serverFolder, st.serverIdentity)
+	}
+	closeDialog(t, h)
+}
+
+// When saving the repository list fails during Add, the dialog stays open
+// with the save error and nothing is added in memory or on disk.
+func TestScanReposSaveFailureRollsBackInDialog(t *testing.T) {
+	root := scanReposTree(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	// Block the atomic temp file the store writes on save.
+	blocker := h.store.Path() + ".tmp"
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatalf("block store save: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(blocker) })
+
+	mustClick(t, h, "Select All")
+	h.ui.Frame()
+	mustClick(t, h, "one")
+	h.ui.Frame()
+	mustClick(t, h, "two/nested repo")
+	h.ui.Frame()
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+
+	if !scanReposStateOf(h).open {
+		t.Fatal("dialog closed after a failed store save")
+	}
+	if !h.ui.HasText("Cannot save the repository list:") {
+		t.Fatalf("save failure message missing; texts=%q", h.ui.Texts())
+	}
+	if len(h.store.Repos()) != 0 {
+		t.Fatalf("failed save left repositories in memory: %+v", h.store.Repos())
+	}
+	disk, err := store.Open(h.store.Path())
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if len(disk.Repos()) != 0 {
+		t.Fatalf("failed save wrote repositories to disk: %+v", disk.Repos())
+	}
+	closeDialog(t, h)
 }
