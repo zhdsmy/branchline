@@ -11,10 +11,10 @@ import (
 )
 
 // laneColors color the lanes of the commit graph, one set per theme
-// polarity. Both keep the eight hues of v1's commits.go; the light set
-// darkens the green, amber, cyan and lime lanes because the original shades
-// fall under WCAG's 3:1 non-text contrast on the near-white window, while
-// the dark set keeps them, all readable on the dark background.
+// polarity. Both sets share the same eight hues; the light set darkens
+// the green, amber, cyan and lime lanes because the plain shades fall
+// under WCAG's 3:1 non-text contrast on the near-white window, while the
+// dark set keeps the plain shades, all readable on the dark background.
 var lightLaneColors = []ui.Color{
 	ui.Hex("#3b82f6"), ui.Hex("#ef4444"), ui.Hex("#009e68"), ui.Hex("#c87700"),
 	ui.Hex("#8b5cf6"), ui.Hex("#ec4899"), ui.Hex("#0097b5"), ui.Hex("#5a9b00"),
