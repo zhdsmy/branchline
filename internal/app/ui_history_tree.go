@@ -244,6 +244,12 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 	// with that item as rows come and go. Here the selection is derived
 	// fresh every frame, so the list's own tracking must never apply.
 	fileList.Choose(desired)
+	// The rows paint the selection themselves and the theme copy below makes
+	// the list's own fills transparent, so the accent never shows; KeepAccent
+	// keeps the list in that (invisible) accent even without the focus, where
+	// it would otherwise paint its unfocused-selection gray underneath the
+	// row's own translucent wash and darken the chosen row.
+	fileList.KeepAccent = true
 
 	listTheme := *c.Theme()
 	listTheme.Accent = ui.Transparent

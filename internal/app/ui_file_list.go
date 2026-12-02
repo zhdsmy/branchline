@@ -32,6 +32,12 @@ func changedFileList(c *ui.Context, state *ui.ListState, files []git.FileChange,
 	state.Key = func(row int) any { return keys[row] }
 	state.Label = func(row int) string { return "File " + files[row].Path }
 	state.Selected = sel
+	// The rows paint the selection themselves and the theme copy below makes
+	// the list's own fills transparent, so the accent never shows; KeepAccent
+	// keeps the list in that (invisible) accent even without the focus, where
+	// it would otherwise paint its unfocused-selection gray underneath the
+	// row's own translucent wash and darken the chosen row.
+	state.KeepAccent = true
 
 	listTheme := *c.Theme()
 	listTheme.Accent = ui.Transparent

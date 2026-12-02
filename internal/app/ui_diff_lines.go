@@ -189,7 +189,7 @@ func (d *diffPanel) renderLineActions(s *repoSession, scope string, p palette) f
 func (d *diffPanel) lineActionButton(c *ui.Context, s *repoSession, p palette, unit, verb string, act func()) {
 	label := verb + " " + unit
 	t := c.Theme()
-	btn := ui.ButtonBase(c).Key(unit+"-"+verb).
+	btn := ui.ButtonBase(c.Key(unit+"-"+verb)).
 		Padding(0, t.Space(2)).
 		Height(18).
 		Radius(t.Radius-2).

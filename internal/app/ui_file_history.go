@@ -630,7 +630,7 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 				list := ui.List(c.Key("file-history-scroll"), &st.histList, len(st.histCommits)).
 					Grow(1).FillWidth().MinHeight(0).Label("File History").
 					Rows(func(r ui.ListRow) {
-						a.fileHistoryCommitRow(r.Context, p, r.Selected(), st.histCommits[r.Index].Commit)
+						a.fileHistoryCommitRow(r.Context, p, r.Emphasized(), st.histCommits[r.Index].Commit)
 					})
 				if list.Changed() && st.histSel >= 0 && st.histSel < len(st.histCommits) {
 					cm := st.histCommits[st.histSel]
@@ -649,11 +649,13 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 }
 
 // fileHistoryCommitRow draws one commit of the file's history: subject,
-// author, short hash and date, in colors readable over the filled selection
-// background when the row is the chosen one.
-func (a *app) fileHistoryCommitRow(c *ui.Context, p palette, selected bool, cm git.Commit) {
+// author, short hash and date. emphasized tells it the list shows the row's
+// fill in the accent — while the list has the focus: the white-on-accent
+// text colors apply only on that fill; a chosen row of the unfocused list
+// shows in gray, where the ordinary text colors are the readable ones.
+func (a *app) fileHistoryCommitRow(c *ui.Context, p palette, emphasized bool, cm git.Commit) {
 	subjectColor, metaColor := p.text, p.muted
-	if selected {
+	if emphasized {
 		subjectColor, metaColor = p.onAccent, p.onAccentMuted
 	}
 	ui.Row(c).
@@ -788,7 +790,7 @@ func (a *app) fileBlameList(c *ui.Context, p palette) {
 			ui.List(c.Key("file-blame-scroll"), &st.blameList, len(st.blameLines)).
 				Grow(1).FillWidth().MinHeight(0).Label("File Blame").
 				Rows(func(r ui.ListRow) {
-					a.fileBlameRow(r.Context, p, r.Selected(), st.blameLines[r.Index])
+					a.fileBlameRow(r.Context, p, r.Emphasized(), st.blameLines[r.Index])
 				})
 		})
 }
@@ -797,10 +799,14 @@ func (a *app) fileBlameList(c *ui.Context, p palette) {
 // the first line of a commit's run, and the line's text. The cells stay
 // present but empty on the lines after it so the columns never shift. The
 // line's monospace text follows the code font size preference; the default
-// keeps the built-in 11.5pt face and the 20px row exactly.
-func (a *app) fileBlameRow(c *ui.Context, p palette, selected bool, l git.BlameLine) {
+// keeps the built-in 11.5pt face and the 20px row exactly. emphasized tells
+// it the list shows the row's fill in the accent — while the list has the
+// focus: the white-on-accent text colors apply only on that fill; a chosen
+// row of the unfocused list shows in gray, where the ordinary text colors
+// are the readable ones.
+func (a *app) fileBlameRow(c *ui.Context, p palette, emphasized bool, l git.BlameLine) {
 	metaColor, textColor := p.muted, p.text
-	if selected {
+	if emphasized {
 		metaColor, textColor = p.onAccentMuted, p.onAccent
 	}
 	subject, date, author := "", "", ""
