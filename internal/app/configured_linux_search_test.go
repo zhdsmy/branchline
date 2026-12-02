@@ -161,9 +161,9 @@ func TestConfiguredLinuxCommitSearch(t *testing.T) {
 	}
 	h.ui.Frame()
 	h.drain()
-	assertSearch("SSH file", append([]string{
+	assertSearch("SSH file", append(append([]string{
 		"--topo-order", "-n", "500",
-	}, allRevs...)...)
+	}, allRevs...), "--", ":(glob,icase)**/*needle*")...)
 	// The filtered walk intersects: a commit matches only when it changed a
 	// file both inside src and named for the query.
 	if err := h.ui.Click("Filter path"); err != nil {
@@ -173,9 +173,9 @@ func TestConfiguredLinuxCommitSearch(t *testing.T) {
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
 	h.drain()
-	assertSearch("SSH file intersected", append([]string{
+	assertSearch("SSH file intersected", append(append([]string{
 		"--topo-order", "-n", "500",
-	}, allRevs...)...)
+	}, allRevs...), "--", ":(glob,icase)src/**/*needle*")...)
 	if got := searchResultSubjects(st); !slices.Equal(got, []string{"touch src needle"}) {
 		t.Fatalf("SSH intersected file subjects = %q, want exactly [touch src needle]", got)
 	}
