@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -130,4 +132,72 @@ func TestConfiguredLinuxScanRepos(t *testing.T) {
 	if snap.Status.Head != wantHead {
 		t.Fatalf("history HEAD = %q, want %q", snap.Status.Head, wantHead)
 	}
+
+	// A scan root reached through a symbolic link on the server: the rows
+	// come back along the link, the list saves the physical paths TopLevel
+	// answers, and scanning the same link again marks the rows In list.
+	t.Run("symlink root", func(t *testing.T) {
+		real := strings.TrimSpace(srv.RunShell(t, "mktemp -d "+git.ShellQuote(srv.RootDir+"-scanlink.XXXXXX")))
+		if !strings.HasPrefix(real, srv.RootDir+"-scanlink.") {
+			t.Fatalf("unexpected remote scan dir %q (root %q)", real, srv.RootDir)
+		}
+		t.Cleanup(func() {
+			srv.RunShell(t, "rm -rf -- "+git.ShellQuote(real))
+		})
+		scanReposServerRepo(t, srv, real+"/linkalpha")
+		scanReposServerRepo(t, srv, real+"/linkbeta")
+		link := real + "-link"
+		srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
+		t.Cleanup(func() {
+			srv.RunShell(t, "rm -f -- "+git.ShellQuote(link))
+		})
+
+		scanServer := func() {
+			t.Helper()
+			scanReposOpenDialog(t, h)
+			if err := h.ui.Click("SSH Server"); err != nil {
+				t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+			}
+			h.ui.Frame()
+			h.ui.Type(srv.Address(link))
+			h.ui.Frame()
+			if err := h.ui.Click("Scan"); err != nil {
+				t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+			}
+			h.ui.Frame()
+			h.drain()
+			st := scanReposStateOf(h)
+			if st.step != scanStepResults {
+				t.Fatalf("the scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+			}
+		}
+
+		scanServer()
+		if len(scanReposStateOf(h).rows) != 2 {
+			t.Fatalf("the scan found %d repositories, want 2: %+v", len(scanReposStateOf(h).rows), scanReposStateOf(h).rows)
+		}
+		mustClick(t, h, "Add 2 Repositories")
+		h.ui.Frame()
+		h.drain()
+		if !h.ui.HasText("Added 2 repositories.") {
+			t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+		}
+		for _, r := range h.store.Repos() {
+			if strings.HasSuffix(r.Path, "-link") || strings.Contains(r.Path, "-link/") {
+				t.Fatalf("the repository was saved at the scan path instead of TopLevel's: %+v", r)
+			}
+		}
+
+		scanServer()
+		for _, rel := range []string{"linkalpha", "linkbeta"} {
+			box := scanReposCheck(t, h, rel)
+			if box.Checked || !box.Disabled {
+				t.Fatalf("row %q = checked %v disabled %v after the rescan, want In list", rel, box.Checked, box.Disabled)
+			}
+		}
+		if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+			t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+		}
+		closeDialog(t, h)
+	})
 }

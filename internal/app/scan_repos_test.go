@@ -463,6 +463,112 @@ func TestScanReposAddUsesTopLevelResolution(t *testing.T) {
 	}
 }
 
+// Scanning through a symbolic link, adding the selection and scanning the
+// same way again marks every added row In list: the list holds the physical
+// paths TopLevel answered, while the rows come back along the link, and the
+// comparison must still recognize them — with nothing left to check, the
+// primary button is a disabled Add 0 Repositories. A repository created
+// since the first scan stays checked and addable.
+func TestScanReposRescanThroughSymlinkMarksInList(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real := filepath.Join(parent, "scanreal")
+	scanReposMkRepo(t, filepath.Join(real, "alpha"))
+	scanReposMkRepo(t, filepath.Join(real, "beta"))
+	link := filepath.Join(parent, "scanlink")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	h := newTestApp(t)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, link)
+	for _, row := range scanReposStateOf(h).rows {
+		if !strings.HasPrefix(row.path, link) {
+			t.Fatalf("row %q is not under the logical scan root %q", row.path, link)
+		}
+	}
+	if !h.ui.HasText("Add 2 Repositories") {
+		t.Fatalf("the primary button does not count two; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Added 2 repositories.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	for _, r := range h.store.Repos() {
+		if strings.Contains(r.Path, "scanlink") {
+			t.Fatalf("the repository was saved at the scan path instead of TopLevel's: %+v", r)
+		}
+	}
+
+	// Rescan the same folder the same way: both rows are the list's own
+	// repositories under another spelling of their path.
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, link)
+	for _, rel := range []string{"alpha", "beta"} {
+		box := scanReposCheck(t, h, rel)
+		if box.Checked || !box.Disabled {
+			t.Fatalf("row %q = checked %v disabled %v after the rescan, want In list", rel, box.Checked, box.Disabled)
+		}
+	}
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+	}
+	mustClick(t, h, "Cancel")
+	h.ui.Frame()
+
+	// A repository created since the first scan is not in the list: it
+	// stays checked and addable next to the two In list rows.
+	scanReposMkRepo(t, filepath.Join(real, "gamma"))
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, link)
+	if box := scanReposCheck(t, h, "gamma"); !box.Checked || box.Disabled {
+		t.Fatalf("row gamma = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	}
+	if !h.ui.HasText("Add 1 Repository") {
+		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
+	}
+	closeDialog(t, h)
+}
+
+// The scan marks In list however the list came to hold the repository: a
+// stored physical path matches the rows of a scan through a symbolic link
+// just as a stored logical path does.
+func TestScanReposSymlinkScanMatchesStoredPaths(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real := filepath.Join(parent, "scanreal")
+	scanReposMkRepo(t, filepath.Join(real, "alpha"))
+	scanReposMkRepo(t, filepath.Join(real, "beta"))
+	link := filepath.Join(parent, "scanlink")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(real, "alpha"), Name: "alpha"},
+		store.Repo{Kind: store.Local, Path: filepath.Join(link, "beta"), Name: "beta"},
+	)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, link)
+	for _, rel := range []string{"alpha", "beta"} {
+		box := scanReposCheck(t, h, rel)
+		if box.Checked || !box.Disabled {
+			t.Fatalf("row %q = checked %v disabled %v, want In list", rel, box.Checked, box.Disabled)
+		}
+	}
+	closeDialog(t, h)
+}
+
 // A scanned folder whose .git pointer is broken is found by the scan like
 // any other, but its check fails at Add time: it is listed with the reason,
 // unchecked, while the rest of the selection joins the list.
@@ -1175,6 +1281,91 @@ func TestScanReposLoopbackSSH(t *testing.T) {
 	if fmt.Sprint(snap.Commits[0].Subject) != "initial commit" {
 		t.Fatalf("first commit subject = %q, want initial commit", snap.Commits[0].Subject)
 	}
+}
+
+// Over a real loopback sshd a scan whose root lies behind a symbolic link
+// on the server adds its repositories at the physical paths TopLevel
+// answers, and scanning the same link again marks them In list: nothing
+// stays checked, and the primary button is a disabled Add 0 Repositories.
+func TestScanReposRescanThroughSymlinkLoopbackSSH(t *testing.T) {
+	srv := scanReposStartLoopback(t)
+	real := srv.TempDir(t, "scanlink")
+	for _, rel := range []string{"alpha", "beta"} {
+		scanReposServerRepo(t, srv, real+"/"+rel)
+	}
+	link := real + "-link"
+	srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
+	t.Cleanup(func() {
+		srv.RunShell(t, "rm -f -- "+git.ShellQuote(link))
+	})
+
+	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return srv.Repo(t, meta.Path)
+	}
+
+	scanServer := func() {
+		t.Helper()
+		scanReposOpenDialog(t, h)
+		if err := h.ui.Click("SSH Server"); err != nil {
+			t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+		h.ui.Type(srv.Address(link))
+		h.ui.Key(0, ui.KeyTab)
+		h.ui.Frame()
+		h.ui.Type(srv.Identity)
+		h.ui.Frame()
+		if err := h.ui.Click("Scan"); err != nil {
+			t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+		h.drain()
+		st := scanReposStateOf(h)
+		if st.step != scanStepResults {
+			t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+		}
+	}
+
+	scanServer()
+	st := scanReposStateOf(h)
+	if len(st.rows) != 2 {
+		t.Fatalf("the SSH scan found %d repositories, want 2: %+v", len(st.rows), st.rows)
+	}
+	for _, row := range st.rows {
+		if !strings.HasPrefix(row.path, link) {
+			t.Fatalf("row %q is not under the logical scan root %q", row.path, link)
+		}
+	}
+	if !h.ui.HasText("Add 2 Repositories") {
+		t.Fatalf("the primary button does not count two; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Added 2 repositories.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	for _, r := range h.store.Repos() {
+		if strings.Contains(r.Path, "-link") {
+			t.Fatalf("the repository was saved at the scan path instead of TopLevel's: %+v", r)
+		}
+	}
+
+	scanServer()
+	for _, rel := range []string{"alpha", "beta"} {
+		box := scanReposCheck(t, h, rel)
+		if box.Checked || !box.Disabled {
+			t.Fatalf("row %q = checked %v disabled %v after the rescan, want In list", rel, box.Checked, box.Disabled)
+		}
+	}
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+	}
+	closeDialog(t, h)
 }
 
 // Canceling or pressing Escape while Add checks are running cancels the

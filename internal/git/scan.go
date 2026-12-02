@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,8 +27,16 @@ type RepoScanOptions struct {
 // logical paths under Root, with no symbolic link resolved. Truncated
 // reports that a limit ended the scan early, so more repositories may
 // exist than Repos holds.
+//
+// RealRoot is Root with every symbolic link resolved — the physical path
+// of the starting folder, in the spelling a repository check such as
+// git rev-parse answers with. The scan itself never follows links below
+// Root, so the real path of one row is RealRoot joined with the row's
+// part below Root. RealRoot is empty when the resolution failed, and
+// callers then have only the logical spelling to compare.
 type RepoScan struct {
 	Root      string
+	RealRoot  string
 	Repos     []string
 	Truncated bool
 }
@@ -126,21 +135,28 @@ func scanSort(paths []string) {
 // scanLocal scans this machine. A folder counts toward MaxFolders only
 // when it is readable and searchable (entered to read its entries), so
 // unreadable subfolders are skipped without consuming the folder budget or
-// marking the scan truncated, matching the remote script.
+// marking the scan truncated, matching the remote script. The real root is
+// the starting folder with every symbolic link resolved; when the
+// resolution itself fails the scan reports no real root rather than
+// refusing to run.
 func scanLocal(ctx context.Context, ex *LocalExecutor, maxDepth, maxRepos, maxFolders int) (RepoScan, error) {
 	root, err := validateLocalFolder(ctx, ex.Dir)
 	if err != nil {
 		return RepoScan{}, fmt.Errorf("scan: %w", err)
 	}
+	realRoot, rerr := filepath.EvalSymlinks(root)
+	if rerr != nil {
+		realRoot = ""
+	}
 	if scanHasDotGit(root) {
-		return RepoScan{Root: root, Repos: []string{root}}, nil
+		return RepoScan{Root: root, RealRoot: realRoot, Repos: []string{root}}, nil
 	}
 	s := &scanWalk{maxDepth: maxDepth, maxRepos: maxRepos, maxFolders: maxFolders}
 	if err := s.localDir(ctx, root, 0); err != nil {
 		return RepoScan{}, err
 	}
 	scanSort(s.repos)
-	return RepoScan{Root: root, Repos: s.repos, Truncated: s.stop}, nil
+	return RepoScan{Root: root, RealRoot: realRoot, Repos: s.repos, Truncated: s.stop}, nil
 }
 
 // scanWalk carries the limits and the running totals of one scan. stop is
@@ -271,9 +287,11 @@ func runScanShell(ctx context.Context, ex *SSHExecutor, script string) ([]byte, 
 
 // scanSSH scans the server in one connection: the shared folder prologue
 // prints the status and starting folder's logical path NUL-terminated,
-// then the script prints every repository path NUL-terminated — names can
-// hold newlines, so nothing line-based can carry them — and ends with "1"
-// when a limit ended the scan or "0" when it finished, also NUL-terminated.
+// then the script prints the starting folder's physical path (empty when
+// the server could not resolve it), every repository path NUL-terminated —
+// names can hold newlines, so nothing line-based can carry them — and ends
+// with "1" when a limit ended the scan or "0" when it finished, also
+// NUL-terminated.
 func scanSSH(ctx context.Context, ex *SSHExecutor, maxDepth, maxRepos, maxFolders int) (RepoScan, error) {
 	if err := ctx.Err(); err != nil {
 		return RepoScan{}, err
@@ -293,15 +311,19 @@ func scanParse(out []byte, dir string) (RepoScan, error) {
 	if err != nil {
 		return RepoScan{}, fmt.Errorf("scan: %w", err)
 	}
-	if len(rest) < 1 {
+	if len(rest) < 2 {
 		return RepoScan{}, fmt.Errorf("scan: the server answered with a truncated stream")
+	}
+	realRoot := string(rest[0])
+	if realRoot != "" && !strings.HasPrefix(realRoot, "/") {
+		return RepoScan{}, fmt.Errorf("scan: the server answered with a real root that is not absolute: %q", realRoot)
 	}
 	flag := string(rest[len(rest)-1])
 	if flag != "0" && flag != "1" {
 		return RepoScan{}, fmt.Errorf("scan: the server answered with a bad truncation flag %q", flag)
 	}
 	var repos []string
-	for _, field := range rest[:len(rest)-1] {
+	for _, field := range rest[1 : len(rest)-1] {
 		p := string(field)
 		if !strings.HasPrefix(p, "/") {
 			return RepoScan{}, fmt.Errorf("scan: the server answered with a path that is not absolute: %q", p)
@@ -309,7 +331,7 @@ func scanParse(out []byte, dir string) (RepoScan, error) {
 		repos = append(repos, p)
 	}
 	scanSort(repos)
-	return RepoScan{Root: root, Repos: repos, Truncated: flag == "1"}, nil
+	return RepoScan{Root: root, RealRoot: realRoot, Repos: repos, Truncated: flag == "1"}, nil
 }
 
 // scanScript is the POSIX sh program the server runs. It uses nothing
@@ -328,7 +350,13 @@ func scanScript(dir string, maxDepth, maxRepos, maxFolders int) string {
 	var b strings.Builder
 	b.WriteString("LC_ALL=C; export LC_ALL; ")
 	b.WriteString(remoteFolderEnterScript(dir))
+	// The physical path of the starting folder heads the scan's own fields:
+	// cd -P canonicalizes $PWD in a subshell so a path whose last name is a
+	// newline survives (no command substitution to eat it), and a shell too
+	// old for cd -P answers with the empty field the parse accepts as
+	// unresolved instead of failing the scan.
 	b.WriteString("scan_root=$PWD; ")
+	b.WriteString("(cd -P . 2>/dev/null && printf '%s\\000' \"$PWD\") || printf '\\000'; ")
 	fmt.Fprintf(&b, "scan_maxdepth=%s; scan_maxrepos=%s; scan_maxfolders=%s; ",
 		strconv.Itoa(maxDepth), strconv.Itoa(maxRepos), strconv.Itoa(maxFolders))
 	b.WriteString("scan_count=0; scan_rcount=0; scan_stop=0; ")
