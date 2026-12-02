@@ -928,10 +928,42 @@ func TestScanParseRealRoot(t *testing.T) {
 		t.Fatal("the truncation flag did not survive")
 	}
 
+	if _, err := scanParse(stream("OK", "/work", "relative/work", "/work/alpha", "0"), "/work"); err == nil {
+		t.Fatal("an answer with a relative real root parsed")
+	}
 	if _, err := scanParse(stream("OK", "/work", "0"), "/work"); err == nil {
 		t.Fatal("an answer without the real root field parsed")
 	}
 	if _, err := scanParse(stream("OK", "/work"), "/work"); err == nil {
 		t.Fatal("an answer cut after the root parsed")
 	}
+}
+
+// A scan root whose physical target ends with a newline keeps that trailing
+// newline in RealRoot on both sides: the remote script prints $PWD after
+// cd -P without command substitution, so nothing trims the newline.
+func TestFindRepositoriesSymlinkRootTrailingNewline(t *testing.T) {
+	parent := t.TempDir()
+	real := filepath.Join(parent, "real\n")
+	repoScanBuild(t, real, []string{"r alpha"})
+	link := filepath.Join(parent, "linkdir")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	wantReal, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("resolve the real folder: %v", err)
+	}
+	bothExecutors(t, link, func(t *testing.T, r *Repo) {
+		got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if got.RealRoot != wantReal {
+			t.Fatalf("real root %q, want %q (root %q)", got.RealRoot, wantReal, got.Root)
+		}
+		if !slices.Equal(got.Repos, repoScanWant(link, "alpha")) {
+			t.Fatalf("repos %q, want %q", got.Repos, repoScanWant(link, "alpha"))
+		}
+	})
 }

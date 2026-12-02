@@ -569,6 +569,79 @@ func TestScanReposSymlinkScanMatchesStoredPaths(t *testing.T) {
 	closeDialog(t, h)
 }
 
+// scanReposRealRowPath re-roots a logical scan row at RealRoot without
+// introducing double slashes at "/", losing spaces or newlines, or
+// matching sibling folders that only share a string prefix with root.
+func TestScanReposRealRowPath(t *testing.T) {
+	cases := []struct {
+		name     string
+		realRoot string
+		root     string
+		rowPath  string
+		want     string
+	}{
+		{"empty real root", "", "/tmp/link", "/tmp/link/alpha", ""},
+		{"same root", "/tmp/real", "/tmp/real", "/tmp/real/alpha", ""},
+		{"row is root", "/private/tmp/real", "/tmp/link", "/tmp/link", "/private/tmp/real"},
+		{"normal subfolder", "/private/tmp/real", "/tmp/link", "/tmp/link/sub/alpha", "/private/tmp/real/sub/alpha"},
+		{"root is slash", "/real", "/", "/alpha", "/real/alpha"},
+		{"real root is slash", "/", "/link", "/link/alpha", "/alpha"},
+		{"spaces and newline in row", "/private/tmp/real", "/tmp/link", "/tmp/link/sub dir/new\nline", "/private/tmp/real/sub dir/new\nline"},
+		{"trailing newline in root", "/private/tmp/real\n", "/tmp/link\n", "/tmp/link\n/alpha", "/private/tmp/real\n/alpha"},
+		{"sibling prefix outside root", "/private/tmp/real", "/tmp/link", "/tmp/link2/alpha", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := scanReposRealRowPath(tc.realRoot, tc.root, tc.rowPath); got != tc.want {
+				t.Fatalf("scanReposRealRowPath(%q, %q, %q) = %q, want %q", tc.realRoot, tc.root, tc.rowPath, got, tc.want)
+			}
+		})
+	}
+}
+
+// Scanning a symbolic link that points directly to a repository (so the
+// single row equals the scan root), adding it, and scanning the same link
+// again from the File menu marks it In list and disables Add 0 Repositories.
+func TestScanReposSymlinkRootIsRepoMarksInList(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real := filepath.Join(parent, "realrepo")
+	scanReposMkRepo(t, real)
+	link := filepath.Join(parent, "linkrepo")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the repo root: %v", err)
+	}
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, link)
+	mustClick(t, h, "Add 1 Repository")
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Added 1 repository.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	repos := h.store.Repos()
+	if len(repos) != 1 || repos[0].Path != real {
+		t.Fatalf("stored repos = %+v, want single physical path %q", repos, real)
+	}
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, link)
+	box := scanReposCheck(t, h, "linkrepo")
+	if box.Checked || !box.Disabled {
+		t.Fatalf("row linkrepo = checked %v disabled %v after rescan, want In list", box.Checked, box.Disabled)
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+	}
+	closeDialog(t, h)
+}
+
 // A scanned folder whose .git pointer is broken is found by the scan like
 // any other, but its check fails at Add time: it is listed with the reason,
 // unchecked, while the rest of the selection joins the list.
