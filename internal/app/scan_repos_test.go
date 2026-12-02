@@ -1,0 +1,1052 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sshtest"
+	"github.com/zhdsmy/branchline/internal/store"
+)
+
+// The tests of this file drive the Scan for Repositories dialog from its
+// real entries: the File menu, the switcher popup, the keys and the mouse.
+// State fields are read for assertions but never written.
+
+// scanReposStateOf reads the dialog's published state for assertions.
+func scanReposStateOf(h *testHarness) *scanReposUIState {
+	return h.app.scanReposUI()
+}
+
+// scanReposOpenDialog opens the Scan for Repositories dialog through the
+// switcher popup.
+func scanReposOpenDialog(t *testing.T, h *testHarness) {
+	t.Helper()
+	if err := h.ui.Click("Repository Switcher"); err != nil {
+		t.Fatalf("open Repository Switcher: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Scan for Repositories…"); err != nil {
+		t.Fatalf("click Scan for Repositories…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if _, ok := h.ui.AccessByRole(ui.RoleDialog, "Scan for Repositories"); !ok {
+		t.Fatalf("Scan for Repositories dialog did not open; texts=%q", h.ui.Texts())
+	}
+}
+
+// scanReposStubScan substitutes the scan the dialog runs, restoring the real
+// one afterwards.
+func scanReposStubScan(t *testing.T, fn func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error)) {
+	t.Helper()
+	prev := scanReposFn
+	scanReposFn = fn
+	t.Cleanup(func() { scanReposFn = prev })
+}
+
+// scanReposStubTimeout shortens the scan deadline, restoring it afterwards.
+func scanReposStubTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := scanReposTimeout
+	scanReposTimeout = d
+	t.Cleanup(func() { scanReposTimeout = prev })
+}
+
+// scanReposMkRepo turns dir into a Git repository on branch main without
+// touching anything outside it.
+func scanReposMkRepo(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dir, err)
+	}
+	runGitCommand(t, dir, "init", "-q", "-b", "main")
+}
+
+// scanReposTree builds the scan fixture in a temporary directory and
+// returns its root, resolved of symbolic links: git answers the
+// repositories' working tree roots resolved, and the rows the scan
+// reports are logical paths, so the test must scan the tree at the
+// spelling git will answer with or the two never compare equal on a
+// machine whose temporary directory is itself reached through a link.
+//
+//	one                      a repository at depth 1
+//	one/inner                nested inside one, never found
+//	two                      a plain folder
+//	two/nested               a repository at depth 2, with a space
+//	three/deeper/repo deep   a repository at depth 3
+//	four/x/y/deep4           a repository at depth 4
+//	five/x/y/z/w/deep5       a repository deeper than 4, never found
+//	.hidden/hiddenrepo       inside a hidden folder, never found
+//	linked                   a symbolic link, never followed
+//	filegit                  a repository whose .git is a file
+func scanReposTree(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve scan root: %v", err)
+	}
+	scanReposMkRepo(t, filepath.Join(root, "one"))
+	scanReposMkRepo(t, filepath.Join(root, "one", "inner"))
+	scanReposMkRepo(t, filepath.Join(root, "two", "nested repo"))
+	scanReposMkRepo(t, filepath.Join(root, "three", "deeper", "repo deep"))
+	scanReposMkRepo(t, filepath.Join(root, "four", "x", "y", "deep4"))
+	scanReposMkRepo(t, filepath.Join(root, "five", "x", "y", "z", "w", "deep5"))
+	scanReposMkRepo(t, filepath.Join(root, ".hidden", "hiddenrepo"))
+	if err := os.MkdirAll(filepath.Join(root, "filegit"), 0o755); err != nil {
+		t.Fatalf("mkdir filegit: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "filegit", ".git"), []byte("gitdir: ../elsewhere\n"), 0o644); err != nil {
+		t.Fatalf("write filegit/.git: %v", err)
+	}
+	target := filepath.Join(root, "two")
+	if err := os.Symlink(target, filepath.Join(root, "linked")); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	return root
+}
+
+// scanReposScan types the folder into the open dialog and clicks Scan.
+func scanReposScan(t *testing.T, h *testHarness, folder string) {
+	t.Helper()
+	h.ui.Type(folder)
+	h.ui.Frame()
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+}
+
+// scanReposScanAndWait scans and waits for the results page.
+func scanReposScanAndWait(t *testing.T, h *testHarness, folder string) {
+	t.Helper()
+	scanReposScan(t, h, folder)
+	h.drain()
+	if scanReposStateOf(h).step != scanStepResults {
+		st := scanReposStateOf(h)
+		t.Fatalf("scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+	}
+}
+
+// scanReposCheck reads the check box of one result row.
+func scanReposCheck(t *testing.T, h *testHarness, rel string) ui.AccessInfo {
+	t.Helper()
+	info, ok := h.ui.AccessByRole(ui.RoleCheckBox, rel)
+	if !ok {
+		t.Fatalf("no check box named %q; texts=%q", rel, h.ui.Texts())
+	}
+	return info
+}
+
+// scanReposOpenDialogThroughMenu opens the dialog from the File menu.
+func scanReposOpenDialogThroughMenu(t *testing.T, h *testHarness, rig *menuBarRig) {
+	t.Helper()
+	clickMenuItem(t, rig, menuIDScanRepositories)
+	h.ui.Frame()
+	if _, ok := h.ui.AccessByRole(ui.RoleDialog, "Scan for Repositories"); !ok {
+		t.Fatalf("the menu item did not open the Scan for Repositories dialog; texts=%q", h.ui.Texts())
+	}
+}
+
+// The File menu item and the switcher footer button both open the Scan for
+// Repositories dialog, the open dialog disables the managed menu items, and
+// closing it enables them again.
+func TestScanReposEntriesMenuBarAndSwitcher(t *testing.T) {
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	if !h.ui.HasText("Scan Location") {
+		t.Fatalf("the dialog is missing its location choice; texts=%q", h.ui.Texts())
+	}
+	assertMenuGateDisabled(t, rig)
+
+	escapeCloses(t, h, func() bool { return !scanReposStateOf(h).open })
+	for _, id := range []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories} {
+		if !rig.states[id] {
+			t.Errorf("File item %q not enabled again after the scan dialog closed", id)
+		}
+	}
+
+	scanReposOpenDialog(t, h)
+	assertMenuGateDisabled(t, rig)
+	closeDialog(t, h)
+	if scanReposStateOf(h).open {
+		t.Fatal("Cancel did not close the dialog")
+	}
+}
+
+// Scanning a local tree finds the repositories exactly as the git layer
+// reports them — down four levels, not into nested repositories, hidden
+// folders or symbolic links — every one checked by default, and the row of
+// the repository the list already holds disabled and marked In list.
+func TestScanReposLocalScanResultsAndInList(t *testing.T) {
+	root := scanReposTree(t)
+	// The list already holds one repository the scan will find.
+	existing := store.Repo{Kind: store.Local, Path: filepath.Join(root, "one"), Name: "one"}
+	h := newTestApp(t, existing)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	st := scanReposStateOf(h)
+	var want []string
+	for _, rel := range []string{"filegit", "four/x/y/deep4", "one", "three/deeper/repo deep", "two/nested repo"} {
+		want = append(want, filepath.Join(root, filepath.FromSlash(rel)))
+	}
+	var got []string
+	for _, row := range st.rows {
+		got = append(got, row.path)
+	}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("scan rows = %q, want %q", got, want)
+	}
+	if !h.ui.HasText("Found 5 repositories in ") {
+		t.Fatalf("results title missing; texts=%q", h.ui.Texts())
+	}
+	for _, rel := range []string{"filegit", "three/deeper/repo deep", "two/nested repo"} {
+		box := scanReposCheck(t, h, rel)
+		if !box.Checked || box.Disabled {
+			t.Fatalf("row %q = checked %v disabled %v, want checked and enabled", rel, box.Checked, box.Disabled)
+		}
+	}
+	one := scanReposCheck(t, h, "one")
+	if one.Checked || !one.Disabled {
+		t.Fatalf("the In list row = checked %v disabled %v, want unchecked and disabled", one.Checked, one.Disabled)
+	}
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("inner") || h.ui.HasText("hiddenrepo") || h.ui.HasText("deep5") {
+		t.Fatalf("the scan listed repositories it must skip; texts=%q", h.ui.Texts())
+	}
+	if scanReposCheck(t, h, "Select All").Checked == false {
+		t.Fatal("Select All is not checked with every addable row checked")
+	}
+	closeDialog(t, h)
+}
+
+// Select All unchecks every addable row when all are checked and checks
+// them all when they are not, the primary button's count follows, and with
+// nothing checked it is disabled.
+func TestScanReposSelectAll(t *testing.T) {
+	root := scanReposTree(t)
+	existing := store.Repo{Kind: store.Local, Path: filepath.Join(root, "one"), Name: "one"}
+	h := newTestApp(t, existing)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	mustClick(t, h, "Select All")
+	h.ui.Frame()
+	for _, rel := range []string{"filegit", "three/deeper/repo deep", "two/nested repo"} {
+		if scanReposCheck(t, h, rel).Checked {
+			t.Fatalf("row %q still checked after Select All", rel)
+		}
+	}
+	if scanReposCheck(t, h, "Select All").Checked {
+		t.Fatal("Select All still checked with nothing checked")
+	}
+	if !h.ui.HasText("Add 0 Repositories") {
+		t.Fatalf("the primary button does not count zero; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want disabled", info)
+	}
+	mustClick(t, h, "Cancel")
+	h.ui.Frame()
+
+	// Scan again, uncheck one row, then Select All checks them all.
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+	mustClick(t, h, "filegit")
+	h.ui.Frame()
+	if scanReposCheck(t, h, "filegit").Checked {
+		t.Fatal("clicking the row's check box did not uncheck it")
+	}
+	if !h.ui.HasText("Add 3 Repositories") {
+		t.Fatalf("the primary button does not count three; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Select All")
+	h.ui.Frame()
+	for _, rel := range []string{"filegit", "three/deeper/repo deep", "two/nested repo"} {
+		if !scanReposCheck(t, h, rel).Checked {
+			t.Fatalf("row %q not checked after Select All", rel)
+		}
+	}
+	if !h.ui.HasText("Add 4 Repositories") {
+		t.Fatalf("the primary button does not count the four addable rows; texts=%q", h.ui.Texts())
+	}
+	closeDialog(t, h)
+}
+
+// Adding a selection saves exactly the checked rows — with the working tree
+// root TopLevel answered as their path and the folder name as their name —
+// marks nothing opened, keeps the current repository open, and a rescan
+// shows the added rows as In list.
+func TestScanReposAddAndRescanInList(t *testing.T) {
+	root := scanReposTree(t)
+	other := newGitRepo(t, "scan-current")
+	other.CommitFile("a.txt", "one\n", "initial commit")
+	h := newTestApp(t)
+	h.openRepo(other.StoreRepo())
+	h.drain()
+	currentID := h.app.session.Meta().ID
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	// Uncheck everything but two rows, then add them.
+	mustClick(t, h, "Select All")
+	h.ui.Frame()
+	mustClick(t, h, "one")
+	h.ui.Frame()
+	mustClick(t, h, "two/nested repo")
+	h.ui.Frame()
+	if !h.ui.HasText("Add 2 Repositories") {
+		t.Fatalf("the primary button does not count two; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+
+	if scanReposStateOf(h).open {
+		t.Fatalf("the dialog stayed open after a clean add; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Added 2 repositories.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	type addedRepo struct {
+		path, name string
+	}
+	var added []addedRepo
+	for _, r := range h.store.Repos() {
+		if r.Kind == store.Local && strings.HasPrefix(r.Path, root) {
+			added = append(added, addedRepo{r.Path, r.Name})
+		}
+	}
+	if len(added) != 2 {
+		t.Fatalf("the store holds %v scan-added repositories, want exactly the two checked: %+v", len(added), h.store.Repos())
+	}
+	for _, wantRepo := range []addedRepo{
+		{filepath.Join(root, "one"), "one"},
+		{filepath.Join(root, "two", "nested repo"), "nested repo"},
+	} {
+		found := false
+		for _, got := range added {
+			if got == wantRepo {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%+v missing among the added %+v", wantRepo, added)
+		}
+	}
+	for _, r := range h.store.Repos() {
+		if strings.HasPrefix(r.Path, root) && !r.Opened.IsZero() {
+			t.Fatalf("scan-added repository %+v is marked opened", r)
+		}
+	}
+	if !h.app.session.HasRepo() || h.app.session.Meta().ID != currentID {
+		t.Fatal("adding scanned repositories moved the open repository")
+	}
+
+	// A rescan shows the added rows as In list.
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+	for _, rel := range []string{"one", "two/nested repo"} {
+		box := scanReposCheck(t, h, rel)
+		if !box.Disabled {
+			t.Fatalf("row %q not disabled after the add", rel)
+		}
+	}
+	if box := scanReposCheck(t, h, "filegit"); box.Disabled || !box.Checked {
+		t.Fatalf("row filegit = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	}
+	closeDialog(t, h)
+}
+
+// A scanned folder whose .git pointer is broken is found by the scan like
+// any other, but its check fails at Add time: it is listed with the reason,
+// unchecked, while the rest of the selection joins the list.
+func TestScanReposAddBrokenDotGitPointer(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve scan root: %v", err)
+	}
+	scanReposMkRepo(t, filepath.Join(root, "good"))
+	if err := os.MkdirAll(filepath.Join(root, "broken"), 0o755); err != nil {
+		t.Fatalf("mkdir broken: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken", ".git"), []byte("gitdir: ../missing\n"), 0o644); err != nil {
+		t.Fatalf("write broken/.git: %v", err)
+	}
+	h := newTestApp(t)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+
+	st := scanReposStateOf(h)
+	if !st.open {
+		t.Fatal("the dialog closed with a failed check pending")
+	}
+	if !h.ui.HasText("Added 1 repository. 1 folder could not be added:") {
+		t.Fatalf("the failure report is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("broken:") {
+		t.Fatalf("the broken row's reason line is missing; texts=%q", h.ui.Texts())
+	}
+	if scanReposCheck(t, h, "broken").Checked {
+		t.Fatal("the failed row is still checked")
+	}
+	if box := scanReposCheck(t, h, "good"); !box.Disabled {
+		t.Fatal("the added row did not turn into In list")
+	}
+	var goodPaths int
+	for _, r := range h.store.Repos() {
+		if r.Path == filepath.Join(root, "good") {
+			goodPaths++
+		}
+		if strings.Contains(r.Path, "broken") {
+			t.Fatalf("the broken repository joined the list: %+v", r)
+		}
+	}
+	if goodPaths != 1 {
+		t.Fatalf("the good repository is in the list %d time(s), want 1", goodPaths)
+	}
+	closeDialog(t, h)
+}
+
+// A scan the limits cut short says so below the list, inside the dialog's
+// visible area.
+func TestScanReposTruncationNoticeVisible(t *testing.T) {
+	root := scanReposTree(t)
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		scan, err := git.FindRepositories(ctx, ex, opts)
+		scan.Truncated = true
+		return scan, err
+	})
+	h := newTestApp(t)
+
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	notice := "The scan stopped at 500 repositories or 20,000 folders."
+	if !h.ui.HasText(notice) {
+		t.Fatalf("the truncation notice is missing; texts=%q", h.ui.Texts())
+	}
+	info, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Scan Truncation")
+	if !ok {
+		t.Fatalf("no live region for the truncation notice; texts=%q", h.ui.Texts())
+	}
+	if info.Bounds.W <= 0 || info.Bounds.H <= 0 {
+		t.Fatalf("the truncation notice is not visible: bounds %+v", info.Bounds)
+	}
+	if info.Bounds.Y+info.Bounds.H > 800 {
+		t.Fatalf("the truncation notice ends at %v, outside the window", info.Bounds.Y+info.Bounds.H)
+	}
+	closeDialog(t, h)
+}
+
+// A folder that is not absolute, does not exist or is not a folder never
+// starts a scan: the dialog shows the error on the location form instead.
+func TestScanReposScanErrors(t *testing.T) {
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+
+	retype := func(s string) {
+		t.Helper()
+		focusField(t, h, "Folder")
+		h.ui.Key(ui.Cmd, ui.KeyA)
+		h.ui.Type(s)
+		h.ui.Frame()
+	}
+
+	scanReposScan(t, h, "relative/path")
+	h.drain()
+	if !h.ui.HasText("Enter an absolute folder path.") {
+		t.Fatalf("relative input: texts=%q", h.ui.Texts())
+	}
+	if scanReposStateOf(h).step != scanStepChoose {
+		t.Fatal("a relative input reached the results")
+	}
+
+	missing := filepath.Join(t.TempDir(), "no-such-folder")
+	retype(missing)
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText(missing + " does not exist.") {
+		t.Fatalf("missing folder: texts=%q", h.ui.Texts())
+	}
+	if scanReposStateOf(h).step != scanStepChoose {
+		t.Fatal("a missing folder reached the results")
+	}
+
+	file := filepath.Join(t.TempDir(), "plain-file")
+	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
+		t.Fatalf("write plain file: %v", err)
+	}
+	retype(file)
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("not a folder") {
+		t.Fatalf("a plain file: texts=%q", h.ui.Texts())
+	}
+	if scanReposStateOf(h).step != scanStepChoose {
+		t.Fatal("a plain file reached the results")
+	}
+	closeDialog(t, h)
+}
+
+// scanReposBlockingScan substitutes a scan that reports its start and then
+// blocks until its context ends, answering the context's error. started is
+// never closed twice: the dialog runs one scan at a time.
+func scanReposBlockingScan(t *testing.T) (started chan struct{}, errs chan error) {
+	t.Helper()
+	started = make(chan struct{})
+	errs = make(chan error, 1)
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		close(started)
+		<-ctx.Done()
+		err := ctx.Err()
+		errs <- err
+		return git.RepoScan{}, err
+	})
+	return started, errs
+}
+
+// scanReposWaitStarted waits for the substituted scan to start without
+// sleeping: the queue drains the worker's start either way, so the scan
+// either starts soon or the test times out in drain.
+func scanReposWaitStarted(t *testing.T, started <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-started:
+	case <-time.After(queueTimeout):
+		t.Fatal("the scan did not start")
+	}
+}
+
+// Stop cancels the running scan — the scan function's context ends — and
+// the form returns to the location step saying the scan stopped, with the
+// folder still in the input.
+func TestScanReposStopCancelsScan(t *testing.T) {
+	started, errs := scanReposBlockingScan(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScan(t, h, "/tmp")
+	scanReposWaitStarted(t, started)
+
+	st := scanReposStateOf(h)
+	if st.step != scanStepScanning || !st.busy {
+		t.Fatalf("the scan is not running: step %d busy %v", st.step, st.busy)
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleTextField, "Folder"); !ok || !info.Disabled {
+		t.Fatalf("the folder input is not locked while scanning: %+v", info)
+	}
+	if !h.ui.HasText("Scanning…") {
+		t.Fatalf("the scanning status is missing; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Stop")
+	h.ui.Frame()
+	select {
+	case err := <-errs:
+		if err != context.Canceled {
+			t.Fatalf("the scan's context ended with %v, want canceled", err)
+		}
+	case <-time.After(queueTimeout):
+		t.Fatal("Stop did not cancel the scan")
+	}
+	st = scanReposStateOf(h)
+	if st.step != scanStepChoose || st.busy {
+		t.Fatalf("after Stop: step %d busy %v, want the location form", st.step, st.busy)
+	}
+	if !h.ui.HasText("Scan stopped.") {
+		t.Fatalf("the stopped note is missing; texts=%q", h.ui.Texts())
+	}
+	if st.folder != "/tmp" {
+		t.Fatalf("the folder input = %q after Stop, want /tmp", st.folder)
+	}
+	closeDialog(t, h)
+}
+
+// scanReposCancelScanCase runs one canceling gesture — Escape or the
+// Cancel button — over a running scan and checks the scan's context ends
+// and the dialog closes.
+func scanReposCancelScanCase(t *testing.T, name string, cancel func(t *testing.T, h *testHarness)) {
+	t.Run(name, func(t *testing.T) {
+		started, errs := scanReposBlockingScan(t)
+		h := newTestApp(t)
+		scanReposOpenDialog(t, h)
+		scanReposScan(t, h, "/tmp")
+		scanReposWaitStarted(t, started)
+
+		cancel(t, h)
+		h.ui.Frame()
+		select {
+		case err := <-errs:
+			if err != context.Canceled {
+				t.Fatalf("the scan's context ended with %v, want canceled", err)
+			}
+		case <-time.After(queueTimeout):
+			t.Fatalf("%s did not cancel the scan", name)
+		}
+		if scanReposStateOf(h).open {
+			t.Fatalf("%s left the dialog open", name)
+		}
+		h.drain()
+	})
+}
+
+// Escape and Cancel both close the dialog of a running scan, canceling it.
+func TestScanReposEscapeAndCancelCancelScan(t *testing.T) {
+	scanReposCancelScanCase(t, "escape", func(t *testing.T, h *testHarness) {
+		h.ui.Key(0, ui.KeyEscape)
+	})
+	scanReposCancelScanCase(t, "cancel_button", func(t *testing.T, h *testHarness) {
+		if err := h.ui.Click("Cancel"); err != nil {
+			t.Fatalf("click Cancel: %v", err)
+		}
+	})
+}
+
+// The answer of a scan the user abandoned never overwrites the results of
+// the scan that followed it.
+func TestScanReposStaleResultsDiscarded(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		if calls.Add(1) == 1 {
+			// The first scan blocks past its cancellation — an abandoned
+			// scan answering late — and then reports as if it finished.
+			<-release
+			return git.RepoScan{Root: "/stale", Repos: []string{"/stale/repo"}}, nil
+		}
+		return git.RepoScan{Root: "/fresh"}, nil
+	})
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScan(t, h, "/tmp")
+
+	// The first scan is in flight. Stop abandons it; the scan that follows
+	// answers with no repositories at all.
+	mustClick(t, h, "Stop")
+	h.ui.Frame()
+	focusField(t, h, "Folder")
+	h.ui.Key(ui.Cmd, ui.KeyA)
+	h.ui.Type("/var")
+	h.ui.Frame()
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v", err)
+	}
+	h.ui.Frame()
+	// The second scan's completion is the only callback the workers post:
+	// the first scan still blocks, so draining would wait for it. Run
+	// exactly the one answer that is due.
+	h.queue.RunNext(t)
+	h.ui.Frame()
+	st := scanReposStateOf(h)
+	if st.step != scanStepResults || len(st.rows) != 0 {
+		t.Fatalf("the second scan = step %d rows %d, want empty results", st.step, len(st.rows))
+	}
+	if !h.ui.HasText("No repositories found in /fresh.") {
+		t.Fatalf("the fresh results are missing; texts=%q", h.ui.Texts())
+	}
+
+	// The stale answer arrives late: the results stay the second scan's.
+	close(release)
+	h.drain()
+	h.ui.Frame()
+	st = scanReposStateOf(h)
+	if st.step != scanStepResults || len(st.rows) != 0 {
+		t.Fatalf("the stale scan overwrote the results: step %d rows %+v", st.step, st.rows)
+	}
+	if h.ui.HasText("/stale/repo") {
+		t.Fatalf("the stale scan's rows showed up; texts=%q", h.ui.Texts())
+	}
+	closeDialog(t, h)
+}
+
+// A scan that outlasts its deadline ends with the timeout's guidance on the
+// location form.
+func TestScanReposScanTimeout(t *testing.T) {
+	scanReposStubTimeout(t, 100*time.Millisecond)
+	started, _ := scanReposBlockingScan(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScan(t, h, "/tmp")
+	scanReposWaitStarted(t, started)
+	h.drain()
+
+	st := scanReposStateOf(h)
+	if st.step != scanStepChoose {
+		t.Fatalf("a timed-out scan reached step %d", st.step)
+	}
+	if !h.ui.HasText("The scan took longer than 60 seconds. Choose a folder with fewer subfolders.") {
+		t.Fatalf("the timeout guidance is missing; texts=%q", h.ui.Texts())
+	}
+	closeDialog(t, h)
+}
+
+// Canceling the dialog while the Add checks run adds nothing at all: the
+// completion that would save the batch is dropped with the dialog.
+func TestScanReposCancelDuringCheckAddsNothing(t *testing.T) {
+	root := scanReposTree(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+	scanReposScanAndWait(t, h, root)
+
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Add 5 Repositories")
+	h.ui.Frame()
+	checkWorker := h.queue.WaitWorker(t)
+	st := scanReposStateOf(h)
+	if !st.checking {
+		t.Fatal("the checks did not start")
+	}
+	if !h.ui.HasText("Checking 0 of 5…") {
+		t.Fatalf("the checking progress is missing; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Cancel")
+	h.ui.Frame()
+	if scanReposStateOf(h).open {
+		t.Fatal("Cancel during the checks left the dialog open")
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(checkWorker)
+	h.drain()
+	for _, r := range h.store.Repos() {
+		if strings.HasPrefix(r.Path, root) {
+			t.Fatalf("a canceled check still added %+v", r)
+		}
+	}
+	if h.ui.HasText("Added ") {
+		t.Fatalf("a canceled check still toasted; texts=%q", h.ui.Texts())
+	}
+}
+
+// ⌘↩ scans on the location form and adds on the results page, the results
+// focus lands on the first row's check box, and Space toggles it. While the
+// scan runs ⌘↩ does nothing, so it never stops the scan by accident.
+func TestScanReposKeyboardScanAddAndSpaceToggle(t *testing.T) {
+	root := scanReposTree(t)
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+
+	h.ui.Type(root)
+	h.ui.Frame()
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	h.ui.Frame()
+	st := scanReposStateOf(h)
+	if st.step != scanStepScanning && st.step != scanStepResults {
+		t.Fatalf("⌘↩ did not start the scan: step %d", st.step)
+	}
+
+	// While the scan runs ⌘↩ must not stop it. Hold the scan's worker and
+	// press the key: the scan is provably in flight here, so the key either
+	// stays silent or fails the test.
+	if st.step == scanStepScanning {
+		h.ui.Key(ui.Cmd, ui.KeyEnter)
+		h.ui.Frame()
+	}
+	h.drain()
+	st = scanReposStateOf(h)
+	if st.step != scanStepResults {
+		t.Fatalf("the scan did not finish after ⌘↩ during it: step %d note %q", st.step, st.note)
+	}
+	if h.ui.HasText("Scan stopped.") {
+		t.Fatal("⌘↩ during the scan stopped it")
+	}
+
+	// Focus is on the first row's check box: Space unchecks it.
+	first := scanReposCheck(t, h, "filegit")
+	if !first.Focused {
+		t.Fatalf("the first row's check box is not focused: %+v", first)
+	}
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	if scanReposCheck(t, h, "filegit").Checked {
+		t.Fatal("Space did not uncheck the focused row")
+	}
+	if !h.ui.HasText("Add 4 Repositories") {
+		t.Fatalf("the count did not follow the toggle; texts=%q", h.ui.Texts())
+	}
+
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	h.ui.Frame()
+	h.drain()
+	if scanReposStateOf(h).open {
+		t.Fatalf("⌘↩ did not add; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Added 4 repositories.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	for _, r := range h.store.Repos() {
+		if strings.HasSuffix(r.Path, "filegit") {
+			t.Fatalf("the unchecked row was added: %+v", r)
+		}
+	}
+}
+
+// Choose… runs the folder picker of the form and writes the chosen folder
+// into the input.
+func TestScanReposChooseWritesFolderIntoInput(t *testing.T) {
+	picked := filepath.Join(t.TempDir(), "picked folder")
+	if err := os.MkdirAll(picked, 0o755); err != nil {
+		t.Fatalf("mkdir picked: %v", err)
+	}
+	stubPickLocalFolder(t, func() (string, error) { return picked, nil })
+	h := newTestApp(t)
+	scanReposOpenDialog(t, h)
+
+	mustClick(t, h, "Choose…")
+	h.ui.Frame()
+	h.drain()
+	if got := scanReposStateOf(h).folder; got != picked {
+		t.Fatalf("the folder input = %q after the picker, want %q", got, picked)
+	}
+	closeDialog(t, h)
+}
+
+// scanReposStartLoopback starts a loopback sshd with its ssh wrapper on
+// PATH, as loopbackSSHRepo arranges, without creating a repository.
+func scanReposStartLoopback(t *testing.T) *sshtest.Target {
+	t.Helper()
+	srv := sshtest.StartLoopback(t)
+	if binDir := srv.BinDir(); binDir != "" {
+		if pathEnv := os.Getenv("PATH"); pathEnv != "" {
+			t.Setenv("PATH", binDir+string(os.PathListSeparator)+pathEnv)
+		} else {
+			t.Setenv("PATH", binDir)
+		}
+	}
+	return srv
+}
+
+// scanReposServerRepo creates a Git repository with one commit at the
+// absolute path dir on the server, in one shell script.
+func scanReposServerRepo(t *testing.T, srv *sshtest.Target, dir string) {
+	t.Helper()
+	script := `set -eu
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 LC_ALL=C
+mkdir -p -- ` + git.ShellQuote(dir) + `
+cd ` + git.ShellQuote(dir) + `
+git init -q
+git symbolic-ref HEAD refs/heads/main
+git config user.name 'Branchline Test'
+git config user.email test@branchline.invalid
+printf 'one\n' > a.txt
+git add a.txt
+git commit -q -m 'initial commit'
+`
+	srv.RunShell(t, script)
+}
+
+// scanReposServerTree lists everything below dir on the server, as the
+// before-and-after comparison of the scan's read-only promise.
+func scanReposServerTree(t *testing.T, srv *sshtest.Target, dir string) string {
+	t.Helper()
+	return srv.RunShell(t, "cd "+git.ShellQuote(dir)+" && find . | sort")
+}
+
+// The Server Folder input of the scan dialog carries the same host menu and
+// folder browser as the other SSH forms: Hosts opens the alias menu, and
+// choosing a folder in the browser writes its address back into the input.
+func TestScanReposSSHBrowseWritesAddressBackLoopbackSSH(t *testing.T) {
+	srv := scanReposStartLoopback(t)
+	base := srv.TempDir(t, "scanbrowse")
+	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return srv.Repo(t, meta.Path)
+	}
+
+	scanReposOpenDialog(t, h)
+	if err := h.ui.Click("SSH Server"); err != nil {
+		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.ui.Type(srv.Address(base))
+	h.ui.Frame()
+
+	// The host menu opens from this input, too.
+	if err := h.ui.Click("Hosts"); err != nil {
+		t.Fatalf("click Hosts: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	h.ui.Frame()
+	if menu := h.ui.Menu(); len(menu) != 1 || menu[0] != "No hosts in ~/.ssh/config" {
+		t.Fatalf("host menu = %q, want the empty-configuration explanation", menu)
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	if err := h.ui.Click("Browse…"); err != nil {
+		t.Fatalf("click Browse…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Choose Folder on ") {
+		t.Fatalf("the folder browser did not open; texts=%q", h.ui.Texts())
+	}
+	// ⌘↩ chooses the folder on display: the input becomes its address.
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	h.ui.Frame()
+	if got := scanReposStateOf(h).serverFolder; got != srv.Address(base) {
+		t.Fatalf("server folder after the browser = %q, want %q", got, srv.Address(base))
+	}
+	closeDialog(t, h)
+}
+
+// Over a real loopback sshd the scan finds the server's repositories —
+// names with spaces and non-ASCII letters among them — the checked ones
+// join the list as SSH repositories with the form's connection fields, not
+// a single file on the server changes, and one of them opens with its
+// history loading.
+func TestScanReposLoopbackSSH(t *testing.T) {
+	srv := scanReposStartLoopback(t)
+	root := srv.TempDir(t, "scan")
+	for _, rel := range []string{"alpha one", "グループ/beta", "nested/deep/gamma"} {
+		scanReposServerRepo(t, srv, root+"/"+rel)
+	}
+	before := scanReposServerTree(t, srv, root)
+
+	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return srv.Repo(t, meta.Path)
+	}
+
+	scanReposOpenDialog(t, h)
+	if err := h.ui.Click("SSH Server"); err != nil {
+		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.ui.Type(srv.Address(root))
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	h.ui.Type(srv.Identity)
+	h.ui.Frame()
+
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	st := scanReposStateOf(h)
+	if st.step != scanStepResults {
+		t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+	}
+	if len(st.rows) != 3 {
+		t.Fatalf("the SSH scan found %d repositories, want 3: %+v", len(st.rows), st.rows)
+	}
+	if !h.ui.HasText("alpha one") || !h.ui.HasText("グループ/beta") || !h.ui.HasText("nested/deep/gamma") {
+		t.Fatalf("repository rows missing; texts=%q", h.ui.Texts())
+	}
+
+	// Uncheck gamma, add the other two.
+	mustClick(t, h, "nested/deep/gamma")
+	h.ui.Frame()
+	mustClick(t, h, "Add 2 Repositories")
+	h.ui.Frame()
+	h.drain()
+
+	if scanReposStateOf(h).open {
+		t.Fatalf("the dialog stayed open; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Added 2 repositories.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	type sshRepo struct {
+		host, user, identity, path string
+		port                       int
+	}
+	var added []sshRepo
+	for _, r := range h.store.Repos() {
+		if r.Kind != store.SSH {
+			t.Fatalf("a scan-added repository is not SSH: %+v", r)
+		}
+		added = append(added, sshRepo{r.Host, r.User, r.Identity, r.Path, r.Port})
+	}
+	if len(added) != 2 {
+		t.Fatalf("added %+v, want exactly two SSH repositories", added)
+	}
+	for _, got := range added {
+		if got.host != srv.Host || got.user != srv.User || got.port != srv.Port || got.identity != srv.Identity {
+			t.Fatalf("the connection fields did not survive: %+v, want host %q user %q port %d identity %q",
+				got, srv.Host, srv.User, srv.Port, srv.Identity)
+		}
+	}
+	var paths []string
+	for _, got := range added {
+		paths = append(paths, got.path)
+	}
+	alpha := root + "/alpha one"
+	beta := root + "/グループ/beta"
+	for _, want := range []string{alpha, beta} {
+		found := false
+		for _, p := range paths {
+			if p == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%q missing among the added paths %q", want, paths)
+		}
+	}
+
+	// The scan and the checks only read: the server's tree is unchanged.
+	if after := scanReposServerTree(t, srv, root); after != before {
+		t.Fatalf("the server's files changed\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+
+	// Opening one of them through the switcher loads its history.
+	if err := h.ui.Click("Repository Switcher"); err != nil {
+		t.Fatalf("open Repository Switcher: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("alpha one"); err != nil {
+		t.Fatalf("select alpha one in the switcher: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if !h.app.session.HasRepo() {
+		t.Fatal("no repository open after selecting the scanned one")
+	}
+	meta := h.app.session.Meta()
+	if meta.Kind != store.SSH || meta.Path != alpha {
+		t.Fatalf("opened meta = %+v, want the SSH repository at %q", meta, alpha)
+	}
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("the scanned repository's snapshot failed: %v", err)
+	}
+	snap := h.app.session.Snapshot()
+	if len(snap.Commits) == 0 {
+		t.Fatal("the scanned repository's history is empty")
+	}
+	wantHead := srv.RunGit(t, alpha, "rev-parse", "HEAD")
+	if snap.Status.Head != wantHead {
+		t.Fatalf("history HEAD = %q, want %q", snap.Status.Head, wantHead)
+	}
+	if fmt.Sprint(snap.Commits[0].Subject) != "initial commit" {
+		t.Fatalf("first commit subject = %q, want initial commit", snap.Commits[0].Subject)
+	}
+}
