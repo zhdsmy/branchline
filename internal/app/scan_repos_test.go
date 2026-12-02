@@ -167,6 +167,9 @@ func TestScanReposEntriesMenuBarAndSwitcher(t *testing.T) {
 	if !h.ui.HasText("Scan Location") {
 		t.Fatalf("the dialog is missing its location choice; texts=%q", h.ui.Texts())
 	}
+	if folder, ok := h.ui.AccessByRole(ui.RoleTextField, "Folder"); !ok || !folder.Focused {
+		t.Fatalf("the folder input is not focused when the dialog opens: %+v", folder)
+	}
 	assertMenuGateDisabled(t, rig)
 
 	escapeCloses(t, h, func() bool { return !scanReposStateOf(h).open })
@@ -959,7 +962,24 @@ func TestScanReposSSHBrowseWritesAddressBackLoopbackSSH(t *testing.T) {
 	if got := scanReposStateOf(h).serverFolder; got != srv.Address(base) {
 		t.Fatalf("server folder after the browser = %q, want %q", got, srv.Address(base))
 	}
-	closeDialog(t, h)
+
+	// Tab from the server folder lands in the identity field: the Hosts
+	// and Browse buttons are no tab stops.
+	focusField(t, h, "Server Folder")
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	if identity, ok := h.ui.AccessByRole(ui.RoleTextField, "Identity file (optional)"); !ok || !identity.Focused {
+		t.Fatalf("Tab did not move into the identity field: %+v; texts=%q", identity, h.ui.Texts())
+	}
+
+	// Escape with the browser open closed only it; Escape again closes the
+	// dialog — proven here because the browser is long closed: the dialog
+	// answers its own Escape.
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if scanReposStateOf(h).open {
+		t.Fatal("Escape did not close the scan dialog")
+	}
 }
 
 // Over a real loopback sshd the scan finds the server's repositories —
