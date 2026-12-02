@@ -407,11 +407,30 @@ func TestDataDirIsolatesStoreFromDefaultDir(t *testing.T) {
 	})
 }
 
+// assertOnlyLogsDir proves the data directory holds nothing but the empty
+// logs directory configureDataDir creates: no probe files, and no cache
+// directory ahead of its first use.
+func assertOnlyLogsDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir %s: %v", dir, err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "logs" || !entries[0].IsDir() {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("%s entries = %v, want only the logs directory", dir, names)
+	}
+	assertEmptyDir(t, filepath.Join(dir, "logs"))
+}
+
 // TestDataDirConfigureMyGoPath proves that configureDataDir applies a valid
 // BRANCHLINE_DATA_DIR through mygo.App.SetPath so mygo itself (including
-// window-state.json) resolves into the isolated directory, and that unset or
-// invalid values never reach SetPath. The process-level override is restored
-// in cleanup.
+// window-state.json) resolves into the isolated directory, with the logs
+// and cache directories inside it, and that unset or invalid values never
+// reach SetPath. The process-level overrides are restored in cleanup.
 func TestDataDirConfigureMyGoPath(t *testing.T) {
 	t.Run("unset does not call setPath", func(t *testing.T) {
 		calls := 0
@@ -438,42 +457,60 @@ func TestDataDirConfigureMyGoPath(t *testing.T) {
 	t.Run("valid applies override through mygo.App.SetPath", func(t *testing.T) {
 		overrideDir := filepath.Join(t.TempDir(), "smoke", "appdata")
 		t.Setenv(envDataDir, overrideDir)
-		// Restore the process-level user data path override before any other
-		// test or the real application path resolution can observe it.
-		t.Cleanup(func() { mygo.App.SetPath(mygo.PathUserData, "") })
+		// Restore the process-level path overrides before any other test or
+		// the real application path resolution can observe them.
+		t.Cleanup(func() {
+			mygo.App.SetPath(mygo.PathUserData, "")
+			mygo.App.SetPath(mygo.PathLogs, "")
+			mygo.App.SetPath(mygo.PathCache, "")
+		})
 
 		dir, overridden, err := configureDataDir(os.LookupEnv, mygo.App.SetPath)
 		if err != nil || !overridden || dir != overrideDir {
 			t.Fatalf("got (%q, %v, %v), want (%q, true, nil)", dir, overridden, err, overrideDir)
 		}
-		got, err := mygo.App.Path(mygo.PathUserData)
-		if err != nil {
-			t.Fatalf("mygo.App.Path: %v", err)
+		for name, want := range map[mygo.PathName]string{
+			mygo.PathUserData: overrideDir,
+			mygo.PathLogs:     filepath.Join(overrideDir, "logs"),
+			mygo.PathCache:    filepath.Join(overrideDir, "cache"),
+		} {
+			got, err := mygo.App.Path(name)
+			if err != nil {
+				t.Fatalf("mygo.App.Path(%q): %v", name, err)
+			}
+			if got != want {
+				t.Errorf("mygo.App.Path(%q) = %q, want %q", name, got, want)
+			}
 		}
-		if got != overrideDir {
-			t.Fatalf("mygo.App.Path(PathUserData) = %q, want %q", got, overrideDir)
-		}
-		assertEmptyDir(t, overrideDir)
+		assertOnlyLogsDir(t, overrideDir)
 	})
 
 	t.Run("nil lookupEnv falls back to the process environment", func(t *testing.T) {
 		overrideDir := filepath.Join(t.TempDir(), "appdata")
 		t.Setenv(envDataDir, overrideDir)
-		calls := 0
+		type call struct {
+			name mygo.PathName
+			path string
+		}
+		var calls []call
 		dir, overridden, err := configureDataDir(nil, func(name mygo.PathName, p string) {
-			calls++
-			if name != mygo.PathUserData {
-				t.Errorf("setPath name = %q, want %q", name, mygo.PathUserData)
-			}
-			if p != overrideDir {
-				t.Errorf("setPath path = %q, want %q", p, overrideDir)
-			}
+			calls = append(calls, call{name, p})
 		})
 		if err != nil || !overridden || dir != overrideDir {
 			t.Fatalf("got (%q, %v, %v), want (%q, true, nil)", dir, overridden, err, overrideDir)
 		}
-		if calls != 1 {
-			t.Fatalf("setPath called %d times, want 1", calls)
+		want := []call{
+			{mygo.PathUserData, overrideDir},
+			{mygo.PathLogs, filepath.Join(overrideDir, "logs")},
+			{mygo.PathCache, filepath.Join(overrideDir, "cache")},
+		}
+		if len(calls) != len(want) {
+			t.Fatalf("setPath called %d times (%v), want %d (%v)", len(calls), calls, len(want), want)
+		}
+		for i := range want {
+			if calls[i] != want[i] {
+				t.Errorf("setPath call %d = %v, want %v", i, calls[i], want[i])
+			}
 		}
 	})
 }
