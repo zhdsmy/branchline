@@ -71,9 +71,26 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 	if unmergedAfter := srv.RunGit(t, repo.Path, "ls-files", "-u"); strings.Contains(unmergedAfter, "m.txt") {
 		t.Fatalf("server m.txt still unmerged after editor save: %q", unmergedAfter)
 	}
+	if staged := srv.RunGit(t, repo.Path, "ls-files", "-s", "--", "m.txt"); !strings.Contains(staged, " 0\t") {
+		t.Fatalf("server m.txt not staged at stage 0 after editor save: %q", staged)
+	}
+	if got := srv.RunGit(t, repo.Path, "show", ":m.txt"); got != strings.TrimRight(wantM, "\n") {
+		t.Fatalf("server staged m.txt = %q, want the composed resolution", got)
+	}
 
-	// n.txt is resolved on the server and staged through the real Mark
-	// Resolved button.
+	// Mark Resolved refuses n.txt while conflict markers remain on disk, then
+	// stages it once resolved on the server.
+	if err := h.ui.Click("Mark Resolved n.txt"); err != nil {
+		t.Fatalf("click Mark Resolved n.txt with markers: %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err == nil || !strings.Contains(err.Error(), "conflict markers") {
+		t.Fatalf("mark resolved of markered n.txt = %v, want conflict markers refusal", err)
+	}
+	if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); !strings.Contains(out, "n.txt") {
+		t.Fatalf("refused mark resolved cleared n.txt from server unmerged entries: %q", out)
+	}
+
 	srv.WriteFile(t, repo.Path, "n.txt", []byte("n-resolved\n"))
 	if err := h.ui.Click("Mark Resolved n.txt"); err != nil {
 		t.Fatalf("click Mark Resolved n.txt: %v", err)
@@ -84,6 +101,12 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 	}
 	if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); strings.TrimSpace(out) != "" {
 		t.Fatalf("server unmerged entries survived the resolutions: %q", out)
+	}
+	if staged := srv.RunGit(t, repo.Path, "ls-files", "-s", "--", "n.txt"); !strings.Contains(staged, " 0\t") {
+		t.Fatalf("server n.txt not staged at stage 0 after mark resolved: %q", staged)
+	}
+	if got := srv.RunGit(t, repo.Path, "show", ":n.txt"); got != "n-resolved" {
+		t.Fatalf("server staged n.txt = %q, want n-resolved", got)
 	}
 
 	// Continue concludes the merge as a two-parent commit with the resolved
@@ -100,8 +123,11 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 	if len(fields) != 3 || fields[1] != mainTip || fields[2] != feature {
 		t.Fatalf("server merge commit fields = %v, want parents [%q %q]", fields, mainTip, feature)
 	}
-	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "Merge branch 'feature'" {
-		t.Fatalf("server merge commit subject = %q, want Merge branch 'feature'", subject)
+	// Git 2.25 emits "Merge branch '<x>' into main" when main is not named
+	// master; newer Git omits "into main". Accept only those two exact forms.
+	subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s"))
+	if subject != "Merge branch 'feature'" && subject != "Merge branch 'feature' into main" {
+		t.Fatalf("server merge commit subject = %q, want Merge branch 'feature' [into main]", subject)
 	}
 	if got := srv.RunGit(t, repo.Path, "show", "HEAD:m.txt"); got != strings.TrimRight(wantM, "\n") {
 		t.Fatalf("server committed m.txt = %q, want the composed resolution", got)
@@ -143,6 +169,9 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 
 		openMergeDialogFromBranch(t, h, "side2")
 		confirmMerge(t, h)
+		if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); !strings.Contains(out, "t.txt") {
+			t.Fatalf("fixture: server ls-files -u missing t.txt after side2 merge: %q", out)
+		}
 		if st := h.app.session.Snapshot().Status; !st.Conflicted() {
 			t.Fatalf("fixture: merge of side2 did not conflict on the server: %+v", st)
 		}
@@ -156,6 +185,9 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("merge tool resolution on the Linux server failed: %v", err)
 		}
+		if got := readToolRecord(t, recordDir, "record.base"); got != "tool-base\n" {
+			t.Fatalf("tool BASE = %q, want base read from the server", got)
+		}
 		if got := readToolRecord(t, recordDir, "record.local"); got != "tool-main\n" {
 			t.Fatalf("tool LOCAL = %q, want ours read from the server", got)
 		}
@@ -167,6 +199,12 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 		}
 		if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); strings.TrimSpace(out) != "" {
 			t.Fatalf("server unmerged entries survived the merge tool resolution: %q", out)
+		}
+		if staged := srv.RunGit(t, repo.Path, "ls-files", "-s", "--", "t.txt"); !strings.Contains(staged, " 0\t") {
+			t.Fatalf("server t.txt not staged at stage 0 after merge tool resolution: %q", staged)
+		}
+		if got := srv.RunGit(t, repo.Path, "show", ":t.txt"); got != "resolved-by-tool" {
+			t.Fatalf("server staged t.txt = %q, want resolved-by-tool", got)
 		}
 		if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
 			t.Fatalf("snapshot folders after the tool exited = %v, want none", got)

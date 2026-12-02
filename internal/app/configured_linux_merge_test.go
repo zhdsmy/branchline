@@ -44,6 +44,12 @@ func TestConfiguredLinuxMerge(t *testing.T) {
 	if got := srv.ReadFile(t, repo.Path, "feat.txt"); string(got) != "feat\n" {
 		t.Fatalf("server feat.txt after fast-forward merge = %q, want feat", string(got))
 	}
+	if got := srv.ReadFile(t, repo.Path, "a.txt"); string(got) != "one\n" {
+		t.Fatalf("server a.txt after fast-forward merge = %q, want one", string(got))
+	}
+	if branch := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "--abbrev-ref", "HEAD")); branch != "main" {
+		t.Fatalf("server branch after fast-forward merge = %q, want main", branch)
+	}
 	mergeBannerGone(t, h)
 
 	// Diverged: main and side2 both advance from the feature tip, so the
@@ -70,8 +76,17 @@ func TestConfiguredLinuxMerge(t *testing.T) {
 	if fields[2] != sideTip {
 		t.Fatalf("server merge commit second parent = %q, want the side2 tip %q", fields[2], sideTip)
 	}
-	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "Merge branch 'side2'" {
-		t.Fatalf("server merge commit subject = %q, want Merge branch 'side2'", subject)
+	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "main")); got != fields[0] {
+		t.Fatalf("server main after diverged merge = %q, want HEAD %q", got, fields[0])
+	}
+	if branch := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "--abbrev-ref", "HEAD")); branch != "main" {
+		t.Fatalf("server branch after diverged merge = %q, want main", branch)
+	}
+	// Git 2.25 emits "Merge branch '<x>' into main" when main is not named
+	// master; newer Git omits "into main". Accept only those two exact forms.
+	subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s"))
+	if subject != "Merge branch 'side2'" && subject != "Merge branch 'side2' into main" {
+		t.Fatalf("server merge commit subject = %q, want Merge branch 'side2' [into main]", subject)
 	}
 	for rel, want := range map[string]string{
 		"mainwork.txt": "main\n",

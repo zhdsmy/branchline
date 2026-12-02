@@ -36,14 +36,17 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "add side file" {
 		t.Fatalf("server new commit subject = %q, want add side file", subject)
 	}
-	if parent := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD^")); parent != parentBefore {
-		t.Fatalf("server cherry-picked commit parent = %q, want pre-pick main %q", parent, parentBefore)
+	if fields := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "--parents", "-n", "1", "HEAD")); len(fields) != 2 || fields[1] != parentBefore {
+		t.Fatalf("server cherry-picked commit fields = %v, want single parent %q", fields, parentBefore)
 	}
 	if diff := srv.RunGit(t, repo.Path, "diff", "HEAD^", "HEAD"); diff != srv.RunGit(t, repo.Path, "diff", c1+"^", c1) {
 		t.Fatalf("server cherry-picked diff differs from the original commit: %q", diff)
 	}
 	if got := srv.ReadFile(t, repo.Path, "side.txt"); string(got) != "side\n" {
 		t.Fatalf("server side.txt after pick = %q, want side", string(got))
+	}
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "status", "--porcelain")); out != "" {
+		t.Fatalf("server working tree dirty after pick: %q", out)
 	}
 	if count := srv.RunGit(t, repo.Path, "rev-list", "--count", "HEAD"); count != "3" {
 		t.Fatalf("server commit count after pick = %q, want 3", count)
@@ -66,8 +69,17 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("cherry-pick -x on the Linux server failed: %v", err)
 	}
+	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "add side file" {
+		t.Fatalf("server cherry-pick -x subject = %q, want add side file", subject)
+	}
+	if parent := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD^")); parent != c2 {
+		t.Fatalf("server cherry-pick -x parent = %q, want %q", parent, c2)
+	}
 	if body := srv.RunGit(t, repo.Path, "log", "-1", "--format=%B"); !strings.Contains(body, "(cherry picked from commit "+c1+")") {
 		t.Fatalf("server commit body missing the origin line: %q", body)
+	}
+	if got := srv.ReadFile(t, repo.Path, "side.txt"); string(got) != "side\n" {
+		t.Fatalf("server side.txt after -x pick = %q, want side", string(got))
 	}
 
 	// Undo once more, then pick with Commit the changes unchecked: the diff
@@ -90,8 +102,11 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	if head := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD")); head != c2 {
 		t.Fatalf("server HEAD moved by the --no-commit pick: %q, want %q", head, c2)
 	}
-	if out := srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only"); !strings.Contains(out, "side.txt") {
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")); out != "side.txt" {
 		t.Fatalf("server staged after --no-commit pick = %q, want side.txt", out)
+	}
+	if got, want := srv.RunGit(t, repo.Path, "diff", "--cached"), srv.RunGit(t, repo.Path, "diff", c1+"^", c1); got != want {
+		t.Fatalf("server staged diff after --no-commit pick differs:\ngot  %q\nwant %q", got, want)
 	}
 	if got := srv.ReadFile(t, repo.Path, "side.txt"); string(got) != "side\n" {
 		t.Fatalf("server side.txt after --no-commit pick = %q, want side", string(got))
@@ -121,8 +136,11 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	if got := srv.RunGit(t, repo.Path, "rev-parse", "HEAD^{tree}"); got != wantTree {
 		t.Fatalf("server tree after revert = %q, want the pre-reverted state %q (reverted commit tree %q)", got, wantTree, treeBeforeRevert)
 	}
-	if out := srv.RunGit(t, repo.Path, "status", "--porcelain", "--", "tip.txt"); strings.TrimSpace(out) != "" {
-		t.Fatalf("server tip.txt still present after revert: %q", out)
+	if remotePathExists(t, srv, repo.Path, "tip.txt") {
+		t.Fatal("server tip.txt still exists on disk after revert")
+	}
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "status", "--porcelain")); out != "" {
+		t.Fatalf("server working tree dirty after revert: %q", out)
 	}
 	if got := srv.ReadFile(t, repo.Path, "a.txt"); string(got) != "one\n" {
 		t.Fatalf("server a.txt after revert = %q, want one", string(got))
@@ -132,15 +150,17 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	// real Mark Resolved button, and concluded through Continue with the
 	// resolved bytes and no cherry-pick state left.
 	srv.RunGit(t, repo.Path, "reset", "--hard", "-q", c2)
-	srv.WriteFile(t, repo.Path, "f.txt", []byte("line\n"))
-	srv.RunGit(t, repo.Path, "add", "--", "f.txt")
-	srv.RunGit(t, repo.Path, "commit", "-q", "-m", "f base")
-	cp1 := remoteCommitFile(t, srv, repo.Path, "f.txt", "picked\n", "change f to picked")
-	cp2 := remoteCommitFile(t, srv, repo.Path, "f.txt", "diverged\n", "change f to diverged")
+	cp1, cp2 := remoteReplayConflict(t, srv, repo.Path)
 	h.app.session.Reload()
 	h.drain()
 
 	triggerPickConflict(t, h, cp1, "change f to picked")
+	if !remoteRefExists(t, srv, repo.Path, "CHERRY_PICK_HEAD") {
+		t.Fatal("fixture: server CHERRY_PICK_HEAD missing during cherry-pick conflict")
+	}
+	if unmerged := srv.RunGit(t, repo.Path, "ls-files", "-u"); !strings.Contains(unmerged, "f.txt") {
+		t.Fatalf("fixture: server ls-files -u missing f.txt during cherry-pick conflict: %q", unmerged)
+	}
 
 	srv.WriteFile(t, repo.Path, "f.txt", []byte("resolved\n"))
 	if err := h.ui.Click("Changes"); err != nil {
@@ -165,14 +185,20 @@ func TestConfiguredLinuxCherryPickRevert(t *testing.T) {
 	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "change f to picked" {
 		t.Fatalf("server continued commit subject = %q, want change f to picked", subject)
 	}
-	if parent := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD^")); parent != cp2 {
-		t.Fatalf("server continued commit parent = %q, want pre-pick %q", parent, cp2)
+	if body := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%B")); body != "change f to picked" {
+		t.Fatalf("server continued commit message = %q, want change f to picked", body)
+	}
+	if fields := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "--parents", "-n", "1", "HEAD")); len(fields) != 2 || fields[1] != cp2 {
+		t.Fatalf("server continued commit fields = %v, want single parent %q", fields, cp2)
 	}
 	if got := srv.RunGit(t, repo.Path, "show", "HEAD:f.txt"); got != "resolved" {
 		t.Fatalf("server committed f.txt = %q, want the resolved bytes", got)
 	}
 	if got := srv.ReadFile(t, repo.Path, "f.txt"); string(got) != "resolved\n" {
 		t.Fatalf("server f.txt after continue = %q, want resolved", string(got))
+	}
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "ls-files", "-u")); out != "" {
+		t.Fatalf("server unmerged entries survived cherry-pick continue: %q", out)
 	}
 	if remoteRefExists(t, srv, repo.Path, "CHERRY_PICK_HEAD") {
 		t.Fatal("server CHERRY_PICK_HEAD exists after the cherry-pick concluded")
