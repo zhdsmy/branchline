@@ -133,22 +133,6 @@ func (r *Repo) checkout(rev string, force bool) error {
 	return err
 }
 
-// CheckoutRemote makes a local branch tracking a remote branch, such as
-// origin/feature, and switches to it; it switches to the local branch
-// when it exists.
-func (r *Repo) CheckoutRemote(remoteBranch string) error {
-	_, local, ok := strings.Cut(remoteBranch, "/")
-	if !ok {
-		return fmt.Errorf("%s is not a remote branch", remoteBranch)
-	}
-	if _, err := r.run(quick, "rev-parse", "--verify", "--quiet", "refs/heads/"+local); err == nil {
-		return r.Checkout(local)
-	}
-	args := withEndOfOptions([]string{"checkout", "-b", local, "--track"}, remoteBranch)
-	_, err := r.run(quick, append(args, "--")...)
-	return err
-}
-
 // CreateBranch makes a branch at rev, HEAD when empty, and switches to it
 // when checkout is set.
 func (r *Repo) CreateBranch(name, rev string, checkout bool) error {

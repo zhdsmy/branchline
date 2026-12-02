@@ -57,12 +57,12 @@ func (st *remoteBranchPullUIState) clearDraft() {
 // remoteBranchPullMenuItems adds the Pull into '<current branch>' item and
 // its separator to the context menu of one remote-tracking branch of the
 // sidebar, directly behind Checkout. The item needs a current branch to pull
-// into, so it hides on a detached HEAD; the remote's HEAD symbolic reference
-// names no branch of its own and never shows it. It is disabled while a
-// write or sync is busy and while a merge, rebase, cherry-pick or revert is
-// in progress.
+// into, so it hides on a detached HEAD; a remote branch literally named HEAD
+// never shows it, because git pull <remote> HEAD resolves the remote's
+// default branch, not that branch. It is disabled while a write or sync is
+// busy and while a merge, rebase, cherry-pick or revert is in progress.
 func (a *app) remoteBranchPullMenuItems(m *ui.Menu, rb git.Branch) {
-	if remoteBranchIsHEADSymref(rb) {
+	if remoteBranchNamedHEAD(rb) {
 		return
 	}
 	snap := a.session.Snapshot()
