@@ -94,7 +94,7 @@ func screenshotMoreTwoFileConflict(t *testing.T, repo *gitRepoFixture) {
 func setupScreenshotConflictList(t *testing.T) *testHarness {
 	t.Helper()
 	screenshotMorePinCommitDates(t)
-	repo := newGitRepo(t, "conflict-fixture")
+	repo := newDetGitRepo(t, "conflict-fixture")
 	screenshotMoreTwoFileConflict(t, repo)
 
 	h := screenshotMoreOpenChanges(t, repo)
@@ -120,7 +120,7 @@ func setupScreenshotConflictList(t *testing.T) *testHarness {
 func setupScreenshotMergeHunksEditor(t *testing.T) *testHarness {
 	t.Helper()
 	screenshotMorePinCommitDates(t)
-	repo := newGitRepo(t, "conflict-fixture")
+	repo := newDetGitRepo(t, "conflict-fixture")
 	screenshotMoreTwoFileConflict(t, repo)
 
 	h := screenshotMoreOpenChanges(t, repo)
@@ -140,42 +140,30 @@ func setupScreenshotMergeHunksEditor(t *testing.T) *testHarness {
 	return h
 }
 
-// screenshotMoreOpenSettings opens the Settings window through its real
-// entry, the Cmd+comma shortcut of the main window, and returns the tester
-// driving its pages, exactly as openSettingsTester does. The window hooks
-// stay stubbed: nothing native ever appears in a headless run.
-func screenshotMoreOpenSettings(t *testing.T, h *testHarness) *ui.Tester {
+// screenshotMoreSettingsState builds the harness and Settings window tester
+// of one Settings scene: no repository open, installed-editor scanning
+// isolated from the host machine, the window opened through Cmd+comma via
+// openSettingsTester, and the page's tab clicked as a user clicks it. A tab
+// of "" keeps the General page the window opens on.
+func screenshotMoreSettingsState(t *testing.T, tab string) (*testHarness, *ui.Tester) {
 	t.Helper()
-	installSettingsHooks(h)
-	h.ui.Key(ui.Cmd, ui.KeyComma)
-	h.ui.Frame()
-	return newSettingsTester(t, h)
-}
-
-// screenshotMoreSettingsState builds the harness of one Settings window
-// scene: no repository open, the window opened through the shortcut, and
-// the page's tab clicked as a user clicks it. A tab of "" keeps the
-// General page the window opens on.
-func screenshotMoreSettingsState(t *testing.T, tab string) *testHarness {
-	t.Helper()
+	stubEditorScan(t)
 	h := newSnapshotApp(t)
-	tt := screenshotMoreOpenSettings(t, h)
+	tt := openSettingsTester(t, h)
 	if tab != "" {
 		clickSettingsTab(t, tt, tab)
 	}
-	return h
+	return h, tt
 }
 
 // setupScreenshotSettingsGeneral captures the General page of the Settings
 // window as it opens: the appearance, commit order, tags, automatic
 // refresh, refresh interval and terminal choices at the values of a fresh
-// store. The background scan of installed editors never publishes inside
-// the scene, so the Editor row stays hidden exactly as on a machine
-// without one.
+// store. The stubbed editor scan never publishes before capture, so the
+// Editor row stays hidden independently of the host's installed apps.
 func setupScreenshotSettingsGeneral(t *testing.T) *testHarness {
 	t.Helper()
-	h := screenshotMoreSettingsState(t, "")
-	tt := newSettingsTester(t, h)
+	h, tt := screenshotMoreSettingsState(t, "")
 	for _, want := range []string{"Appearance", "Commit Order", "Fetch all tags", "Refresh repository status automatically", "Terminal"} {
 		if !tt.HasText(want) {
 			t.Fatalf("settings-general state missing %q; texts=%q", want, tt.Texts())
@@ -189,8 +177,7 @@ func setupScreenshotSettingsGeneral(t *testing.T) *testHarness {
 // whitespace checkboxes, and the external diff and merge tool pop-ups.
 func setupScreenshotSettingsDiff(t *testing.T) *testHarness {
 	t.Helper()
-	h := screenshotMoreSettingsState(t, "Diff")
-	tt := newSettingsTester(t, h)
+	h, tt := screenshotMoreSettingsState(t, "Diff")
 	for _, want := range []string{"Diff Font Default", "Diff Tab Width 4", "Show +/- change marks", "Ignore whitespace changes", "External Diff Tool", "Merge Tool"} {
 		if !tt.HasText(want) {
 			t.Fatalf("settings-diff state missing %q; texts=%q", want, tt.Texts())
@@ -204,8 +191,7 @@ func setupScreenshotSettingsDiff(t *testing.T) *testHarness {
 // choice at the values of a fresh store.
 func setupScreenshotSettingsCommit(t *testing.T) *testHarness {
 	t.Helper()
-	h := screenshotMoreSettingsState(t, "Commit")
-	tt := newSettingsTester(t, h)
+	h, tt := screenshotMoreSettingsState(t, "Commit")
 	for _, want := range []string{"Subject Soft Limit", "Subject Hard Limit", "Page guide at column", "Add Signed-off-by to commits", "Save Commit Settings"} {
 		if !tt.HasText(want) {
 			t.Fatalf("settings-commit state missing %q; texts=%q", want, tt.Texts())
@@ -215,18 +201,16 @@ func setupScreenshotSettingsCommit(t *testing.T) *testHarness {
 }
 
 // screenshotMoreIsolateGitGlobalConfig points the git invocations of the
-// scene at a fixture global configuration instead of the machine's one, so
-// the Git page's identity inputs read the fixed fixture author rather than
-// the user of the machine the baseline is rendered on.
+// scene at an isolated fixture global configuration instead of the machine's
+// one, so the Git page's identity inputs read the fixed fixture author
+// rather than the user of the machine the baseline is rendered on.
 func screenshotMoreIsolateGitGlobalConfig(t *testing.T) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "gitconfig")
+	path := isolatedPrefsGitConfig(t)
 	content := "[user]\n\tname = Ada Lovelace\n\temail = ada@branchline.test\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write fixture gitconfig: %v", err)
 	}
-	t.Setenv("GIT_CONFIG_GLOBAL", path)
-	t.Setenv("GIT_CONFIG_SYSTEM", "/dev/null")
 }
 
 // setupScreenshotSettingsGit captures the Git page of the Settings window
@@ -236,8 +220,7 @@ func screenshotMoreIsolateGitGlobalConfig(t *testing.T) {
 func setupScreenshotSettingsGit(t *testing.T) *testHarness {
 	t.Helper()
 	screenshotMoreIsolateGitGlobalConfig(t)
-	h := screenshotMoreSettingsState(t, "Git")
-	tt := newSettingsTester(t, h)
+	h, tt := screenshotMoreSettingsState(t, "Git")
 	drainSettings(t, h, tt)
 	for _, want := range []string{"Global User Information", "Git Instance", "ENV PATH", "Enable verbose Git output", "Save Git Settings"} {
 		if !tt.HasText(want) {
@@ -342,11 +325,7 @@ func screenshotMoreWriteSSHKeyPair(t *testing.T, dir, name string) {
 	// The encoding above is written once and read forever: prove with the
 	// real ssh-keygen that the private key parses and its fingerprint is
 	// the one the public line yields.
-	keygen, err := exec.LookPath("ssh-keygen")
-	if err != nil {
-		t.Fatalf("ssh-keygen is required to verify the fixture key: %v", err)
-	}
-	out, err := exec.Command(keygen, "-y", "-P", "", "-f", privPath).CombinedOutput()
+	out, err := exec.Command(sshKeygenPath(t), "-y", "-P", "", "-f", privPath).CombinedOutput()
 	if err != nil {
 		t.Fatalf("the fixture private key does not parse: %v\n%s", err, out)
 	}
@@ -366,6 +345,7 @@ func setupScreenshotSettingsSSHKeys(t *testing.T) *testHarness {
 	home := isolateSSHKeysTest(t)
 	dir := filepath.Join(home, ".ssh")
 	screenshotMoreWriteSSHKeyPair(t, dir, "id_ed25519")
+	stubEditorScan(t)
 
 	h := newSnapshotApp(t)
 	tt := openSSHKeysPage(t, h)

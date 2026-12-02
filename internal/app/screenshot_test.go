@@ -1180,8 +1180,9 @@ func TestScreenshotGoldenBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("glob screenshot baselines: %v", err)
 	}
-	if len(entries) != 78 {
-		t.Fatalf("screenshot baseline PNG count = %d, want 78", len(entries))
+	wantCount := len(screenshotStates()) * 2
+	if len(entries) != wantCount {
+		t.Fatalf("screenshot baseline PNG count = %d, want %d", len(entries), wantCount)
 	}
 	var total int64
 	for _, path := range entries {
