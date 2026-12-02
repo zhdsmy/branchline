@@ -79,10 +79,13 @@ type scanReposUIState struct {
 
 	// conn is the connection the scan started with, captured on the UI
 	// thread: the rows are added for it, no matter what the form says by
-	// the time Add runs.
+	// the time Add runs. root is the scan's logical starting folder and
+	// realRoot its physical spelling, both as the scan answered them, for
+	// recognizing rows the repository list holds under the other spelling.
 	conn      store.Repo
 	repo      *git.Repo
 	root      string
+	realRoot  string
 	rows      []scanReposRow
 	truncated bool
 
@@ -240,6 +243,7 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 			}
 			st.step = scanStepResults
 			st.root = scan.Root
+			st.realRoot = scan.RealRoot
 			st.truncated = scan.Truncated
 			st.rows = nil
 			for _, p := range scan.Repos {
@@ -299,8 +303,31 @@ func (a *app) scanReposBack(st *scanReposUIState) {
 	st.err, st.note = "", ""
 }
 
+// scanReposRealRowPath is the row's physical spelling: the scan never
+// follows links below its root, so the row's part below the logical root
+// is its part below the physical root as well. It is empty when the scan
+// answered no real root or the root itself needs no resolving, when only
+// the logical spelling can compare.
+func scanReposRealRowPath(realRoot, root, rowPath string) string {
+	if realRoot == "" || realRoot == root {
+		return ""
+	}
+	if rowPath == root {
+		return realRoot
+	}
+	prefix := strings.TrimSuffix(root, "/") + "/"
+	if !strings.HasPrefix(rowPath, prefix) {
+		// The row is not under the root, which a scan never answers;
+		// nothing sensible can be spelled for it.
+		return ""
+	}
+	return strings.TrimSuffix(realRoot, "/") + "/" + strings.TrimPrefix(rowPath, prefix)
+}
+
 // scanReposMarkInList disables the rows the repository list already holds:
-// same kind, same host, user and port, same path. They cannot be checked.
+// same kind, same host, user and port, same path — where the path compares
+// in both spellings the scan knows, the logical one the rows carry and the
+// physical one the list's TopLevel checks saved. They cannot be checked.
 func (a *app) scanReposMarkInList(st *scanReposUIState) {
 	for i := range st.rows {
 		row := &st.rows[i]
@@ -308,13 +335,22 @@ func (a *app) scanReposMarkInList(st *scanReposUIState) {
 		if a.store == nil {
 			continue
 		}
-		candidate := st.conn
-		candidate.Path = row.path
+		realPath := scanReposRealRowPath(st.realRoot, st.root, row.path)
 		for _, o := range a.store.Repos() {
+			candidate := st.conn
+			candidate.Path = row.path
 			if o.Same(candidate) {
 				row.inList = true
 				row.checked = false
 				break
+			}
+			if realPath != "" && realPath != row.path {
+				candidate.Path = realPath
+				if o.Same(candidate) {
+					row.inList = true
+					row.checked = false
+					break
+				}
 			}
 		}
 	}
