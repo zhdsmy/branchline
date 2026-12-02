@@ -149,10 +149,6 @@ Include `+filepath.Join(t.TempDir(), "nothing-matching-*")+`
 	if !h.ui.HasText(details) {
 		t.Fatalf("resolved trailing %q missing; texts=%q", details, h.ui.Texts())
 	}
-	loginUser := os.Getenv("USER")
-	if loginUser == "" {
-		loginUser = srv.User
-	}
 	if !h.ui.HasText("plain.example.com:22") {
 		t.Fatalf("trailing for plain missing; texts=%q", h.ui.Texts())
 	}
@@ -637,6 +633,12 @@ func TestSSHBrowseStaleResultDiscardedLoopbackSSH(t *testing.T) {
 	h.ui.Frame()
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
+	if !h.ui.HasText("Loading…") {
+		t.Fatalf("the listing's spinner is missing; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleStatus, "Folder Listing Status"); !ok || !info.Busy {
+		t.Fatalf("the busy status region = %+v (found %v), want busy", info, ok)
+	}
 	intoWorker := h.queue.WaitWorker(t)
 	h.ui.Key(0, ui.KeyBackspace)
 	h.ui.Frame()
