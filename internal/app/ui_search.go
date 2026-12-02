@@ -556,8 +556,10 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 
-		// The list paints the chosen row through the theme accent, narrowed
-		// to the macOS-style selection blue like the commit list does.
+		// The list paints the chosen row through the theme accent while it
+		// has the focus, narrowed to the macOS-style selection blue like the
+		// commit list does; without the focus the fill is the theme's gray
+		// and the rows keep their ordinary text colors.
 		listTheme := *c.Theme()
 		listTheme.Accent = p.listSelected
 		listTheme.AccentText = p.onAccent
@@ -567,7 +569,7 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 				list := ui.List(c.Key("search-scroll"), &st.list, len(st.results)).
 					Grow(1).FillWidth().MinHeight(0).Label("Search Results").
 					Rows(func(r ui.ListRow) {
-						a.searchResultRow(r.Context, p, r.Selected(), st.results[r.Index])
+						a.searchResultRow(r.Context, p, r.Emphasized(), st.results[r.Index])
 					})
 				if list.Changed() {
 					if st.listSel >= 0 && st.listSel < len(st.results) {
@@ -585,10 +587,14 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 
 // searchResultRow renders one match inside the virtual list: ref badges,
 // subject, author, short hash and date, with a context menu jumping to the
-// commit in the history graph.
-func (a *app) searchResultRow(c *ui.Context, p palette, selected bool, cm git.Commit) {
+// commit in the history graph. emphasized tells it the list shows the row's
+// fill in the accent — while the list has the focus: only then do the texts
+// switch to the white-on-accent palette, because a chosen row of the
+// unfocused list shows in gray, where the ordinary text colors are the
+// readable ones.
+func (a *app) searchResultRow(c *ui.Context, p palette, emphasized bool, cm git.Commit) {
 	subjectColor, metaColor := p.text, p.muted
-	if selected {
+	if emphasized {
 		subjectColor, metaColor = p.onAccent, p.onAccentMuted
 	}
 	ui.Row(c).
@@ -604,7 +610,7 @@ func (a *app) searchResultRow(c *ui.Context, p palette, selected bool, cm git.Co
 		}).
 		Children(func() {
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				historyRefBadges(c, cm.Refs, p, selected)
+				historyRefBadges(c, cm.Refs, p, emphasized)
 				ui.Text(c, cm.Subject).FontSize(12.5).TextColor(subjectColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			})
 			ui.Text(c, cm.Author).FontSize(11.5).TextColor(metaColor).SingleLine().Width(110).Shrink(0).Ellipsis("…")

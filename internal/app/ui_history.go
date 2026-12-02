@@ -354,11 +354,14 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline)
 
-		// The list paints the chosen row through the theme accent; the local
-		// theme narrows that accent to the macOS-style selection blue without
-		// touching the page header, the Load More button or any other widget,
-		// and Rows hands each row its selection state so the row can choose
-		// readable text and badge colors over the filled background.
+		// The list paints its chosen rows through the theme accent while it
+		// has the keyboard focus, and in the theme's SurfacePressed gray —
+		// with the rows' own text colors — while it does not, as AppKit's
+		// tables do. The local theme narrows that accent to the macOS-style
+		// selection blue without touching the page header, the Load More
+		// button or any other widget, and Rows hands each row its emphasis
+		// state so the row can choose readable text and badge colors over
+		// whichever fill the list actually paints.
 		listTheme := *c.Theme()
 		listTheme.Accent = p.listSelected
 		listTheme.AccentText = p.onAccent
@@ -369,7 +372,7 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 				list := ui.List(c.Key("history-scroll"), &hv.list, len(snap.Commits)).
 					Grow(1).FillWidth().MinHeight(0).Label("Commit History").
 					Rows(func(r ui.ListRow) {
-						a.historyCommitRow(r.Context, p, r.Index, r.Selected(), snap.Commits[r.Index], snap.Graph, head, graphColW)
+						a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[r.Index], snap.Graph, head, graphColW)
 					})
 				if list.Changed() {
 					// The user chose rows herself: a pending Show in History
@@ -395,12 +398,21 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 
 // historyCommitRow renders one commit row inside the virtual list. Row
 // clicks and selection painting are the list's own concern (ListState); the
-// row only draws the commit, in colors readable over the filled selection
-// background when selected tells it the row is the chosen one.
-func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32) {
+// row only draws the commit. selected tells it the row is chosen and
+// emphasized that the list shows its chosen rows in the accent — while the
+// list has the keyboard focus — rather than in the SurfacePressed gray an
+// unfocused list paints them with. Text and badge colors follow emphasized:
+// the white-on-accent palette only reads on the blue fill, so a chosen row
+// of an unfocused list keeps the ordinary text colors, which are the ones
+// readable on gray. rowBg and the halo the graph column draws around the
+// commit dot match the fill the list actually paints: the selection blue
+// for an emphasized row in an active window, the faded gray of an inactive
+// one, the theme's SurfacePressed for a chosen but unemphasized row, and
+// the page background otherwise.
+func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32) {
 	subjectColor, metaColor := p.text, p.muted
 	rowBg, halo := p.bg, ui.Transparent
-	if selected {
+	if emphasized {
 		subjectColor, metaColor = p.onAccent, p.onAccentMuted
 		rowBg, halo = p.listSelected, p.onAccent
 		if !c.WindowActive() {
@@ -409,6 +421,13 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected bool, c
 			// dot must match whatever the row is actually filled with.
 			rowBg = ui.Hex("#737373")
 		}
+	} else if selected {
+		// A chosen row of a list without the focus shows in the theme's
+		// SurfacePressed: the hollow HEAD dot fills with that gray, and the
+		// halo erasing the lane lines under the dot paints in the fill's own
+		// color — a ring of any other color would float on the gray.
+		rowBg = c.Theme().SurfacePressed
+		halo = rowBg
 	}
 	row := ui.Row(c).
 		Height(historyRowHeight).
@@ -427,7 +446,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected bool, c
 			})
 
 			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				historyRefBadges(c, cm.Refs, p, selected)
+				historyRefBadges(c, cm.Refs, p, emphasized)
 				weight := 400
 				if isHead {
 					weight = 600
@@ -778,13 +797,14 @@ func refBadgeColors(p palette, kind git.RefKind) (bg, fg ui.Color) {
 }
 
 // historyRefBadges renders the branch, remote branch, tag and HEAD badges of
-// one commit, distinguishing the four kinds by color. Unselected rows keep
-// the original translucent tints; on a selected row those tints would sit on
-// the filled selection blue and become unreadable or invisible, so the
-// badges switch to high-contrast pills: light frosted pills with deep
+// one commit, distinguishing the four kinds by color. Rows not emphasized —
+// unchosen, or chosen in a list without the focus, whose fill is gray —
+// keep the original translucent tints; on an emphasized row those tints
+// would sit on the filled selection blue and become unreadable or invisible,
+// so the badges switch to high-contrast pills: light frosted pills with deep
 // semantic text in the light theme, deep semantic pills with white text in
 // the dark theme.
-func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, selected bool) {
+func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool) {
 	for _, r := range refs {
 		if r.Name == "" {
 			continue
@@ -806,7 +826,7 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, selected bool) {
 			isBranch = true
 		}
 		bg, fg := refBadgeColors(p, r.Kind)
-		if selected {
+		if emphasized {
 			bg, fg = selectedRefBadgeColors(p, r.Kind, isBranch)
 		}
 		ui.Box(c).Padding(1, 5).Radius(4).Background(bg).Shrink(0).Children(func() {
@@ -815,8 +835,9 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, selected bool) {
 	}
 }
 
-// selectedRefBadgeColors picks the pill and text colors of a badge on a
-// selected commit row: light frosted pills with deep semantic text in the
+// selectedRefBadgeColors picks the pill and text colors of a badge on an
+// emphasized commit row — the chosen row of the focused list, filled with
+// the selection blue: light frosted pills with deep semantic text in the
 // light theme, deep semantic pills with white text in the dark theme, the
 // three semantic hues (branch blue, remote red, tag purple) still distinct
 // at a glance.
