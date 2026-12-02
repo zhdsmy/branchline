@@ -2,29 +2,12 @@ package app
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 )
-
-// untrustedExtGit runs a plain git command in dir exactly as a user typing
-// in a terminal would, environment and all. Unlike the fixture runner it
-// inherits the test's GIT_CONFIG_GLOBAL instead of nulling it: the clone
-// control needs the global configuration's protocol.ext.allow, and it reads
-// the configuration files of the isolated home the test prepared, never the
-// real ones. It tolerates failure — the trap scripts end the transport — and
-// reports the combined output.
-func untrustedExtGit(t *testing.T, dir string, args ...string) (string, error) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Env = os.Environ()
-	out, err := cmd.CombinedOutput()
-	return string(out), err
-}
 
 // untrustedExtTrap writes the executable the ext:: address names: a program
 // that touches marker every time it runs. The URL of an ext transport is the
@@ -53,6 +36,8 @@ func TestUntrustedExtTransport(t *testing.T) {
 	// the fetch after adding fails and shows, the remote stays configured as
 	// a failed fetch leaves it, and the script never runs.
 	t.Run("add-remote", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		repo := newGitRepo(t, "ext-add")
 		repo.CommitFile("a.txt", "one\n", "initial commit")
 		repo.Git("config", "protocol.ext.allow", "always")
@@ -61,7 +46,7 @@ func TestUntrustedExtTransport(t *testing.T) {
 
 		// Control: plain git asked for the same address in this repository
 		// executes the script, so the trap is live.
-		_, _ = tryGitCommand(repo.Path(), "ls-remote", "--", url)
+		_, _ = untrustedRunGit(t, repo.Path(), "ls-remote", "--", url)
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
 
@@ -88,8 +73,11 @@ func TestUntrustedExtTransport(t *testing.T) {
 		if got := remoteURLOf(t, repo, "evil"); got != url {
 			t.Fatalf("git remote get-url evil = %q, want %q: a failed fetch must not undo the add", got, url)
 		}
-		if !h.ui.HasText("Repository Error") {
-			t.Errorf("no Repository Error visible after the failing fetch; texts=%q", h.ui.Texts())
+		if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); !ok {
+			t.Errorf("no Repository Error status after the failing fetch; texts=%q", h.ui.Texts())
+		}
+		if got := strings.TrimSpace(repo.Git("for-each-ref", "refs/remotes/evil")); got != "" {
+			t.Fatalf("failed ext fetch after add created tracking refs: %q", got)
 		}
 	})
 
@@ -97,6 +85,8 @@ func TestUntrustedExtTransport(t *testing.T) {
 	// transport turned on: the Fetch item of its sidebar row shows an error
 	// and never runs the script.
 	t.Run("fetch", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		repo := newGitRepo(t, "ext-fetch")
 		repo.CommitFile("a.txt", "one\n", "initial commit")
 		repo.Git("config", "protocol.ext.allow", "always")
@@ -106,7 +96,7 @@ func TestUntrustedExtTransport(t *testing.T) {
 
 		// Control: plain git fetching the same remote in this repository
 		// executes the script, so the trap is live.
-		_, _ = tryGitCommand(repo.Path(), "fetch", "evil")
+		_, _ = untrustedRunGit(t, repo.Path(), "fetch", "--prune", "evil")
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
 
@@ -131,8 +121,11 @@ func TestUntrustedExtTransport(t *testing.T) {
 		if err := h.app.session.ActionErr(); err == nil {
 			t.Fatal("the failing ext fetch produced no error")
 		}
-		if !h.ui.HasText("Repository Error") {
-			t.Errorf("no Repository Error visible after the failing fetch; texts=%q", h.ui.Texts())
+		if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); !ok {
+			t.Errorf("no Repository Error status after the failing fetch; texts=%q", h.ui.Texts())
+		}
+		if got := strings.TrimSpace(repo.Git("for-each-ref", "refs/remotes/evil")); got != "" {
+			t.Fatalf("failed ext fetch created tracking refs: %q", got)
 		}
 	})
 
@@ -159,7 +152,7 @@ func TestUntrustedExtTransport(t *testing.T) {
 		// executes the script. The clone fails inside the program, which is
 		// expected: only the marker matters, and the control target is a
 		// throwaway path, never the one the dialog is asked for.
-		_, _ = untrustedExtGit(t, root, "clone", "--", url, filepath.Join(root, "control-target"))
+		_, _ = untrustedRunGit(t, root, "clone", "--", url, filepath.Join(root, "control-target"))
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
 
@@ -181,8 +174,17 @@ func TestUntrustedExtTransport(t *testing.T) {
 		if !st.open {
 			t.Fatal("the clone dialog closed on the failed clone")
 		}
+		if st.busy {
+			t.Fatal("the clone dialog stayed busy after the failed clone")
+		}
 		if st.err == "" {
 			t.Fatal("no error shown for the failed clone")
+		}
+		if h.ui.HasText("Cloning…") {
+			t.Fatal("busy indicator still showing after the failed clone")
+		}
+		if !h.ui.HasText(st.err) {
+			t.Fatalf("clone failure %q not visible in the dialog; texts=%q", st.err, h.ui.Texts())
 		}
 		if _, err := os.Stat(filepath.Join(parent, "cloned")); !os.IsNotExist(err) {
 			t.Fatalf("the failed clone left a target directory: err %v", err)

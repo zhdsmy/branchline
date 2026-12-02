@@ -2,12 +2,31 @@ package app
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
+
+// untrustedRunGit runs a plain git command in dir with the test's isolated
+// environment (inheriting any GIT_CONFIG_GLOBAL prepared by
+// isolatedPrefsGitConfig) and the non-interactive variables LocalExecutor sets,
+// without any of the executor's security -c flags. It tolerates failure — the
+// trap scripts terminate transport commands — and returns combined output.
+func untrustedRunGit(t *testing.T, dir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(),
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_OPTIONAL_LOCKS=0",
+		"LC_ALL=C",
+	)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
 
 // untrustedWriteMarkerScript writes an executable shell script that touches
 // marker every time it runs. The traps of the untrusted-entry tests are such
@@ -63,6 +82,8 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 	// never runs, and the modified and untracked files still reach Local
 	// Changes, on the opening load and on the interval check alike.
 	t.Run("fsmonitor", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		plain := newGitRepo(t, "sw-fs-plain")
 		plain.CommitFile("p.txt", "plain\n", "plain commit")
 
@@ -80,10 +101,12 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		untrustedWriteMarkerScript(t, hook, marker)
 		repo.Git("config", "core.fsmonitor", hook)
 
-		// Control: plain git status on this checkout executes the hook, so
-		// the trap is live. What the app does is measured after the marker
-		// is removed.
-		repo.Git("status", "--porcelain")
+		// Control: plain git status with the same flags and environment the
+		// product uses executes the hook, so the trap is live. What the app
+		// does is measured after the marker is removed.
+		if out, err := untrustedRunGit(t, repo.Path(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty"); err != nil {
+			t.Fatalf("control git status failed: %v\n%s", err, out)
+		}
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
 
@@ -95,6 +118,9 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		tickAutoRefresh(t, h)
 		if err := h.app.session.LoadErr(); err != nil {
 			t.Fatalf("snapshot load failed: %v", err)
+		}
+		if got := h.app.session.Meta().Name; got != "sw-fs-hostile" {
+			t.Fatalf("active repository after switch = %q, want sw-fs-hostile", got)
 		}
 
 		untrustedMarkerAbsent(t, marker)
@@ -117,6 +143,8 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 	// runs, not on the opening load and not on the automatic refresh's
 	// interval check, while the modified file still reaches Local Changes.
 	t.Run("filter", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		plain := newGitRepo(t, "sw-flt-plain")
 		plain.CommitFile("p.txt", "plain\n", "plain commit")
 
@@ -128,7 +156,7 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		if err := os.WriteFile(cleanSh, []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		repo.Git("config", "filter.x.clean", "sh "+cleanSh)
+		repo.Git("config", "filter.x.clean", "sh "+git.ShellQuote(cleanSh))
 		repo.WriteFile(".gitattributes", "*.txt filter=x\n")
 		repo.WriteFile("f.txt", "hello\n")
 		repo.Git("add", ".gitattributes", "f.txt")
@@ -141,9 +169,11 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		// filter would have nothing to do even for plain git.
 		repo.WriteFile("f.txt", "world\n")
 
-		// Control: plain git status on this checkout runs the filter, so the
-		// trap is live.
-		repo.Git("status", "--porcelain=v2", "-z")
+		// Control: plain git status with the same flags and environment the
+		// product uses runs the filter, so the trap is live.
+		if out, err := untrustedRunGit(t, repo.Path(), "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--ignore-submodules=dirty"); err != nil {
+			t.Fatalf("control git status failed: %v\n%s", err, out)
+		}
 		untrustedMarkerPresent(t, cleanLog)
 		untrustedRemoveMarker(t, cleanLog)
 
@@ -156,11 +186,17 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		if err := h.app.session.LoadErr(); err != nil {
 			t.Fatalf("snapshot load failed: %v", err)
 		}
+		if got := h.app.session.Meta().Name; got != "sw-flt-hostile" {
+			t.Fatalf("active repository after switch = %q, want sw-flt-hostile", got)
+		}
 
 		untrustedMarkerAbsent(t, cleanLog)
 		cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
 		if _, ok := cache.lookupUnstaged("f.txt"); !ok {
 			t.Fatal("the modified file is missing from Local Changes")
+		}
+		if !h.ui.HasText("f.txt") {
+			t.Errorf("f.txt missing in Local Changes UI; texts=%q", h.ui.Texts())
 		}
 
 		rig.clock.advance(61 * time.Second)

@@ -45,6 +45,8 @@ func TestUntrustedDashNames(t *testing.T) {
 	// nothing in the repository moves — HEAD, every reference, the working
 	// tree — and the program never runs.
 	t.Run("pull-into", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		repo := newGitRepo(t, "dash-pull")
 		repo.CommitFile("a.txt", "one\n", "initial commit")
 		repo.AddBareRemote("origin")
@@ -58,12 +60,13 @@ func TestUntrustedDashNames(t *testing.T) {
 		// argument reads it as the --upload-pack option and runs the program,
 		// so the trap is live. The fetch fails inside the program, which is
 		// expected: only the marker matters.
-		_, _ = tryGitCommand(repo.Path(), "pull", "--no-edit", "--no-rebase", "origin", evil)
+		_, _ = untrustedRunGit(t, repo.Path(), "pull", "--no-edit", "--no-rebase", "origin", evil)
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
 
 		headBefore := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 		refsBefore := repo.Git("for-each-ref")
+		statusBefore := repo.Git("status", "--porcelain")
 
 		h := newTestApp(t, repo.StoreRepo())
 		closeSync(t, h)
@@ -88,6 +91,9 @@ func TestUntrustedDashNames(t *testing.T) {
 		if got := repo.Git("for-each-ref"); got != refsBefore {
 			t.Fatalf("references changed by the refused pull:\nbefore:\n%s\nafter:\n%s", refsBefore, got)
 		}
+		if got := repo.Git("status", "--porcelain"); got != statusBefore {
+			t.Fatalf("working tree or index status changed by the refused pull:\nbefore:\n%s\nafter:\n%s", statusBefore, got)
+		}
 		assertFileBytes(t, repo, "a.txt", "one\n")
 		if _, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); err == nil {
 			t.Fatal("a merge is in progress even though the pull was refused")
@@ -99,24 +105,34 @@ func TestUntrustedDashNames(t *testing.T) {
 	// separator, so the fetch treats it as the remote it is and succeeds —
 	// the tracking reference appears — without ever running the program.
 	t.Run("fetch", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		repo := newGitRepo(t, "dash-fetch")
-		repo.CommitFile("a.txt", "one\n", "initial commit")
-		bareDir := newBareRemote(t, repo, "upstream")
+		c1 := repo.CommitFile("a.txt", "one\n", "initial commit")
+		originBare := newBareRemote(t, repo, "origin-bare")
+		c2 := repo.CommitFile("b.txt", "two\n", "remote-only commit")
+		evilBare := newBareRemote(t, repo, "evil-bare")
+		repo.Git("reset", "--hard", c1)
 		// The control's unprotected fetch has no positional remote either —
 		// the name is parsed as an option in both directions — and defaults
-		// to origin like a user's repository would.
-		repo.Git("remote", "add", "origin", bareDir)
+		// to origin like a user's repository would. Pointing origin and the
+		// dash-named remote at distinct bare commits proves the product fetch
+		// reached the dash-named remote specifically.
+		repo.Git("remote", "add", "origin", originBare)
 		marker := filepath.Join(t.TempDir(), "executed")
 		script := untrustedDashScriptInPATH(t, marker, "uppack.sh")
 		evil := "--upload-pack=" + script
-		untrustedDashConfigRemote(t, repo, evil, bareDir)
+		untrustedDashConfigRemote(t, repo, evil, evilBare)
 
 		// Control: plain git fetch handed the exact arguments the product
 		// would build without the separator reads the name as the
 		// --upload-pack option and runs the program.
-		_, _ = tryGitCommand(repo.Path(), "fetch", "--prune", "--tags", evil)
+		_, _ = untrustedRunGit(t, repo.Path(), "fetch", "--prune", evil)
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
+		if _, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "--quiet", "refs/remotes/"+evil+"/main"); err == nil {
+			t.Fatal("tracking reference for the dash-named remote existed before the product fetch")
+		}
 
 		h := newTestApp(t, repo.StoreRepo())
 		closeSync(t, h)
@@ -142,11 +158,18 @@ func TestUntrustedDashNames(t *testing.T) {
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("fetching the dash-named remote failed: %v", err)
 		}
-		// The fetch really reached the bare repository as that remote: its
-		// main branch became the remote-tracking reference of the dash name.
-		want := gitOutTrim(t, bareDir, "rev-parse", "refs/heads/main")
+		// The fetch really reached the dash-named bare repository and only
+		// that remote: its unique commit landed on the dash remote's tracking
+		// reference while origin stayed untouched.
+		want := gitOutTrim(t, evilBare, "rev-parse", "refs/heads/main")
+		if want != c2 {
+			t.Fatalf("evil bare main = %q, want %q", want, c2)
+		}
 		if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/remotes/"+evil+"/main"); got != want {
 			t.Fatalf("tracking reference after the fetch = %q, want the bare repository's main %q", got, want)
+		}
+		if _, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"); err == nil {
+			t.Fatal("fetching the dash-named remote also populated origin's tracking reference")
 		}
 	})
 
@@ -156,6 +179,8 @@ func TestUntrustedDashNames(t *testing.T) {
 	// repository — the branch is published there — without ever running the
 	// program.
 	t.Run("push", func(t *testing.T) {
+		isolatedPrefsGitConfig(t)
+
 		repo := newGitRepo(t, "dash-push")
 		repo.CommitFile("a.txt", "one\n", "initial commit")
 		bareDir := newBareRemote(t, repo, "upstream")
@@ -170,16 +195,20 @@ func TestUntrustedDashNames(t *testing.T) {
 		repo.Git("config", "branch.main.merge", "refs/heads/main")
 		repo.Git("update-ref", "refs/remotes/"+evil+"/main", base)
 		ahead := repo.CommitFile("ahead.txt", "ahead\n", "local work")
+		if ahead == base {
+			t.Fatal("local ahead commit matched base")
+		}
 
 		// Control: plain git push handed the exact arguments the product
 		// would build without the separator reads the name as the
-		// --receive-pack option and runs the program. The refspec targets a
-		// probe branch so the fixture's bare main stays untouched whatever
-		// git does; the push fails inside the program, which is expected:
-		// only the marker matters.
-		_, _ = tryGitCommand(repo.Path(), "push", evil, "refs/heads/main:refs/heads/probe", "--porcelain")
+		// --receive-pack option and runs the program. The push fails inside
+		// the marker script, leaving the bare repository's main at base.
+		_, _ = untrustedRunGit(t, repo.Path(), "push", evil, "refs/heads/main:refs/heads/main", "--porcelain")
 		untrustedMarkerPresent(t, marker)
 		untrustedRemoveMarker(t, marker)
+		if got := gitOutTrim(t, bareDir, "rev-parse", "refs/heads/main"); got != base {
+			t.Fatalf("control push moved bare refs/heads/main to %q, want unchanged %q", got, base)
+		}
 
 		h := newTestApp(t, repo.StoreRepo())
 		closeSync(t, h)
@@ -204,6 +233,9 @@ func TestUntrustedDashNames(t *testing.T) {
 		}
 		if got := gitOutTrim(t, bareDir, "rev-parse", "refs/heads/main"); got != ahead {
 			t.Fatalf("bare refs/heads/main after the push = %q, want the pushed commit %q", got, ahead)
+		}
+		if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/remotes/"+evil+"/main"); got != ahead {
+			t.Fatalf("remote-tracking ref after the push = %q, want %q", got, ahead)
 		}
 	})
 }
