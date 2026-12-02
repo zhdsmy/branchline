@@ -188,4 +188,38 @@ func TestConfiguredLinuxFindRepositories(t *testing.T) {
 			}
 		}
 	}
+
+	// A starting folder reached through a symbolic link scans through it:
+	// the rows come back along the link, and the real root is the physical
+	// path the server resolves, the spelling git rev-parse answers with.
+	t.Run("symlink root", func(t *testing.T) {
+		target := srv.TempDir(t, "scanlinkreal")
+		srv.RunShell(t, "mkdir -p "+git.ShellQuote(target+"/linkalpha/.git")+" "+git.ShellQuote(target+"/linksub/linkbeta/.git"))
+		link := root + "-scanlink"
+		srv.RunShell(t, "ln -s "+git.ShellQuote(target)+" "+git.ShellQuote(link))
+		t.Cleanup(func() {
+			srv.RunShell(t, "rm -f -- "+git.ShellQuote(link))
+		})
+		wantReal := strings.TrimSpace(srv.RunShell(t, "cd "+git.ShellQuote(target)+" && pwd -P"))
+
+		got, err := git.FindRepositories(ctx, srv.Executor(t, link), git.RepoScanOptions{})
+		if err != nil {
+			t.Fatalf("scan through the link: %v", err)
+		}
+		if got.Root != link {
+			t.Fatalf("root %q, want the logical %q", got.Root, link)
+		}
+		if got.RealRoot != wantReal {
+			t.Fatalf("real root %q, want %q", got.RealRoot, wantReal)
+		}
+		wantRepos := []string{link + "/linkalpha", link + "/linksub/linkbeta"}
+		if len(got.Repos) != len(wantRepos) {
+			t.Fatalf("repos\n got %q\nwant %q", got.Repos, wantRepos)
+		}
+		for i := range wantRepos {
+			if got.Repos[i] != wantRepos[i] {
+				t.Fatalf("repos\n got %q\nwant %q", got.Repos, wantRepos)
+			}
+		}
+	})
 }

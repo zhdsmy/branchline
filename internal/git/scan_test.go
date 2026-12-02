@@ -196,7 +196,9 @@ func TestFindRepositoriesHiddenRoot(t *testing.T) {
 
 // A starting folder reached through a symbolic link scans through it, as
 // the user asked for exactly that folder, and the paths come back along
-// the link, with nothing resolved.
+// the link, with nothing resolved. RealRoot is the root with every link
+// resolved, so a caller can still recognize the repositories when another
+// spelling of their paths is the one it knows.
 func TestFindRepositoriesSymlinkRoot(t *testing.T) {
 	parent := t.TempDir()
 	real := filepath.Join(parent, "realdir")
@@ -209,9 +211,69 @@ func TestFindRepositoriesSymlinkRoot(t *testing.T) {
 	if err := os.Symlink("realdir", link); err != nil {
 		t.Fatal(err)
 	}
+	wantReal, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("resolve the real folder: %v", err)
+	}
 	bothExecutors(t, link, func(t *testing.T, r *Repo) {
 		repoScanCheck(t, r, RepoScanOptions{}, link,
 			repoScanWant(link, "repo-real", "sub/repo-deep"), false)
+		got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if got.RealRoot != wantReal {
+			t.Fatalf("real root %q, want %q (root %q)", got.RealRoot, wantReal, got.Root)
+		}
+	})
+}
+
+// A starting folder that is itself a repository, reached through a
+// symbolic link, still answers the scan's real root: the shortcut result
+// of one repository does not skip it.
+func TestFindRepositoriesSymlinkRootIsRepo(t *testing.T) {
+	parent := t.TempDir()
+	real := filepath.Join(parent, "realrepo")
+	repoScanBuild(t, real, []string{"r ."})
+	link := filepath.Join(parent, "linkrepo")
+	if err := os.Symlink("realrepo", link); err != nil {
+		t.Fatal(err)
+	}
+	wantReal, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("resolve the real folder: %v", err)
+	}
+	bothExecutors(t, link, func(t *testing.T, r *Repo) {
+		repoScanCheck(t, r, RepoScanOptions{}, link, []string{link}, false)
+		got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if got.RealRoot != wantReal {
+			t.Fatalf("real root %q, want %q (root %q)", got.RealRoot, wantReal, got.Root)
+		}
+	})
+}
+
+// The real root of a scan of a plain folder is the folder itself: no link
+// on the way means nothing to resolve. A machine whose temporary folder
+// itself sits behind a link — this Mac's /tmp among them — resolves to
+// what filepath.EvalSymlinks answers on both sides.
+func TestFindRepositoriesRealRootWithoutLinks(t *testing.T) {
+	root := t.TempDir()
+	repoScanBuild(t, root, []string{"r repo-here"})
+	want, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatalf("resolve the root: %v", err)
+	}
+	bothExecutors(t, root, func(t *testing.T, r *Repo) {
+		got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if got.RealRoot != want {
+			t.Fatalf("real root %q, want %q", got.RealRoot, want)
+		}
 	})
 }
 
@@ -794,4 +856,82 @@ func TestFindRepositoriesLoopbackSSHCancel(t *testing.T) {
 		t.Fatalf("canceled loopback scan: %v, want context.Canceled", err)
 	}
 	waitGroupGone(t, pg, cancelAt.Add(5*time.Second))
+}
+
+// Over a real loopback SSH connection the scan of a starting folder
+// reached through a symbolic link answers the logical paths along the
+// link and the real root the server resolved: the physical working
+// directory, the same spelling git rev-parse would give there.
+func TestFindRepositoriesSymlinkRootLoopbackSSH(t *testing.T) {
+	srv := startSSHD(t)
+	parent := t.TempDir()
+	real := filepath.Join(parent, "realdir")
+	repoScanBuild(t, real, []string{
+		"r alpha",
+		"d sub",
+		"r sub/beta",
+	})
+	link := filepath.Join(parent, "linkdir")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	wantReal, err := filepath.EvalSymlinks(real)
+	if err != nil {
+		t.Fatalf("resolve the real folder: %v", err)
+	}
+
+	r := New(srv.executor(t, link))
+	repoScanCheck(t, r, RepoScanOptions{}, link,
+		repoScanWant(link, "alpha", "sub/beta"), false)
+	got, err := FindRepositories(context.Background(), r.Exec, RepoScanOptions{})
+	if err != nil {
+		t.Fatalf("scan: %v", err)
+	}
+	if got.RealRoot != wantReal {
+		t.Fatalf("real root %q, want %q (root %q)", got.RealRoot, wantReal, got.Root)
+	}
+}
+
+// scanParse reads the real root the server's scan prints ahead of the
+// repository rows: an empty field means the server could not resolve it,
+// and an answer too short to carry the field at all is the truncation the
+// parser reports.
+func TestScanParseRealRoot(t *testing.T) {
+	stream := func(fields ...string) []byte {
+		var b bytes.Buffer
+		for _, f := range fields {
+			b.WriteString(f)
+			b.WriteByte(0)
+		}
+		return b.Bytes()
+	}
+
+	got, err := scanParse(stream("OK", "/work", "/private/work", "/work/alpha", "0"), "/work")
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if got.RealRoot != "/private/work" {
+		t.Fatalf("real root %q, want /private/work", got.RealRoot)
+	}
+	if got.Root != "/work" || len(got.Repos) != 1 || got.Repos[0] != "/work/alpha" || got.Truncated {
+		t.Fatalf("scan %+v, want root /work with alpha untruncated", got)
+	}
+
+	got, err = scanParse(stream("OK", "/work", "", "/work/alpha", "1"), "/work")
+	if err != nil {
+		t.Fatalf("parse with empty real root: %v", err)
+	}
+	if got.RealRoot != "" {
+		t.Fatalf("real root %q, want empty", got.RealRoot)
+	}
+	if !got.Truncated {
+		t.Fatal("the truncation flag did not survive")
+	}
+
+	if _, err := scanParse(stream("OK", "/work", "0"), "/work"); err == nil {
+		t.Fatal("an answer without the real root field parsed")
+	}
+	if _, err := scanParse(stream("OK", "/work"), "/work"); err == nil {
+		t.Fatal("an answer cut after the root parsed")
+	}
 }
