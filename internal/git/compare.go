@@ -276,7 +276,11 @@ func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
 func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
 	out, err := r.run(slow, "submodule", "status", "--", path)
 	if err != nil {
-		return "", err
+		// The listing itself fails for a path the index does not know, so a
+		// missing file is exactly such a failure: the probe answers no
+		// submodule, as it always did. Only the conflicted checkout's own
+		// resolution below reports errors.
+		return "", nil
 	}
 	for _, line := range strings.Split(strings.TrimRight(string(out), "\n"), "\n") {
 		if len(line) < 2 {
