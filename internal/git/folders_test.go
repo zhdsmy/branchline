@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,13 +14,13 @@ import (
 	"testing"
 )
 
-// folderListWrite makes the folders and files of one fixture directory:
+// folderListFixture makes the folders and files of one fixture directory:
 // plain and hidden subfolders, a link to a folder, files, a link to a file
 // and a dangling link.
 func folderListFixture(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"work", ".hidden", "with space", "naïve"} {
+	for _, name := range []string{"work", ".hidden", "..two-dots", "with space", "naïve"} {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -55,7 +56,7 @@ func TestListFoldersKinds(t *testing.T) {
 	dir := folderListFixture(t)
 	bothExecutors(t, dir, func(t *testing.T, r *Repo) {
 		got := folderListNames(t, r)
-		want := []string{".hidden", "link-to-work", "naïve", "with space", "work"}
+		want := []string{"..two-dots", ".hidden", "link-to-work", "naïve", "with space", "work"}
 		if !slices.Equal(got.Folders, want) {
 			t.Fatalf("Folders = %q, want %q", got.Folders, want)
 		}
@@ -84,7 +85,7 @@ func TestListFoldersEmpty(t *testing.T) {
 // come back exactly as they are.
 func TestListFoldersSpecialNames(t *testing.T) {
 	dir := t.TempDir()
-	names := []string{"with space", "it's", `say "hi"`, "new\nline", "-leading-dash", "日本語"}
+	names := []string{"with space", "it's", `say "hi"`, "new\nline", "-leading-dash", "-d", "!", "日本語"}
 	for _, name := range names {
 		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
 			t.Fatal(err)
@@ -130,8 +131,9 @@ func TestListFoldersSorting(t *testing.T) {
 	}
 }
 
-// Path is absolute, and when the start is a symbolic link it is the logical
-// path — the way the shell got there — not the resolved one.
+// Path is absolute, preserves trailing newlines in folder names, and when
+// the start is a symbolic link it is the logical path — the way the shell
+// got there — not the resolved one.
 func TestListFoldersPath(t *testing.T) {
 	dir := t.TempDir()
 	real := filepath.Join(dir, "real")
@@ -157,67 +159,126 @@ func TestListFoldersPath(t *testing.T) {
 			t.Fatalf("Folders = %q", got.Folders)
 		}
 	})
+
+	trailingNL := filepath.Join(dir, "ends-nl\n")
+	if err := os.MkdirAll(filepath.Join(trailingNL, "child"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bothExecutors(t, trailingNL, func(t *testing.T, r *Repo) {
+		got := folderListNames(t, r)
+		if got.Path != trailingNL {
+			t.Fatalf("Path %q, want %q", got.Path, trailingNL)
+		}
+		if !slices.Equal(got.Folders, []string{"child"}) {
+			t.Fatalf("Folders = %q", got.Folders)
+		}
+	})
+}
+
+func folderListExecutorAt(ex Executor, dir string) Executor {
+	switch e := ex.(type) {
+	case *LocalExecutor:
+		return &LocalExecutor{Dir: dir}
+	case *SSHExecutor:
+		clone := *e
+		clone.Dir = dir
+		return &clone
+	default:
+		return ex
+	}
 }
 
 // The three failures are the same on both sides: a missing folder is
-// fs.ErrNotExist, a file is ErrNotAFolder, and one without read and search
-// permission is fs.ErrPermission. The permission half cannot run as root,
-// where every folder is readable.
+// fs.ErrNotExist, a file is ErrNotAFolder, and one missing read or search
+// permission (000, r-- empty or non-empty, --x) is fs.ErrPermission, while
+// an r-x folder and a folder containing a link into an inaccessible folder
+// still list. The permission half cannot run as root, where every folder is
+// readable.
 func TestListFoldersErrors(t *testing.T) {
 	base := t.TempDir()
 	if err := os.WriteFile(filepath.Join(base, "afile"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	blocked := filepath.Join(base, "blocked")
-	if err := os.Mkdir(blocked, 0o755); err != nil {
+	readOnlyNonEmpty := filepath.Join(base, "r-nonempty")
+	readOnlyEmpty := filepath.Join(base, "r-empty")
+	execOnly := filepath.Join(base, "x-only")
+	readExec := filepath.Join(base, "rx-ok")
+	linkOnly := filepath.Join(base, "link-to-blocked")
+	for _, p := range []string{
+		filepath.Join(blocked, "secret"),
+		filepath.Join(readOnlyNonEmpty, "child"),
+		readOnlyEmpty,
+		filepath.Join(execOnly, "child"),
+		filepath.Join(readExec, "child"),
+		linkOnly,
+	} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(blocked, "secret"), filepath.Join(linkOnly, "inaccessible")); err != nil {
 		t.Fatal(err)
 	}
 	root := os.Geteuid() == 0
 	if !root {
-		if err := os.Chmod(blocked, 0o000); err != nil {
-			t.Fatal(err)
+		modes := []struct {
+			path string
+			mode os.FileMode
+		}{
+			{blocked, 0o000},
+			{readOnlyNonEmpty, 0o400},
+			{readOnlyEmpty, 0o400},
+			{execOnly, 0o100},
+			{readExec, 0o500},
 		}
-		t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
+		for _, m := range modes {
+			if err := os.Chmod(m.path, m.mode); err != nil {
+				t.Fatal(err)
+			}
+			p := m.path
+			t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+		}
 	}
 	bothExecutors(t, base, func(t *testing.T, r *Repo) {
-		ex := r.Exec
-		switch e := ex.(type) {
-		case *LocalExecutor:
-			ex = &LocalExecutor{Dir: filepath.Join(e.Dir, "missing")}
-		case *SSHExecutor:
-			clone := *e
-			clone.Dir = filepath.Join(e.Dir, "missing")
-			ex = &clone
-		}
-		if _, err := ListFolders(context.Background(), ex); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := ListFolders(context.Background(), folderListExecutorAt(r.Exec, filepath.Join(base, "missing"))); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("missing: %v", err)
 		}
-
-		switch e := r.Exec.(type) {
-		case *LocalExecutor:
-			ex = &LocalExecutor{Dir: filepath.Join(e.Dir, "afile")}
-		case *SSHExecutor:
-			clone := *e
-			clone.Dir = filepath.Join(e.Dir, "afile")
-			ex = &clone
-		}
-		if _, err := ListFolders(context.Background(), ex); !errors.Is(err, ErrNotAFolder) {
+		if _, err := ListFolders(context.Background(), folderListExecutorAt(r.Exec, filepath.Join(base, "afile"))); !errors.Is(err, ErrNotAFolder) {
 			t.Fatalf("a file: %v", err)
 		}
 
 		if root {
 			t.Skip("running as root: permission bits are not enforced")
 		}
-		switch e := r.Exec.(type) {
-		case *LocalExecutor:
-			ex = &LocalExecutor{Dir: filepath.Join(e.Dir, "blocked")}
-		case *SSHExecutor:
-			clone := *e
-			clone.Dir = filepath.Join(e.Dir, "blocked")
-			ex = &clone
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"000", blocked},
+			{"r-- non-empty", readOnlyNonEmpty},
+			{"r-- empty", readOnlyEmpty},
+			{"--x", execOnly},
+		} {
+			if _, err := ListFolders(context.Background(), folderListExecutorAt(r.Exec, tc.path)); !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("%s: got %v, want fs.ErrPermission", tc.name, err)
+			}
 		}
-		if _, err := ListFolders(context.Background(), ex); !errors.Is(err, fs.ErrPermission) {
-			t.Fatalf("unreadable: %v", err)
+
+		rx, err := ListFolders(context.Background(), folderListExecutorAt(r.Exec, readExec))
+		if err != nil {
+			t.Fatalf("r-x: %v", err)
+		}
+		if !slices.Equal(rx.Folders, []string{"child"}) {
+			t.Fatalf("r-x: Folders = %q, want [child]", rx.Folders)
+		}
+
+		lo, err := ListFolders(context.Background(), folderListExecutorAt(r.Exec, linkOnly))
+		if err != nil {
+			t.Fatalf("link into blocked folder: %v", err)
+		}
+		if len(lo.Folders) != 0 {
+			t.Fatalf("link into blocked folder: Folders = %q, want empty", lo.Folders)
 		}
 	})
 }
@@ -296,6 +357,69 @@ func TestListFoldersHome(t *testing.T) {
 	}
 }
 
+// On a server the listing script stops at folderListMax+1 entries instead of
+// streaming every subfolder in a huge folder across SSH.
+func TestListFoldersServerCap(t *testing.T) {
+	dir := t.TempDir()
+	const total = folderListMax + 10
+	for i := 0; i < total; i++ {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("d%04d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captureDir := t.TempDir()
+	capture := filepath.Join(captureDir, "stdout.bin")
+	bin := filepath.Join(captureDir, "ssh")
+	script := "#!/bin/sh\n" +
+		"while [ $# -gt 1 ]; do\n" +
+		"  case \"$1\" in\n" +
+		"    -o|-p|-i|-l) shift 2 ;;\n" +
+		"    *) break ;;\n" +
+		"  esac\n" +
+		"done\n" +
+		"host=$1; shift\n" +
+		"[ \"$host\" = \"devbox\" ] || { echo \"bad host $host\" >&2; exit 255; }\n" +
+		"sh -c \"$1\" > " + ShellQuote(capture) + "\n" +
+		"rc=$?\n" +
+		"cat " + ShellQuote(capture) + "\n" +
+		"exit $rc\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ex := &SSHExecutor{Host: "devbox", Dir: dir, SSH: bin, NoMultiplex: true}
+	got, err := ListFolders(context.Background(), ex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Truncated || len(got.Folders) != folderListMax {
+		t.Fatalf("Truncated %v with %d folders", got.Truncated, len(got.Folders))
+	}
+	raw, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Status, path, and at most folderListMax+1 folder names, each NUL-terminated.
+	wantFields := 2 + folderListMax + 1
+	if gotFields := bytes.Count(raw, []byte{0}); gotFields != wantFields {
+		t.Fatalf("server emitted %d NUL-terminated fields, want %d (cap %d + 1)", gotFields, wantFields, folderListMax)
+	}
+}
+
+type folderListDummyExecutor struct{}
+
+func (folderListDummyExecutor) Run(context.Context, []byte, ...string) ([]byte, error) {
+	return nil, nil
+}
+func (folderListDummyExecutor) DirPath() string  { return "/tmp" }
+func (folderListDummyExecutor) Describe() string { return "dummy" }
+
+// An unsupported executor type returns an error instead of panicking.
+func TestListFoldersUnsupportedExecutor(t *testing.T) {
+	if _, err := ListFolders(context.Background(), folderListDummyExecutor{}); err == nil {
+		t.Fatal("unsupported executor succeeded")
+	}
+}
+
 // Over a real sshd the answers match what the fake ssh already proved:
 // special names survive the connection, links count or not by their target,
 // the failures map to the same errors, and a crowded folder truncates.
@@ -339,6 +463,18 @@ func TestListFoldersLoopbackSSH(t *testing.T) {
 		t.Fatalf("Path %q, want %q", got.Path, dir)
 	}
 
+	trailingNL := filepath.Join(dir, "tail\n")
+	if err := os.MkdirAll(filepath.Join(trailingNL, "inside"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	nlGot, err := ListFolders(context.Background(), srv.executor(t, trailingNL))
+	if err != nil {
+		t.Fatalf("trailing newline path: %v", err)
+	}
+	if nlGot.Path != trailingNL || !slices.Equal(nlGot.Folders, []string{"inside"}) {
+		t.Fatalf("trailing newline path: %+v, want Path %q Folders [inside]", nlGot, trailingNL)
+	}
+
 	if _, err := ListFolders(context.Background(), srv.executor(t, filepath.Join(dir, "missing"))); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing: %v", err)
 	}
@@ -348,13 +484,30 @@ func TestListFoldersLoopbackSSH(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Log("running as root: the permission half is skipped")
 	} else {
-		blocked := t.TempDir()
-		if err := os.Chmod(blocked, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(blocked, 0o755) })
-		if _, err := ListFolders(context.Background(), srv.executor(t, blocked)); !errors.Is(err, fs.ErrPermission) {
-			t.Fatalf("unreadable: %v", err)
+		for _, tc := range []struct {
+			name     string
+			mode     os.FileMode
+			hasChild bool
+		}{
+			{"000", 0o000, false},
+			{"r-- non-empty", 0o400, true},
+			{"r-- empty", 0o400, false},
+			{"--x", 0o100, true},
+		} {
+			p := t.TempDir()
+			if tc.hasChild {
+				if err := os.Mkdir(filepath.Join(p, "child"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(p, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			dirToFix := p
+			t.Cleanup(func() { _ = os.Chmod(dirToFix, 0o755) })
+			if _, err := ListFolders(context.Background(), srv.executor(t, p)); !errors.Is(err, fs.ErrPermission) {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
 		}
 	}
 

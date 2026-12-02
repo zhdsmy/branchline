@@ -74,7 +74,7 @@ type hostReader struct {
 // is returned for the caller to judge: main-file errors matter, an included
 // file's do not.
 func (r *hostReader) readFile(path string, depth int) error {
-	if r.files >= hostFileCount {
+	if r.full || r.files >= hostFileCount {
 		return nil
 	}
 	r.files++
@@ -86,8 +86,14 @@ func (r *hostReader) readFile(path string, depth int) error {
 	lines := bufio.NewReader(io.LimitReader(f, hostFileBytes))
 	for {
 		line, err := lines.ReadString('\n')
-		r.readLine(line, path, depth)
+		r.readLine(line, depth)
 		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				return err
+			}
+			break
+		}
+		if r.full {
 			break
 		}
 	}
@@ -95,7 +101,10 @@ func (r *hostReader) readFile(path string, depth int) error {
 }
 
 // readLine handles one configuration line, with or without its line ending.
-func (r *hostReader) readLine(line, path string, depth int) {
+func (r *hostReader) readLine(line string, depth int) {
+	if r.full {
+		return
+	}
 	line = strings.TrimRight(line, "\r\n")
 	keyword, rest, ok := configKeyword(line)
 	if !ok {
@@ -112,6 +121,9 @@ func (r *hostReader) readLine(line, path string, depth int) {
 		}
 		for _, arg := range configArgs(rest) {
 			for _, match := range r.expandInclude(arg) {
+				if r.full {
+					return
+				}
 				clean := filepath.Clean(match)
 				if r.chain[clean] {
 					continue
@@ -194,6 +206,9 @@ func configKeyword(line string) (keyword, rest string, ok bool) {
 // configArgs splits the arguments of a configuration line on unquoted
 // whitespace. Double quotes group their content into one argument — the way
 // a Host pattern can hold whitespace — and are not part of the argument.
+// Matching OpenSSH, an unquoted # at the start of an argument begins an
+// inline comment to the end of the line, while # inside quotes or mid-word
+// is literal.
 func configArgs(s string) []string {
 	var args []string
 	var current strings.Builder
@@ -207,6 +222,8 @@ func configArgs(s string) []string {
 	}
 	for _, r := range s {
 		switch {
+		case r == '#' && !quoted && !started:
+			return args
 		case r == '"':
 			quoted = !quoted
 			started = true
@@ -223,7 +240,7 @@ func configArgs(s string) []string {
 
 func containsWhitespace(s string) bool {
 	for _, r := range s {
-		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+		if unicode.IsSpace(r) {
 			return true
 		}
 	}
@@ -312,6 +329,7 @@ func parseResolved(alias string, out []byte) (Host, error) {
 	host := Host{Alias: alias, Port: 22}
 	var portText string
 	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		key, value, ok := strings.Cut(line, " ")
 		if !ok {
 			continue

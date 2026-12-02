@@ -74,31 +74,31 @@ func listLocalFolders(ctx context.Context, dir string) (FolderList, error) {
 	if !info.IsDir() {
 		return FolderList{}, fmt.Errorf("%w: %s", ErrNotAFolder, dir)
 	}
+	// Probing "<dir>/." requires search (+x) permission on the folder itself,
+	// matching the server side's "[ -x ]" check even when the folder is empty.
+	dot := dir + string(filepath.Separator) + "."
+	if strings.HasSuffix(dir, string(filepath.Separator)) {
+		dot = dir + "."
+	}
+	if _, err := os.Stat(dot); err != nil {
+		return FolderList{}, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return FolderList{}, err
 	}
 	var names []string
-	var unreadable error
 	for _, entry := range entries {
 		if len(names) > folderListMax {
 			break
 		}
 		info, err := os.Stat(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			// An entry that vanished is skipped; one that cannot be
-			// inspected at all means the folder cannot really be read.
-			if errors.Is(err, fs.ErrPermission) {
-				unreadable = err
-			}
 			continue
 		}
 		if info.IsDir() {
 			names = append(names, entry.Name())
 		}
-	}
-	if len(names) == 0 && unreadable != nil {
-		return FolderList{}, unreadable
 	}
 	return folderList(filepath.Clean(dir), names), nil
 }
@@ -135,8 +135,11 @@ func listRemoteFolders(ctx context.Context, e *SSHExecutor) (FolderList, error) 
 	if len(fields) < 3 || len(fields[len(fields)-1]) != 0 {
 		return FolderList{}, fmt.Errorf("the server's answer to the folder listing of %s was cut short", e.Dir)
 	}
-	dir := strings.TrimSuffix(string(fields[1]), "\n")
-	if dir == "" || !strings.HasPrefix(dir, "/") {
+	// pwd -L writes the logical path plus one terminating newline; the
+	// script preserves that newline through command substitution so any
+	// trailing newline in the folder name itself survives.
+	dir, ok := strings.CutSuffix(string(fields[1]), "\n")
+	if !ok || dir == "" || !strings.HasPrefix(dir, "/") {
 		return FolderList{}, fmt.Errorf("the server reported no absolute path for %s", e.Dir)
 	}
 	var names []string
@@ -191,11 +194,13 @@ func folderList(dir string, names []string) FolderList {
 // stays literal, which -d then correctly denies.
 func folderListScript(dir string) string {
 	p := RemotePath(dir)
-	return "if [ ! -e " + p + " ]; then printf 'NOTEXIST\\0'; exit 0; fi\n" +
+	return "CDPATH=\n" +
+		"if [ ! -e " + p + " ]; then printf 'NOTEXIST\\0'; exit 0; fi\n" +
 		"if [ ! -d " + p + " ]; then printf 'NOTDIR\\0'; exit 0; fi\n" +
 		"if [ ! -r " + p + " ] || [ ! -x " + p + " ]; then printf 'PERM\\0'; exit 0; fi\n" +
-		"if ! cd " + p + " 2>/dev/null; then printf 'ERROR\\0'; exit 0; fi\n" +
-		"printf 'OK\\0%s\\0' \"$(pwd -L)\"\n" +
+		"if ! cd -- " + p + " >/dev/null 2>&1; then printf 'ERROR\\0'; exit 0; fi\n" +
+		"if ! p=$(pwd -L && printf x); then printf 'ERROR\\0'; exit 0; fi\n" +
+		"printf 'OK\\0%s\\0' \"${p%x}\"\n" +
 		"n=0\n" +
 		"for f in * .[!.]* ..?*; do\n" +
 		"  if [ -d \"$f\" ]; then\n" +

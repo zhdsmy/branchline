@@ -67,16 +67,36 @@ Host	theta
 func TestSSHConfigHostsSkips(t *testing.T) {
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "config")
-	writeConfig(t, cfg, `Host *.example.com
-Host !forbidden
-Host "two words"
-Host keep *.drop !also drop2* keep2
-Match user ada
-  Host inside-match
-Host ""
-Host "quoted"
-`)
+	writeConfig(t, cfg, "Host *.example.com\n"+
+		"Host !forbidden\n"+
+		"Host \"two words\"\n"+
+		"Host \"nb\u00a0sp\"\n"+
+		"Host keep *.drop !also drop2* keep2\n"+
+		"Match user ada\n"+
+		"  Host inside-match\n"+
+		"Host \"\"\n"+
+		"Host \"quoted\"\n")
 	wantHosts(t, cfg, "keep", "keep2", "inside-match", "quoted")
+}
+
+// Inline comments follow OpenSSH's token rule: an unquoted # at the start of
+// an argument comments out the rest of a Host or Include line, while #
+// inside quotes or inside a word stays part of the pattern.
+func TestSSHConfigHostsInlineComments(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, "ok.conf"), "Host from-inc\n")
+	writeConfig(t, filepath.Join(dir, "ignored.conf"), "Host from-comment\n")
+	cfg := filepath.Join(dir, "config")
+	writeConfig(t, cfg, `Host foo # bar
+Host x #y z
+Host = m1 # m2
+Host #onlycomment
+Host plain#hash d#e f
+Host "#leading" "a # b" kept # dropped
+Host ""#c
+Include ok.conf # ignored.conf
+`)
+	wantHosts(t, cfg, "foo", "x", "m1", "plain#hash", "d#e", "f", "#leading", "kept", "#c", "from-inc")
 }
 
 // Include arguments sit in the listing where the Include line is: files
