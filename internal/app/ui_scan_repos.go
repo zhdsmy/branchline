@@ -42,15 +42,12 @@ const (
 )
 
 // scanReposRow is one repository the scan found: its path as the scan
-// reported it, whether it is checked for adding, whether the list already
-// holds it, and what the check that Add ran answered — the repository's
-// working tree root, or why it could not be added.
+// reported it, whether it is checked for adding, and whether the list
+// already holds it.
 type scanReposRow struct {
 	path    string
 	checked bool
 	inList  bool
-	top     string
-	failure string
 }
 
 // scanReposUIState is the Scan for Repositories dialog of one app instance:
@@ -471,7 +468,6 @@ func (a *app) scanReposAdd(st *scanReposUIState) {
 				if conn.Kind == store.SSH {
 					reason = explainSSHError(fails[k])
 				}
-				st.rows[idx].failure = reason
 				lines = append(lines, scanReposRelPath(st.root, st.rows[idx].path)+": "+reason)
 			}
 			folders := "folders"
@@ -669,9 +665,10 @@ func (a *app) scanReposForm(c *ui.Context, st *scanReposUIState, p palette, subm
 func (a *app) scanReposResults(c *ui.Context, st *scanReposUIState, p palette) {
 	n := len(st.rows)
 	title := fmt.Sprintf("Found %d repositories in %s", n, st.root)
-	if n == 0 {
+	switch n {
+	case 0:
 		title = fmt.Sprintf("No repositories found in %s.", st.root)
-	} else if n == 1 {
+	case 1:
 		title = fmt.Sprintf("Found 1 repository in %s", st.root)
 	}
 	ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(p.text).SingleLine()
