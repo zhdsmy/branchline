@@ -8,8 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func writeConfig(t *testing.T, path, content string) {
@@ -364,4 +367,127 @@ func TestSSHConfigResolveCanceled(t *testing.T) {
 	if _, err := Resolve(ctx, bin, "", "devbox"); err == nil {
 		t.Fatal("a canceled resolve returned a host")
 	}
+}
+
+// A slow Match exec command inside the SSH configuration cannot hang Resolve
+// past its deadline or leave its child process alive holding stdout/stderr
+// open: canceling or timing out ends the entire process group promptly.
+func TestSSHConfigResolveMatchExecTimeout(t *testing.T) {
+	ssh := sshBinary(t)
+	quote := func(p string) string {
+		return "'" + strings.ReplaceAll(p, "'", `'"'"'`) + "'"
+	}
+	writeSlowConfig := func(dir string) (cfg, pidFile string) {
+		cfg = filepath.Join(dir, "config")
+		pidTmp := filepath.Join(dir, "child.pid.tmp")
+		pidFile = filepath.Join(dir, "child.pid")
+		cmd := fmt.Sprintf("echo $$ > %s && mv %s %s && exec sleep 60", quote(pidTmp), quote(pidTmp), quote(pidFile))
+		writeConfig(t, cfg, "Host slowhost\n  HostName slow.example.com\n  User alice\n  Port 2222\n\nMatch exec \""+cmd+"\"\n  User bob\n")
+		return cfg, pidFile
+	}
+	readPID := func(path string) (int, bool) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return 0, false
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+		return pid, err == nil && pid > 0
+	}
+	assertGone := func(t *testing.T, pid int) {
+		t.Helper()
+		proc, err := os.FindProcess(pid)
+		if err != nil {
+			return
+		}
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if proc.Signal(syscall.Signal(0)) != nil {
+				return
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		t.Fatalf("Match exec child process %d is still alive after Resolve ended", pid)
+	}
+
+	t.Run("active child killed on cancel", func(t *testing.T) {
+		cfg, pidFile := writeSlowConfig(t.TempDir())
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := Resolve(ctx, ssh, cfg, "slowhost")
+			done <- err
+		}()
+
+		var pid int
+		waitDeadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			if p, ok := readPID(pidFile); ok {
+				pid = p
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("Resolve ended before Match exec started: %v", err)
+			default:
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if pid == 0 {
+			t.Fatal("Match exec child never wrote its pid file")
+		}
+		t.Cleanup(func() {
+			if p, err := os.FindProcess(pid); err == nil {
+				_ = p.Kill()
+			}
+		})
+
+		canceledAt := time.Now()
+		cancel()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("Resolve succeeded after cancel")
+			}
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Resolve err = %v, want context.Canceled", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("Resolve hung for %v after cancel; Match exec child %d still holding pipes", time.Since(canceledAt).Round(time.Millisecond), pid)
+		}
+		assertGone(t, pid)
+	})
+
+	t.Run("short deadline ends promptly", func(t *testing.T) {
+		cfg, pidFile := writeSlowConfig(t.TempDir())
+		t.Cleanup(func() {
+			if pid, ok := readPID(pidFile); ok {
+				if p, err := os.FindProcess(pid); err == nil {
+					_ = p.Kill()
+				}
+			}
+		})
+
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		started := time.Now()
+		done := make(chan error, 1)
+		go func() {
+			_, err := Resolve(ctx, ssh, cfg, "slowhost")
+			done <- err
+		}()
+
+		select {
+		case err := <-done:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Resolve err = %v, want context.DeadlineExceeded", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("Resolve did not return within %v on a 200ms deadline", time.Since(started).Round(time.Millisecond))
+		}
+		if pid, ok := readPID(pidFile); ok {
+			assertGone(t, pid)
+		}
+	})
 }

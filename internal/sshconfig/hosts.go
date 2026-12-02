@@ -289,6 +289,7 @@ func Resolve(ctx context.Context, ssh, configFile, alias string) (Host, error) {
 	}
 	args = append(args, alias)
 	cmd := exec.CommandContext(ctx, ssh, args...)
+	configureResolveCancel(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()

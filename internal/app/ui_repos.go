@@ -960,10 +960,21 @@ func isSSHAuthMethodList(methods string) bool {
 	return true
 }
 
-// isNotRepository says the error is git's answer for a folder outside any
-// repository, as opposed to a failure to run git.
+// isNotRepository says the error is git's own answer for a folder outside any
+// repository, as opposed to an SSH transport failure (exit 255), a missing or
+// unreadable folder, a missing git binary (exit 127), or a broken .git pointer.
 func isNotRepository(err error) bool {
-	return err != nil && strings.Contains(strings.ToLower(err.Error()), "not a git repository")
+	var ge *git.Error
+	if !errors.As(err, &ge) || ge.ExitCode != 128 {
+		return false
+	}
+	for _, rawLine := range strings.Split(ge.Stderr, "\n") {
+		line := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(rawLine, "\r")))
+		if strings.HasPrefix(line, "fatal: not a git repository (") {
+			return true
+		}
+	}
+	return false
 }
 
 // isMissingRepoError says a snapshot load failure means the repository's

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -35,6 +36,12 @@ const (
 // resolution with -F, so a test never touches the user's real
 // configuration. TestMain points it at a file that does not exist.
 var sshUserConfig string
+
+// sshResolveTimeout optionally tightens the per-alias deadline of ssh -G
+// below sshconfig.Resolve's own 5-second timeout. Zero is the production
+// behavior, leaving sshconfig.Resolve's timeout in charge; tests set a
+// shorter duration when exercising a slow configuration.
+var sshResolveTimeout time.Duration
 
 // sshUserConfigPath is the configuration file the host menus read now.
 func sshUserConfigPath() string {
@@ -68,9 +75,19 @@ type sshHostsState struct {
 	err     string
 	gen     int
 
-	res     map[string]sshconfig.Host
-	resErr  map[string]bool
-	started map[string]int
+	res           map[string]sshconfig.Host
+	resErr        map[string]bool
+	started       map[string]int
+	resolveCtx    context.Context
+	resolveCancel context.CancelFunc
+}
+
+func (st *sshHostsState) cancelResolve() {
+	if st.resolveCancel != nil {
+		st.resolveCancel()
+		st.resolveCancel = nil
+	}
+	st.resolveCtx = nil
 }
 
 func (a *app) sshHostsUI() *sshHostsState {
@@ -101,13 +118,15 @@ func (a *app) sshHostsNoteOpen(target sshBrowseTarget) {
 	a.sshHostsRead()
 }
 
-// sshHostsNoteClosed forgets the open sight of target's row, so the next
-// dialog showing one reads the configuration again.
+// sshHostsNoteClosed forgets the open sight of target's row and cancels any
+// in-flight ssh -G resolutions, so the next dialog showing one reads the
+// configuration again.
 func (a *app) sshHostsNoteClosed(target sshBrowseTarget) {
 	st := a.sshHostsUI()
 	if st.seen && st.openOf == target {
 		st.open[target] = false
 		st.seen = false
+		st.cancelResolve()
 	}
 }
 
@@ -121,6 +140,7 @@ func (a *app) sshHostsRead() {
 	if st.reading {
 		return
 	}
+	st.cancelResolve()
 	configFile := sshUserConfigPath()
 	st.reading, st.loaded, st.err = true, false, ""
 	st.gen++
@@ -165,6 +185,11 @@ func (a *app) sshHostsResolveStart() {
 	}
 	gen := st.gen
 	configFile := sshUserConfig
+	timeout := sshResolveTimeout
+	if st.resolveCtx == nil {
+		st.resolveCtx, st.resolveCancel = context.WithCancel(context.Background())
+	}
+	parentCtx := st.resolveCtx
 	groups := make([][]string, sshResolveWorkers)
 	for i, alias := range st.aliases {
 		if _, done := st.res[alias]; done {
@@ -185,7 +210,21 @@ func (a *app) sshHostsResolveStart() {
 		}
 		a.spawn(func() {
 			for _, alias := range group {
-				host, err := sshconfig.Resolve(context.Background(), "", configFile, alias)
+				if parentCtx.Err() != nil {
+					return
+				}
+				callCtx := parentCtx
+				var callCancel context.CancelFunc
+				if timeout > 0 {
+					callCtx, callCancel = context.WithTimeout(parentCtx, timeout)
+				}
+				host, err := sshconfig.Resolve(callCtx, "", configFile, alias)
+				if callCancel != nil {
+					callCancel()
+				}
+				if parentCtx.Err() != nil {
+					return
+				}
 				failed := err != nil
 				a.post(func() {
 					if gen != st.gen {
@@ -257,14 +296,11 @@ func (a *app) sshHostsPick(target sshBrowseTarget, alias string) {
 
 // sshBrowseButton is the Browse… button beside an SSH address input: it
 // opens the folder browser at the path the address in the input names.
-// The button is no tab stop, as the Hosts button is not. Its role is the
-// menu button's rather than a plain button: it opens a panel the user
-// picks from, and the dialogs' accessible button rows stay the footer's
-// actions alone, as they were before the input rows gained controls.
+// The button is no tab stop, as the Hosts button is not, and keeps the
+// ordinary button role (Hosts is the menu button).
 func (a *app) sshBrowseButton(c *ui.Context, target sshBrowseTarget, suffix string, disabled bool) {
 	b := ui.Button(c.Key("ssh-browse-btn-"+suffix), "Browse…").
 		TabStop(false).
-		Role(ui.RoleMenuButton).
 		Disabled(disabled)
 	if b.Clicked() && !disabled {
 		input, identity := a.sshAddressOf(target)
@@ -287,10 +323,14 @@ func (a *app) sshHostInputRow(c *ui.Context, target sshBrowseTarget, suffix, key
 		if autoFocus {
 			in = in.AutoFocus()
 		}
+		if browse := a.sshBrowseUI(); browse.returnFocus && !browse.open && browse.returnTarget == target {
+			browse.returnFocus = false
+			in.Focus()
+		}
 		if onSubmit != nil && in.Submitted() {
 			onSubmit()
 		}
-		a.sshHostsMenuButton(c, target, suffix, false)
+		a.sshHostsMenuButton(c, target, suffix, dialogBusy)
 		// The Browse button goes down while the dialog works or the input
 		// has nothing to read: the browser would open on an address the
 		// dialog is already acting on, or on nothing at all.
@@ -367,6 +407,12 @@ type sshBrowseState struct {
 	gen    int
 	cancel context.CancelFunc
 	list   ui.ListState
+
+	// returnFocus asks the input row the browser opened from to take
+	// keyboard focus back on the next frame after the browser closes,
+	// because clicking Browse… or Hosts moved focus off the text field.
+	returnFocus  bool
+	returnTarget sshBrowseTarget
 }
 
 func (a *app) sshBrowseUI() *sshBrowseState {
@@ -460,6 +506,7 @@ func (a *app) sshBrowseLoad(repo *git.Repo, dir string) {
 
 	ex, ok := sshBrowseExecutor(repo, dir)
 	a.spawn(func() {
+		defer cancel()
 		var list git.FolderList
 		var err error
 		if !ok {
@@ -537,10 +584,15 @@ func sshBrowseErrorText(err error) (text string, retry bool) {
 // sshBrowseEnter navigates into the subfolder name of the current folder.
 func (a *app) sshBrowseEnter(name string) {
 	st := a.sshBrowseUI()
-	if st.loading || st.err != "" {
+	if st.loading || st.err != "" || st.current == "" {
 		return
 	}
-	a.sshBrowseNavigate(st.current + "/" + name)
+	st.pendingHighlight = ""
+	next := st.current + "/" + name
+	if st.current == "/" {
+		next = "/" + name
+	}
+	a.sshBrowseNavigate(next)
 }
 
 // sshBrowseUp navigates to the parent of the current folder. The folder
@@ -625,7 +677,8 @@ func (a *app) sshBrowseChoose() {
 }
 
 // sshBrowseClose closes the browser without touching the input it opened
-// from, canceling the listing in flight and invalidating its answer.
+// from, canceling the listing in flight, invalidating its answer, and
+// scheduling focus back onto the input field on the next frame.
 func (a *app) sshBrowseClose() {
 	st := a.sshBrowseUI()
 	if st.cancel != nil {
@@ -634,6 +687,9 @@ func (a *app) sshBrowseClose() {
 	}
 	st.gen++
 	st.open = false
+	st.returnFocus = true
+	st.returnTarget = st.target
+	a.redraw()
 }
 
 // fallbackParentIcon is the arrow-in-circle fallback of the browser's
@@ -744,11 +800,22 @@ func (a *app) sshBrowseListArea(c *ui.Context, st *sshBrowseState, p palette) {
 			case st.err != "":
 				a.sshBrowseErrorArea(c, "ssh-browse-error", st.err, st.retry, p)
 			case len(st.folders) == 0:
-				ui.Box(c.Key("ssh-browse-empty")).Fill().Center().Children(func() {
+				ui.Box(c.Key("ssh-browse-empty")).FillWidth().Grow(1).MinHeight(0).Center().Children(func() {
 					ui.Text(c, "No folders").FontSize(12.5).TextColor(p.muted)
 				})
 			default:
 				a.sshBrowseList(c, st, p)
+			}
+			if !st.loading && st.err == "" && st.parseErr == "" && st.truncated {
+				ui.Row(c.Key("ssh-browse-truncated")).
+					FillWidth().
+					Role(ui.RoleStatus).
+					Label("Folder Listing Truncation").
+					Padding(4, 8).
+					Shrink(0).
+					Children(func() {
+						ui.Text(c, "Showing the first 5,000 folders.").FontSize(11.5).TextColor(p.faint)
+					})
 			}
 		})
 }
@@ -783,34 +850,32 @@ func (a *app) sshBrowseList(c *ui.Context, st *sshBrowseState, p palette) {
 	st.list.Key = func(row int) any { return st.folders[row] }
 	st.list.Selected = &st.highlight
 	st.list.Label = func(row int) string { return st.folders[row] }
-	list := ui.List(c.Key("ssh-browse-list"), &st.list, len(st.folders)).
-		Fill().Gap(1).Padding(2, 4).
-		AutoFocus().
-		Rows(func(row ui.ListRow) {
-			name := st.folders[row.Index]
-			fg := p.text
-			icon := p.accent
-			if row.Emphasized() {
-				fg = p.onAccent
-				icon = p.onAccent
+	// Use the palette's list-selection blue so white text and icons on an
+	// emphasized row keep AA contrast in both light and dark themes.
+	listTheme := *c.Theme()
+	listTheme.Accent = p.listSelected
+	listTheme.AccentText = p.onAccent
+	ui.Themed(c.Key("ssh-browse-list-theme"), &listTheme).
+		FillWidth().Grow(1).MinHeight(0).Background(ui.Transparent).
+		Children(func() {
+			list := ui.List(c.Key("ssh-browse-list"), &st.list, len(st.folders)).
+				FillWidth().Grow(1).MinHeight(0).Gap(1).Padding(2, 4).
+				AutoFocus().
+				Rows(func(row ui.ListRow) {
+					name := st.folders[row.Index]
+					fg := p.text
+					icon := p.accent
+					if row.Emphasized() {
+						fg = p.onAccent
+						icon = p.onAccent
+					}
+					ui.Row(row.Context.Key("ssh-browse-row-" + name)).Height(28).PaddingX(8).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
+						symbolIcon(row.Context, "folder", fallbackRepo, 13, icon)
+						ui.Text(row.Context, name).FontSize(13).TextColor(fg).SingleLine()
+					})
+				})
+			if list.Submitted() && st.highlight >= 0 && st.highlight < len(st.folders) {
+				a.sshBrowseEnter(st.folders[st.highlight])
 			}
-			ui.Row(row.Context.Key("ssh-browse-row-" + name)).Height(28).PaddingX(8).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
-				symbolIcon(row.Context, "folder", fallbackRepo, 13, icon)
-				ui.Text(row.Context, name).FontSize(13).TextColor(fg).SingleLine()
-			})
 		})
-	if list.Submitted() && st.highlight >= 0 && st.highlight < len(st.folders) {
-		a.sshBrowseEnter(st.folders[st.highlight])
-	}
-	if st.truncated {
-		ui.Row(c.Key("ssh-browse-truncated")).
-			FillWidth().
-			Role(ui.RoleStatus).
-			Label("Folder Listing Truncation").
-			Padding(4, 8).
-			Shrink(0).
-			Children(func() {
-				ui.Text(c, "Showing the first 5,000 folders.").FontSize(11.5).TextColor(p.faint)
-			})
-	}
 }

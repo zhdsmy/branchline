@@ -329,7 +329,9 @@ func TestDialogBatch7AddSSHLayoutFocusAndEnterLoopbackSSH(t *testing.T) {
 	openSSHForm(t, h)
 
 	dlg := requireDialog(t, h, "Add SSH Repository…")
-	names := dialogButtonsIn(t, h, dlg)
+	names := slices.DeleteFunc(dialogButtonsIn(t, h, dlg), func(name string) bool {
+		return name == "Browse…"
+	})
 	want := []string{"Cancel", "Test Connection", "Add"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("footer buttons left to right = %v, want %v", names, want)

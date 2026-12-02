@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,14 +11,25 @@ import (
 )
 
 // On a configured Linux SSH host (sshlab), the Add SSH folder browser
-// walks its main path: Browse from a temporary folder, into a subfolder
-// with the keys, Cmd+Enter choosing it, and the Add that follows meeting
-// no repository there — so the not-a-git notice's Create Repository Here
-// makes it one on the server, and the repository opens.
+// walks its main path: Browse from a temporary folder outside any Git
+// repository, into a subfolder with the keys, Cmd+Enter choosing it, and
+// the Add that follows meeting no repository there — so the not-a-git
+// notice's Create Repository Here makes it one on the server, and the
+// repository opens.
 func TestConfiguredLinuxSSHBrowse(t *testing.T) {
 	srv := sshtest.ConfiguredLinux(t)
-	parent := srv.TempDir(t, "browse-linux")
-	srv.RunShell(t, "mkdir -p -- "+git.ShellQuote(parent+"/sub"))
+	// srv.RootDir is a fixture Git repository on sshlab, so a subfolder
+	// under it resolves back to that parent repository. Use a disposable
+	// sibling under the same /tmp/branchline-test-* prefix instead so
+	// rev-parse sees a folder outside any repository.
+	parent := strings.TrimSpace(srv.RunShell(t, "mktemp -d "+git.ShellQuote(srv.RootDir+"-browse.XXXXXX")))
+	if !strings.HasPrefix(parent, srv.RootDir+"-browse.") {
+		t.Fatalf("unexpected remote browse dir %q (root %q)", parent, srv.RootDir)
+	}
+	t.Cleanup(func() {
+		srv.RunShell(t, "rm -rf -- "+git.ShellQuote(parent))
+	})
+	srv.RunShell(t, "mkdir -p -- "+git.ShellQuote(parent+"/sub")+" && printf 'keep\\n' > "+git.ShellQuote(parent+"/sub/keep.txt"))
 
 	h := newTestApp(t)
 	openSSHForm(t, h)
@@ -77,6 +89,12 @@ func TestConfiguredLinuxSSHBrowse(t *testing.T) {
 
 	if got := srv.RunGit(t, parent+"/sub", "rev-parse", "--show-toplevel"); got != parent+"/sub" {
 		t.Fatalf("server toplevel = %q, want %q", got, parent+"/sub")
+	}
+	if got := srv.RunGit(t, parent+"/sub", "symbolic-ref", "HEAD"); got != "refs/heads/main" {
+		t.Fatalf("server HEAD = %q, want refs/heads/main", got)
+	}
+	if got := string(srv.ReadFile(t, parent+"/sub", "keep.txt")); got != "keep\n" {
+		t.Fatalf("existing file after create = %q, want keep\\n", got)
 	}
 	if sshFormState(h).sshOpen {
 		t.Fatal("the Add SSH dialog stayed open after the create")
