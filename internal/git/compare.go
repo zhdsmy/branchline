@@ -192,7 +192,9 @@ func (r *Repo) worktreeFile(path string) ([]byte, error) {
 		// missing submodule's directory too, so the probe comes first,
 		// unless SSH itself failed to connect.
 		if ExitCode(err) != 255 {
-			if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+			if pin, pinErr := r.worktreeSubmodulePin(path); pinErr != nil {
+				return nil, pinErr
+			} else if pin != "" {
 				return []byte("Subproject commit " + pin + "\n"), nil
 			}
 		}
@@ -227,8 +229,12 @@ func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
 	switch {
 	case os.IsNotExist(err):
 		// A missing file can still be the never-initialized directory of a
-		// submodule; the probe answers "" for anything else.
-		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr == nil && pin != "" {
+		// submodule; the probe answers "" for anything else. Its failure —
+		// a conflicted submodule whose own checkout cannot be read — is
+		// reported instead of comparing an empty file that was never there.
+		if pin, pinErr := r.worktreeSubmodulePin(path); pinErr != nil {
+			return nil, pinErr
+		} else if pin != "" {
 			return []byte("Subproject commit " + pin + "\n"), nil
 		}
 		return []byte{}, nil
@@ -263,7 +269,10 @@ func (r *Repo) localWorktreeFile(path, full string) ([]byte, error) {
 // instead of splitting on whitespace preserves paths that contain spaces
 // while keeping a parent directory from borrowing a nested submodule's pin.
 // Only a failed file read calls for it, so plain files never pay for the
-// command.
+// command. The "U" marker of a submodule whose merge conflict left its pin
+// unmerged carries an all-zero hash — no commit at all — so the checkout is
+// resolved inside the submodule's own repository instead, and the failure
+// to read it is the answer rather than a made-up commit.
 func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
 	out, err := r.run(slow, "submodule", "status", "--", path)
 	if err != nil {
@@ -275,6 +284,15 @@ func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
 		}
 		switch line[0] {
 		case ' ', '+', '-':
+		case 'U':
+			hash, rest, ok := strings.Cut(line[1:], " ")
+			if !ok || !isHex(hash) {
+				continue
+			}
+			if rest != path && !strings.HasPrefix(rest, path+" (") {
+				continue
+			}
+			return r.conflictedSubmodulePin(path)
 		default:
 			continue
 		}
@@ -288,6 +306,28 @@ func (r *Repo) worktreeSubmodulePin(path string) (string, error) {
 		return hash, nil
 	}
 	return "", nil
+}
+
+// conflictedSubmodulePin resolves the commit the conflicted submodule at
+// path has checked out, running one git command inside it through the
+// repository's own connection. In a real checkout the submodule is the root
+// of its own repository, where rev-parse --show-prefix prints an empty line
+// ahead of the HEAD hash. Anything else — the directory missing, an empty
+// directory resolving in the parent repository, or a checkout without a
+// commit — answers the error instead of a commit that was never read.
+func (r *Repo) conflictedSubmodulePin(path string) (string, error) {
+	out, err := r.run(quick, "-C", path, "rev-parse", "--show-prefix", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("cannot read the conflicted submodule %s: %w", path, err)
+	}
+	lines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != "" {
+		return "", fmt.Errorf("the conflicted submodule %s is not checked out", path)
+	}
+	if !isHex(lines[1]) {
+		return "", fmt.Errorf("the conflicted submodule %s resolved no commit", path)
+	}
+	return lines[1], nil
 }
 
 // confirmRevision checks that rev itself can be resolved before a missing
