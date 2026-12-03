@@ -20,6 +20,7 @@ package app
 
 import (
 	"fmt"
+	"path"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -29,16 +30,19 @@ import (
 )
 
 // submoduleAddUIState is the per-app state of the Add Submodule dialog: the
-// form draft, the error of the last failed attempt shown under it, and the
-// repository generation everything belongs to.
+// form draft, whether a submit from this dialog is running, the error of
+// the last failed attempt shown under it, and the repository generation and
+// opening sequence everything belongs to.
 type submoduleAddUIState struct {
 	repoGen uint64
+	openSeq uint64
 
-	open      bool
-	url       string
-	folder    string
-	recursive bool
-	errText   string
+	open       bool
+	submitting bool
+	url        string
+	folder     string
+	recursive  bool
+	errText    string
 }
 
 // submoduleAddUI returns the app's Add Submodule dialog state, creating it
@@ -48,7 +52,7 @@ type submoduleAddUIState struct {
 func submoduleAddUI(a *app) *submoduleAddUIState {
 	st := featureState(a, func() *submoduleAddUIState { return &submoduleAddUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
-		*st = submoduleAddUIState{repoGen: gen}
+		*st = submoduleAddUIState{repoGen: gen, openSeq: st.openSeq + 1}
 	}
 	return st
 }
@@ -56,16 +60,14 @@ func submoduleAddUI(a *app) *submoduleAddUIState {
 // closeSubmoduleAddDialog closes the dialog and drops its draft, so a
 // reopened dialog starts empty.
 func (st *submoduleAddUIState) closeSubmoduleAddDialog() {
-	repoGen := st.repoGen
-	*st = submoduleAddUIState{repoGen: repoGen}
+	*st = submoduleAddUIState{repoGen: st.repoGen, openSeq: st.openSeq + 1}
 }
 
 // openSubmoduleAddDialog opens the dialog with a fresh draft: the checkbox
 // unticked — the choice is never remembered — and no error.
 func (a *app) openSubmoduleAddDialog() {
 	st := submoduleAddUI(a)
-	repoGen := st.repoGen
-	*st = submoduleAddUIState{repoGen: repoGen, open: true}
+	*st = submoduleAddUIState{repoGen: st.repoGen, openSeq: st.openSeq + 1, open: true}
 }
 
 // menuAddSubmoduleEnabled is the enabled condition of the Add Submodule…
@@ -91,16 +93,17 @@ func submoduleAddProblem(url, folder string) string {
 		return "Enter a repository URL."
 	}
 	resolved := git.SubmoduleFolder(url, folder)
-	switch {
-	case resolved == "" || resolved == ".":
-		return "The folder must be a path inside the repository."
-	case resolved == ".git" || strings.HasPrefix(resolved, ".git/"):
-		return "The folder must not start with '.git'."
-	}
 	for _, seg := range strings.Split(resolved, "/") {
 		if seg == ".." {
 			return "The folder must not contain '..'."
 		}
+	}
+	clean := path.Clean(resolved)
+	switch {
+	case resolved == "" || clean == "" || clean == ".":
+		return "The folder must be a path inside the repository."
+	case clean == ".git" || strings.HasPrefix(clean, ".git/"):
+		return "The folder must not start with '.git'."
 	}
 	return ""
 }
@@ -109,7 +112,7 @@ func submoduleAddProblem(url, folder string) string {
 // a valid draft and no repository write running.
 func (a *app) submoduleAddCanSubmit() bool {
 	st := submoduleAddUI(a)
-	if a.session.Busy() {
+	if st.submitting || a.session.Busy() {
 		return false
 	}
 	return submoduleAddProblem(st.url, st.folder) == ""
@@ -150,7 +153,7 @@ func (a *app) submoduleAddDialog(c *ui.Context) {
 	}
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "submodule-add-modal", &st.open, "Add Submodule", 460, func() {
 		ui.Field(c, "Repository URL:", func() {
-			in := ui.TextInput(c.Key("submodule-add-url"), &st.url).Placeholder("https://example.com/team/lib.git").FillWidth().AutoFocus().Label("Repository URL")
+			in := ui.TextInput(c.Key("submodule-add-url"), &st.url).Placeholder("https://example.com/team/lib.git").FillWidth().AutoFocus().Disabled(st.submitting).Label("Repository URL")
 			if in.Changed() {
 				// The error of the last attempt does not describe the draft
 				// the user is editing now.
@@ -164,7 +167,7 @@ func (a *app) submoduleAddDialog(c *ui.Context) {
 			}
 		})
 		ui.Field(c, "Folder:", func() {
-			in := ui.TextInput(c.Key("submodule-add-folder"), &st.folder).Placeholder(submoduleAddFolderPlaceholder(st.url)).FillWidth().Label("Folder")
+			in := ui.TextInput(c.Key("submodule-add-folder"), &st.folder).Placeholder(submoduleAddFolderPlaceholder(st.url)).FillWidth().Disabled(st.submitting).Label("Folder")
 			if in.Changed() {
 				st.errText = ""
 			}
@@ -176,13 +179,13 @@ func (a *app) submoduleAddDialog(c *ui.Context) {
 		if problem := submoduleAddProblem(st.url, st.folder); problem != "" {
 			ui.Text(c, problem).FontSize(12).TextColor(p.danger).MaxWidth(424)
 		}
-		ui.Checkbox(c.Key("submodule-add-recursive"), &st.recursive, "Also check out its submodules")
+		ui.Checkbox(c.Key("submodule-add-recursive"), &st.recursive, "Also check out its submodules").Disabled(st.submitting)
 		ui.Text(c, note).FontSize(12).TextColor(p.faint).MaxWidth(424)
 		if st.errText != "" {
 			ui.Text(c, st.errText).FontSize(12.5).TextColor(p.danger).MaxWidth(424)
 		}
 	},
-		dialogAction{key: "submodule-add-cancel", text: "Cancel", label: "Cancel"},
+		dialogAction{key: "submodule-add-cancel", text: "Cancel", label: "Cancel", disabled: st.submitting},
 		dialogAction{key: "submodule-add-confirm", text: "Add", label: "Confirm Add Submodule", disabled: !a.submoduleAddCanSubmit()})
 	if cancelled {
 		st.closeSubmoduleAddDialog()
@@ -207,7 +210,7 @@ func (a *app) submoduleAddDialog(c *ui.Context) {
 // reaches the dialog at all — the session drops it with the generation.
 func (a *app) submitSubmoduleAdd() {
 	st := submoduleAddUI(a)
-	if a.session.Busy() {
+	if st.submitting || a.session.Busy() {
 		return
 	}
 	url := strings.TrimSpace(st.url)
@@ -223,6 +226,10 @@ func (a *app) submitSubmoduleAdd() {
 		return
 	}
 	label := "Add submodule " + git.SubmoduleFolder(url, folder)
+	st.submitting = true
+	st.errText = ""
+	st.openSeq++
+	seq := st.openSeq
 	syncSt.syncErr = ""
 	syncSt.syncWorkerStarted()
 	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
@@ -230,12 +237,18 @@ func (a *app) submitSubmoduleAdd() {
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		return addSubmoduleGuarded(repo, url, folder, recursive)
 	}, func(err error) {
-		if err != nil {
-			st.errText = git.RedactText(err.Error())
+		cur := submoduleAddUI(a)
+		if cur.openSeq != seq {
 			return
 		}
-		st.closeSubmoduleAddDialog()
+		cur.submitting = false
+		if err != nil {
+			cur.errText = git.RedactText(err.Error())
+			return
+		}
+		cur.closeSubmoduleAddDialog()
 	}) {
+		st.submitting = false
 		syncSt.syncWorkerDone()
 	}
 }
@@ -249,12 +262,13 @@ func (a *app) submitSubmoduleAdd() {
 // for.
 func addSubmoduleGuarded(repo *git.Repo, url, folder string, recursive bool) error {
 	resolved := git.SubmoduleFolder(url, folder)
+	resolvedClean := path.Clean(resolved)
 	live, err := repo.Submodules()
 	if err != nil {
 		return fmt.Errorf("cannot add submodule %s: read .gitmodules: %w", resolved, err)
 	}
 	for _, p := range live {
-		if p == resolved {
+		if path.Clean(p) == resolvedClean {
 			return fmt.Errorf("cannot add submodule %s: the folder is already a submodule of this repository, so nothing was added; review the repository and open the menu again", resolved)
 		}
 	}

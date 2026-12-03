@@ -36,6 +36,9 @@ func TestSubmoduleAddLoopbackSSH(t *testing.T) {
 
 	folder := path.Base(sub)
 	openAddSubmoduleFromMenu(t, h, rig)
+	if !h.ui.HasText("The server clones the URL.") {
+		t.Fatalf("SSH server-clone note missing from the dialog; texts=%q", h.ui.Texts())
+	}
 	h.ui.Type(sub)
 	h.ui.Frame()
 	mustClick(t, h, "Confirm Add Submodule")

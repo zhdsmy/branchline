@@ -11,8 +11,11 @@ package app
 // directories; nothing outside them is touched.
 
 import (
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -298,6 +301,29 @@ func TestSubmoduleAddRecursiveChecksOutNested(t *testing.T) {
 	if data, err := os.ReadFile(nested); err != nil || !strings.Contains(string(data), "inner") {
 		t.Fatalf("nested inner.txt = %q err=%v, want the inner repository checked out", data, err)
 	}
+
+	// The file-transport override belongs only to git submodule add (the URL
+	// the user typed); the recursive update command must not carry it.
+	var sawAdd, sawUpdate bool
+	for _, cmd := range addSubmoduleActivityLog(t, h2) {
+		for i := 0; i+1 < len(cmd.Args); i++ {
+			if cmd.Args[i] == "submodule" && cmd.Args[i+1] == "add" {
+				sawAdd = true
+				if !slices.Contains(cmd.Args, "protocol.file.allow=always") {
+					t.Fatalf("submodule add command %v missing protocol.file.allow=always", cmd.Args)
+				}
+			}
+			if cmd.Args[i] == "submodule" && cmd.Args[i+1] == "update" {
+				sawUpdate = true
+				if slices.Contains(cmd.Args, "protocol.file.allow=always") {
+					t.Fatalf("recursive submodule update command %v must not carry protocol.file.allow=always", cmd.Args)
+				}
+			}
+		}
+	}
+	if !sawAdd || !sawUpdate {
+		t.Fatalf("expected both submodule add (%v) and recursive submodule update (%v) in activity log", sawAdd, sawUpdate)
+	}
 }
 
 // The dialog's validation disables Add with a short reason under the Folder
@@ -325,6 +351,9 @@ func TestSubmoduleAddValidation(t *testing.T) {
 	if !h.ui.HasText(addSubmoduleFolderHint) {
 		t.Fatalf("the folder hint line missing; texts=%q", h.ui.Texts())
 	}
+	if h.ui.HasText("The server clones the URL.") {
+		t.Fatalf("local repository dialog showed the SSH server-clone note; texts=%q", h.ui.Texts())
+	}
 
 	// A valid URL enables Add; the empty Folder's placeholder is the URL's
 	// repository name, following the URL as typed.
@@ -341,34 +370,60 @@ func TestSubmoduleAddValidation(t *testing.T) {
 		t.Fatalf("Add with a valid URL and empty folder = %+v, want enabled", btn)
 	}
 
-	// .. is refused with its reason.
-	replaceField(t, h, "Folder", "..")
+	// Changing the URL updates the empty Folder's placeholder live.
+	replaceField(t, h, "Repository URL", "https://example.com/team/other.git")
 	h.ui.Frame()
-	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
-		t.Fatalf("Add with folder .. = %+v, want disabled", btn)
-	}
-	if !h.ui.HasText("must not contain '..'") {
-		t.Fatalf("the .. reason missing; texts=%q", h.ui.Texts())
+	info, ok = h.ui.AccessByRole(ui.RoleTextField, "Folder")
+	if !ok || info.Placeholder != "other" {
+		t.Fatalf("Folder placeholder after URL change = %+v ok=%v, want other", info, ok)
 	}
 
-	// A leading .. segment inside a longer path is refused the same way.
-	replaceField(t, h, "Folder", "../x")
+	// The repository root itself (., ./., or a URL whose name resolves to .)
+	// is refused with its reason.
+	for _, rootFolder := range []string{".", "./."} {
+		replaceField(t, h, "Folder", rootFolder)
+		h.ui.Frame()
+		if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
+			t.Fatalf("Add with folder %q = %+v, want disabled", rootFolder, btn)
+		}
+		if !h.ui.HasText("path inside the repository") {
+			t.Fatalf("the root-folder reason missing for %q; texts=%q", rootFolder, h.ui.Texts())
+		}
+	}
+	replaceField(t, h, "Folder", "")
+	replaceField(t, h, "Repository URL", "/")
 	h.ui.Frame()
 	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
-		t.Fatalf("Add with folder ../x = %+v, want disabled", btn)
+		t.Fatalf("Add with root-resolving URL / = %+v, want disabled", btn)
 	}
-	if !h.ui.HasText("must not contain '..'") {
-		t.Fatalf("the ../x reason missing; texts=%q", h.ui.Texts())
+	if !h.ui.HasText("path inside the repository") {
+		t.Fatalf("the root-folder reason missing for URL /; texts=%q", h.ui.Texts())
+	}
+	replaceField(t, h, "Repository URL", "https://example.com/team/lib.git")
+	h.ui.Frame()
+
+	// .. and paths with any .. segment are refused with their reason.
+	for _, parentFolder := range []string{"..", "../x", "a/../b"} {
+		replaceField(t, h, "Folder", parentFolder)
+		h.ui.Frame()
+		if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
+			t.Fatalf("Add with folder %q = %+v, want disabled", parentFolder, btn)
+		}
+		if !h.ui.HasText("must not contain '..'") {
+			t.Fatalf("the .. reason missing for %q; texts=%q", parentFolder, h.ui.Texts())
+		}
 	}
 
-	// A folder starting with a .git segment is refused.
-	replaceField(t, h, "Folder", ".git/x")
-	h.ui.Frame()
-	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
-		t.Fatalf("Add with folder .git/x = %+v, want disabled", btn)
-	}
-	if !h.ui.HasText("must not start with '.git'") {
-		t.Fatalf("the .git reason missing; texts=%q", h.ui.Texts())
+	// A folder starting with a .git segment is refused, even behind ./ prefixes.
+	for _, gitFolder := range []string{".git", ".git/x", "././.git/x"} {
+		replaceField(t, h, "Folder", gitFolder)
+		h.ui.Frame()
+		if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
+			t.Fatalf("Add with folder %q = %+v, want disabled", gitFolder, btn)
+		}
+		if !h.ui.HasText("must not start with '.git'") {
+			t.Fatalf("the .git reason missing for %q; texts=%q", gitFolder, h.ui.Texts())
+		}
 	}
 
 	// Back to empty the folder is the repository name again: enabled.
@@ -439,6 +494,7 @@ func TestSubmoduleAddFailureKeepsEverything(t *testing.T) {
 		t.Fatalf("read .gitmodules before: %v", gitmodulesErr)
 	}
 	lsFilesBefore := super.Git("ls-files", "-s")
+	statusBefore := super.Git("status", "--porcelain")
 
 	missing := filepath.Join(t.TempDir(), "no-such-repo")
 	openAddSubmoduleFromMenu(t, h, rig)
@@ -479,6 +535,9 @@ func TestSubmoduleAddFailureKeepsEverything(t *testing.T) {
 	}
 	if got := super.Git("ls-files", "-s"); got != lsFilesBefore {
 		t.Fatalf("the index changed through the failed add:\nbefore %q\nafter  %q", lsFilesBefore, got)
+	}
+	if got := super.Git("status", "--porcelain"); got != statusBefore {
+		t.Fatalf("the working tree changed through the failed add:\nbefore %q\nafter  %q", statusBefore, got)
 	}
 	if _, err := os.Stat(filepath.Join(super.Path(), "no-such-repo")); !os.IsNotExist(err) {
 		t.Fatalf("the folder exists although the add failed: %v", err)
@@ -606,6 +665,24 @@ func TestMenuBarAddSubmodulePositionAndEnabled(t *testing.T) {
 		t.Fatal("Add Submodule… disabled after the write ended")
 	}
 
+	// With another dialog open (New Branch…), the gate disables Add
+	// Submodule… and clicking it does not open a second dialog on top.
+	clickMenuItem(t, rig, menuIDNewBranch)
+	h.ui.Frame()
+	if !h.app.branchCreateUI().open {
+		t.Fatal("New Branch… did not open its dialog")
+	}
+	if rig.states[testMenuIDAddSubmodule] {
+		t.Fatal("Add Submodule… enabled while another dialog is open")
+	}
+	clickMenuItem(t, rig, testMenuIDAddSubmodule)
+	h.ui.Frame()
+	if addSubmoduleDialogOpen(h) {
+		t.Fatal("clicking Add Submodule… opened its dialog over New Branch…")
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+
 	// With the dialog itself open the gate disables the item with the other
 	// managed ones.
 	openAddSubmoduleFromMenu(t, h, rig)
@@ -642,5 +719,140 @@ func TestSubmoduleAddDialogClosesOnRepoSwitch(t *testing.T) {
 	h.ui.Frame()
 	if addSubmoduleDialogOpen(h) {
 		t.Fatalf("the dialog survived the repository switch; texts=%q", h.ui.Texts())
+	}
+
+	// Reopening the dialog in the new repository starts with an empty draft.
+	openAddSubmoduleFromMenu(t, h, rig)
+	if info, ok := h.ui.AccessByRole(ui.RoleTextField, "Repository URL"); !ok || info.Value != "" {
+		t.Fatalf("URL input after reopening = %+v ok=%v, want empty draft", info, ok)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+}
+
+// A failing add against a URL carrying userinfo scrubs the credentials
+// through git.RedactText before showing git's error in the dialog, while
+// keeping the scrubbed URL readable and the user's draft in the input.
+func TestSubmoduleAddRedactsCredentialsInError(t *testing.T) {
+	super := newGitRepo(t, "smadd-redact")
+	super.CommitFile("main.txt", "main\n", "main commit")
+
+	// Bind and immediately close a loopback listener so the connection is
+	// refused locally without ever touching the network.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen loopback: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+
+	const secret = "s3cr3t-submodule-pass"
+	credURL := fmt.Sprintf("http://alice:%s@%s/team/lib.git", secret, addr)
+	scrubbedURL := fmt.Sprintf("http://%s/team/lib.git", addr)
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	openAddSubmoduleFromMenu(t, h, rig)
+	h.ui.Type(credURL)
+	h.ui.Frame()
+	mustClick(t, h, "Confirm Add Submodule")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err == nil {
+		t.Fatal("adding from a closed local port succeeded")
+	} else if strings.Contains(err.Error(), secret) {
+		t.Fatalf("ActionErr leaks the credential: %q", err.Error())
+	}
+	if !addSubmoduleDialogOpen(h) {
+		t.Fatalf("the dialog closed although the add failed; texts=%q", h.ui.Texts())
+	}
+	if got := submoduleAddUI(h.app).errText; got == "" {
+		t.Fatal("the dialog recorded no error text after the failed add")
+	} else if strings.Contains(got, secret) {
+		t.Fatalf("dialog error text leaks the credential: %q", got)
+	} else if !strings.Contains(got, scrubbedURL) {
+		t.Fatalf("dialog error text = %q, want the scrubbed URL %q", got, scrubbedURL)
+	}
+	if h.ui.HasText(secret) {
+		t.Fatalf("credential visible in the UI text nodes; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText(scrubbedURL) {
+		t.Fatalf("scrubbed URL %q not shown in the dialog; texts=%q", scrubbedURL, h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleTextField, "Repository URL"); !ok || info.Value != credURL {
+		t.Fatalf("URL input draft = %+v ok=%v, want the user's draft kept", info, ok)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+}
+
+// While the session is busy the dialog's Add button is disabled, and while
+// the dialog's own add write runs Cancel and Escape are locked so the
+// dialog cannot be dismissed before its result arrives.
+func TestSubmoduleAddBusyDisablesAddAndLocksCancel(t *testing.T) {
+	allowFileProtocol(t)
+	super := newGitRepo(t, "smadd-busy")
+	super.CommitFile("main.txt", "main\n", "main commit")
+	src := newSubmoduleSource(t, "smadd-busy-src")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	openAddSubmoduleFromMenu(t, h, rig)
+	h.ui.Type(src.Path())
+	h.ui.Frame()
+	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || btn.Disabled {
+		t.Fatalf("Add while idle = %+v, want enabled", btn)
+	}
+
+	// An unrelated busy write disables Add while leaving Cancel enabled.
+	h.queue.PauseWorkers()
+	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	holdWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
+		t.Fatalf("Add while session is busy = %+v, want disabled", btn)
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || btn.Disabled {
+		t.Fatalf("Cancel during unrelated write = %+v, want enabled", btn)
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(holdWorker)
+	h.drain()
+	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || btn.Disabled {
+		t.Fatalf("Add after unrelated write ended = %+v, want enabled", btn)
+	}
+
+	// Submitting from the dialog disables both Add and Cancel and refuses
+	// Escape until the write finishes.
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Confirm Add Submodule")
+	addWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {
+		t.Fatalf("Add while submitting = %+v, want disabled", btn)
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || !btn.Disabled {
+		t.Fatalf("Cancel while submitting = %+v, want disabled", btn)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if !addSubmoduleDialogOpen(h) {
+		t.Fatal("Escape closed the dialog while its add write was running")
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(addWorker)
+	h.drain()
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("adding the submodule failed: %v", err)
+	}
+	if addSubmoduleDialogOpen(h) {
+		t.Fatal("the dialog stayed open after the add finished")
 	}
 }
