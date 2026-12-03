@@ -241,7 +241,12 @@ func (d *passDialog) content(c *ui.Context, p palette, kind passKind, label stri
 // repoWithAskPass returns a shallow copy of r whose executor asks through ask,
 // like (*git.Repo).WithoutPrompts but in reverse. Snapshot reads keep using the
 // original promptless repository; only sync operations use the copy.
-func repoWithAskPass(r *git.Repo, ask *git.AskPass) *git.Repo {
+//
+// creds are the hosting-account credentials bound for the operation — the
+// GitHub token of this Mac. Only a local executor receives them: on a server
+// they would travel over ssh to a third party the token is not for, so an
+// SSH executor keeps asking the user as it always did.
+func repoWithAskPass(r *git.Repo, ask *git.AskPass, creds []git.Credential) *git.Repo {
 	if r == nil || ask == nil {
 		return r
 	}
@@ -253,6 +258,7 @@ func repoWithAskPass(r *git.Repo, ask *git.AskPass) *git.Repo {
 	case *git.LocalExecutor:
 		cp := *ex
 		cp.AskPass = ask
+		cp.Credentials = creds
 		return r.WithExecutor(&cp)
 	default:
 		return r

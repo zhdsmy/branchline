@@ -349,7 +349,7 @@ func (a *app) syncRepo() (*git.Repo, uint64) {
 	if repo == nil || st.ask == nil {
 		return nil, a.session.Generation()
 	}
-	return repoWithAskPass(repo, st.ask), a.session.Generation()
+	return repoWithAskPass(repo, st.ask, a.tokenCredentials()), a.session.Generation()
 }
 
 // silentSyncRepo returns a repository copy whose executor uses the
@@ -363,7 +363,7 @@ func (a *app) silentSyncRepo() (*git.Repo, uint64) {
 	if repo == nil || st.silentAsk == nil {
 		return nil, a.session.Generation()
 	}
-	return repoWithAskPass(repo, st.silentAsk), a.session.Generation()
+	return repoWithAskPass(repo, st.silentAsk, a.tokenCredentials()), a.session.Generation()
 }
 
 // dropIfStale reports whether the completion arriving from a sync operation

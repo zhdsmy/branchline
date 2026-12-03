@@ -85,6 +85,21 @@ type app struct {
 	menubarEnabled map[string]bool
 	dialogOpen     bool
 
+	// secrets is the login keychain the GitHub token lives in. Nil turns the
+	// whole feature off: nothing is read or written, no credential is bound,
+	// and the settings section says the keychain is not available. The token
+	// itself exists exactly once, in githubToken, read and written on the UI
+	// thread alone: the startup load and the keychain writes publish through
+	// post, and sync operations capture a copy before they spawn, so no lock
+	// is needed and the token never travels past the askpass pipe.
+	// githubHostURL is the host the token binds — https://github.com in
+	// production — and githubTokenGen discards a keychain read or write a
+	// newer one overtook.
+	secrets        git.SecretStore
+	githubToken    string
+	githubHostURL  string
+	githubTokenGen uint64
+
 	// Test hooks: nil in production.
 	postFn     func(func())
 	spawnFn    func(func())
@@ -108,8 +123,9 @@ func newApp(s *store.Store) *app {
 		s, _ = store.Open("")
 	}
 	a := &app{
-		store: s,
-		route: route{page: pageChanges},
+		store:         s,
+		route:         route{page: pageChanges},
+		githubHostURL: defaultGitHubHost,
 	}
 	a.session = newRepoSession(a.post, a.spawn, a.buildGitRepo)
 	a.openSettingsWindowFn = a.createSettingsWindow
@@ -311,6 +327,8 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		s, notice := openUserStore()
 		a := newApp(s)
+		a.secrets = &git.Keychain{}
+		a.loadGitHubToken()
 		if notice != "" {
 			a.toast = notice
 		}

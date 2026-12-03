@@ -357,6 +357,9 @@ func (a *app) runClone(st *cloneUIState) {
 	}
 	st2 := syncStateFor(a)
 	ask := st2.ask
+	// The token binds on the UI thread, as the settings do: a token removed
+	// while the clone runs still serves it, one saved later does not join it.
+	creds := a.tokenCredentials()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	st.busy, st.cancel, st.err = true, cancel, ""
@@ -375,7 +378,7 @@ func (a *app) runClone(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, entry.log)
+		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.log)
 		a.post(func() {
 			a.session.activity.finishEntry(entry, err)
 			if !st.open || st.gen != gen {
@@ -405,7 +408,7 @@ func (a *app) runClone(st *cloneUIState) {
 // canonical path afterwards finds the clone's entry. The returned error
 // already reads for the user; the caller decides how much of it to show.
 // The clone and the commands after it record into log, the Activity entry's.
-func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.Settings, ask *git.AskPass, log *git.CommandLog) (string, error) {
+func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.Settings, ask *git.AskPass, creds []git.Credential, log *git.CommandLog) (string, error) {
 	parent := expandCloneHome(parentInput)
 	if !filepath.IsAbs(parent) {
 		return "", fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
@@ -420,11 +423,11 @@ func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.S
 	if err := git.EnsureDir(ex); err != nil {
 		return "", err
 	}
-	repo := repoWithAskPass(git.New(ex), ask).WithCommandLog(log)
+	repo := repoWithAskPass(git.New(ex), ask, creds).WithCommandLog(log)
 	if err := repo.CloneInto(ctx, git.CloneOptions{URL: url, Name: name, Recurse: prefs.UpdateSubmodules}); err != nil {
 		return "", err
 	}
-	topRepo := repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: target}.ExecutorFor(prefs)), ask).WithCommandLog(log)
+	topRepo := repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: target}.ExecutorFor(prefs)), ask, creds).WithCommandLog(log)
 	return topRepo.TopLevel()
 }
 
@@ -515,7 +518,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 // into log.
 func cloneIntoSSH(ctx context.Context, url string, remote store.Repo, name string, prefs store.Settings, ask *git.AskPass, log *git.CommandLog) (string, error) {
 	ex := remote.ExecutorFor(prefs)
-	repo := repoWithAskPass(git.New(ex), ask).WithCommandLog(log)
+	repo := repoWithAskPass(git.New(ex), ask, nil).WithCommandLog(log)
 	if err := git.EnsureDir(repo.Exec); err != nil {
 		return "", err
 	}
@@ -524,7 +527,7 @@ func cloneIntoSSH(ctx context.Context, url string, remote store.Repo, name strin
 	}
 	child := remote
 	child.Path = path.Join(remote.Path, name)
-	topRepo := repoWithAskPass(git.New(child.ExecutorFor(prefs)), ask).WithCommandLog(log)
+	topRepo := repoWithAskPass(git.New(child.ExecutorFor(prefs)), ask, nil).WithCommandLog(log)
 	top, err := topRepo.TopLevel()
 	if err != nil {
 		return "", err
