@@ -175,6 +175,9 @@ func (a *app) submitRemoteBranchPull() {
 		if dropIfStale(a, gen) {
 			return
 		}
+		// A pull fetches before it merges: its end restarts the automatic
+		// fetch's interval like a fetch's does.
+		noteRepoFetched(a)
 		if note := syncNote(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
