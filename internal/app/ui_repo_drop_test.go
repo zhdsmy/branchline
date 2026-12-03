@@ -304,6 +304,42 @@ func TestRepoDropDialogOpenIgnores(t *testing.T) {
 	h.ui.DragFilesOut()
 }
 
+// The drop target follows the same dialog signal the menu bar reads: the
+// frame building while the last frame counted a dialog sets no target, so
+// files are taken again only from the first frame built after the count
+// cleared. The frames step one at a time through the notice's open flag,
+// so each probe hits exactly the frame it means to.
+func TestRepoDropTargetSuspendsWhileDialogCounted(t *testing.T) {
+	h := newTestApp(t)
+	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
+		t.Fatal("control: the window did not take files without a dialog")
+	}
+	h.ui.DragFilesOut()
+
+	st := h.app.reposUI()
+	st.notGitOpen, st.notGitDir = true, "/tmp/drop-gate-nowhere"
+	st.notGitRepo = store.Repo{Kind: store.Local, Path: "/tmp/drop-gate-nowhere"}
+	h.ui.Frame() // the dialog draws; the frame's end counts it open
+	if !h.ui.HasText("Not a Git Repository") {
+		t.Fatalf("setup: the notice did not open; texts=%q", h.ui.Texts())
+	}
+	h.ui.Frame() // the first frame built with the dialog counted
+	if h.ui.DragFiles(dropCenterX, dropCenterY) {
+		t.Error("the window took files with the dialog open")
+	}
+
+	st.notGitOpen = false
+	h.ui.Frame() // the first frame without the dialog, built while the count still held it
+	if h.ui.DragFiles(dropCenterX, dropCenterY) {
+		t.Error("the closing frame took files: the target must stay suspended while the last counted frame held a dialog")
+	}
+	h.ui.Frame() // the first frame built with the count clear
+	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
+		t.Error("the window did not take files again once no counted frame held a dialog")
+	}
+	h.ui.DragFilesOut()
+}
+
 // The dropped folder's own text reaches the notice unmodified: the drop
 // path never rewrites the path it shows.
 func TestRepoDropNotGitNoticeNamesDroppedPath(t *testing.T) {
