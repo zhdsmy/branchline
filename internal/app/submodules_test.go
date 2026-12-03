@@ -43,6 +43,8 @@ const updateReflogWarning = "Commits that are on no branch can then only be foun
 // the one test, never in a configuration file.
 func allowFileProtocol(t *testing.T) {
 	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
 	t.Setenv("GIT_CONFIG_VALUE_0", "always")
@@ -476,6 +478,68 @@ func TestSubmoduleSidebarStateLimit(t *testing.T) {
 	}
 }
 
+// Reloading the repository keeps the previous submodule states on screen
+// until the new background state read publishes, so rows do not flash empty
+// on every snapshot reload; a submodule removed from .gitmodules before the
+// reload drops out immediately, and once the new read finishes the fresh
+// states replace the old ones.
+func TestSubmoduleSidebarReloadKeepsStatesUntilReadFinishes(t *testing.T) {
+	super, sub := newSubmoduleFixture(t, "sm-reload-keep")
+	addNestedSubmodule(t, super, "sm-reload-keep-tool")
+	submoduleGit(t, super, "lib", "checkout", "-q", "HEAD~1")
+	super.WriteFile("deps/tool/dirty.txt", "dirty\n")
+
+	h := newTestApp(t)
+	openSubmoduleRepo(t, h, super.StoreRepo())
+
+	scrollSidebarRowIntoView(t, h, "sm-deps/tool")
+	if !h.ui.HasText("↓1") {
+		t.Fatalf("initial behind state ↓1 missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("1 changed") {
+		t.Fatalf("initial dirty state 1 changed missing; texts=%q", h.ui.Texts())
+	}
+
+	// Remove deps/tool from .gitmodules and restore lib to the recorded
+	// commit behind the app's back, then reload while holding the new
+	// background state read so we can inspect the intermediate frame.
+	super.Git("config", "--file", ".gitmodules", "--remove-section", "submodule.deps/tool")
+	recorded := strings.TrimSpace(sub.Git("rev-parse", "HEAD"))
+	submoduleGit(t, super, "lib", "checkout", "-q", recorded)
+
+	h.queue.PauseWorkers()
+	h.app.session.Reload()
+	loadWorker := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(loadWorker)
+	h.queue.RunNext(t)
+
+	// One frame processes the new snapshot and starts the state read, which
+	// stays paused on the worker queue.
+	h.ui.Frame()
+	stateWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+
+	if got := submoduleRowKeys(h); len(got) != 1 || got[0] != "lib" {
+		t.Fatalf("submodule rows after reload = %q, want [lib]", got)
+	}
+	scrollSidebarRowIntoView(t, h, "sm-lib")
+	if !h.ui.HasText("↓1") {
+		t.Fatalf("previous state ↓1 flashed away before the reload's state read finished; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("1 changed") {
+		t.Fatalf("removed submodule's state still visible after reload; texts=%q", h.ui.Texts())
+	}
+
+	// Releasing the state read replaces the old state with the fresh one.
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(stateWorker)
+	h.drain()
+	scrollSidebarRowIntoView(t, h, "sm-lib")
+	if h.ui.HasText("↓1") {
+		t.Fatalf("stale state ↓1 survived after the reload's state read finished; texts=%q", h.ui.Texts())
+	}
+}
+
 // Open on a checked-out submodule resolves its top level, saves it into the
 // repository list as a local repository, and opens it; opening the same
 // submodule again reuses the entry.
@@ -611,6 +675,36 @@ func TestSubmoduleOpenMissingDirectoryShowsToast(t *testing.T) {
 	}
 }
 
+// Open on a submodule deinitialized behind the application's back — leaving
+// an empty directory whose git top level is now the superproject — refuses
+// in the worker and explains itself in a toast instead of opening the
+// superproject.
+func TestSubmoduleOpenDeinitializedDirectoryShowsToast(t *testing.T) {
+	super, _ := newSubmoduleFixture(t, "sm-open-deinit")
+
+	h := newTestApp(t)
+	openSubmoduleRepo(t, h, super.StoreRepo())
+	before := len(h.store.Repos())
+	originalPath := h.app.session.Meta().Path
+
+	super.Git("submodule", "deinit", "-q", "-f", "--", "lib")
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Open"); err != nil {
+		t.Fatalf("choose Open on the deinitialized submodule: %v; menu=%q", err, menu)
+	}
+	h.drain()
+
+	if !h.ui.HasText("Cannot open submodule lib") {
+		t.Fatalf("toast explaining the deinitialized submodule missing; texts=%q", h.ui.Texts())
+	}
+	if len(h.store.Repos()) != before {
+		t.Fatalf("the repository list changed from %d to %d entries although the open failed", before, len(h.store.Repos()))
+	}
+	if got := h.app.session.Meta().Path; got != originalPath {
+		t.Fatalf("active repository = %q, want the session untouched at %q", got, originalPath)
+	}
+}
+
 // Copy Path puts the submodule's full path on the clipboard: the
 // repository's path plus the submodule's path inside it.
 func TestSubmoduleCopyPath(t *testing.T) {
@@ -635,9 +729,9 @@ func TestSubmoduleCopyPath(t *testing.T) {
 }
 
 // While a repository write runs, every item of the submodule row's menu
-// disables: Update Submodule and Copy Path by the card's rule, Open as
-// opening a worktree does, because it switches the repository the write is
-// mutating.
+// disables: Update Submodule and Copy Path while the session is busy, Open
+// as opening a worktree does, because it switches the repository the write
+// is mutating.
 func TestSubmoduleMenuDisabledWhileBusy(t *testing.T) {
 	super, _ := newSubmoduleFixture(t, "sm-menu-busy")
 

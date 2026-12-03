@@ -220,12 +220,23 @@ func (a *app) submoduleRow(c *ui.Context, entry sidebarRowEntry) {
 // the states once, while the section is expanded. The read covers at most
 // the first fifty submodules; its completion supersedes — and cancels — one
 // still running of an older snapshot, and a repository switch discards the
-// whole state with the generation. Rows beyond the limit, and rows whose
-// read failed, carry no state.
+// whole state with the generation. Previous states for paths still in the
+// read window remain visible until the new read lands, while paths removed
+// from the window drop at once. Rows beyond the limit, and rows whose read
+// failed, carry no state.
 func (a *app) submoduleStatesTick() {
 	st := submoduleUI(a)
 	snap := a.session.Snapshot()
-	if st.collapsed || len(snap.Submodules) == 0 || !a.session.Loaded() {
+	if len(snap.Submodules) == 0 {
+		if len(st.states) > 0 || len(st.input) > 0 {
+			st.input = nil
+			st.states = nil
+			st.stateRev++
+			a.session.cancelRead("submodule-row-status")
+		}
+		return
+	}
+	if st.collapsed || !a.session.Loaded() {
 		return
 	}
 	if sameBackingSlice(st.input, snap.Submodules) {
@@ -233,10 +244,25 @@ func (a *app) submoduleStatesTick() {
 	}
 	input := snap.Submodules
 	st.input = input
-	st.states = nil
 	readPaths := input
 	if len(readPaths) > submoduleStateReadLimit {
 		readPaths = readPaths[:submoduleStateReadLimit]
+	}
+	if len(st.states) > 0 {
+		keep := make(map[string]struct{}, len(readPaths))
+		for _, p := range readPaths {
+			keep[p] = struct{}{}
+		}
+		pruned := false
+		for p := range st.states {
+			if _, ok := keep[p]; !ok {
+				delete(st.states, p)
+				pruned = true
+			}
+		}
+		if pruned {
+			st.stateRev++
+		}
 	}
 	paths := append([]string(nil), readPaths...)
 	sessionRead(a.session, "submodule-row-status", func(repo *git.Repo) (map[string]git.SubmoduleState, error) {
@@ -505,6 +531,17 @@ func updateSubmodulesGuarded(repo *git.Repo, plan submoduleUpdatePlan, confirmed
 	for _, target := range plan.targets {
 		if !liveSet[target.path] {
 			return fmt.Errorf("cannot update submodule %s: it is no longer recorded in .gitmodules, so nothing was updated; review the repository and open the menu again", target.path)
+		}
+	}
+	if plan.all {
+		planned := make(map[string]bool, len(plan.targets))
+		for _, target := range plan.targets {
+			planned[target.path] = true
+		}
+		for _, p := range live {
+			if !planned[p] {
+				return fmt.Errorf("cannot update submodules: %s was added to .gitmodules after the update started, so nothing was updated; review the repository and open the menu again", p)
+			}
 		}
 	}
 	if confirmed {
