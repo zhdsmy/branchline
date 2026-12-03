@@ -663,6 +663,55 @@ func TestSubmoduleDeinitRefusesWhenPathRemoved(t *testing.T) {
 	}
 }
 
+// A submodule added but not yet committed has the addition staged, which
+// the state read cannot see — the submodule's own working tree is clean —
+// so the dialog opens without a checkbox and the write reaches git without
+// force. Git's own refusal is the answer then, byte for byte, and nothing
+// is deleted: the cloned files stay exactly as they were.
+func TestSubmoduleDeinitNewlyAddedPassesGitRefusalThrough(t *testing.T) {
+	allowFileProtocol(t)
+	sub := newGitRepo(t, "sm-deinit-newsrc")
+	sub.CommitFile("subfile.txt", "sub one\n", "sub one")
+	super := newGitRepo(t, "sm-deinit-new")
+	super.CommitFile("main.txt", "main\n", "main commit")
+	super.Git("-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", sub.Path(), "lib")
+	// The addition is never committed: the gitlink only sits in the index.
+
+	h := newTestApp(t)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Deinit Submodule…"); err != nil {
+		t.Fatalf("choose Deinit Submodule…: %v; menu=%q", err, menu)
+	}
+	h.drain()
+	h.ui.Frame()
+	requireDeinitDialog(t, h)
+	if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Also discard uncommitted changes and untracked files"); ok {
+		t.Fatalf("the just-added submodule's dialog shows the discard checkbox; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Deinit")
+	h.drain()
+
+	err := h.app.session.ActionErr()
+	if err == nil {
+		t.Fatal("deinit of a just-added submodule succeeded although git refuses it without force")
+	}
+	if !strings.Contains(err.Error(), "local modifications") {
+		t.Fatalf("the answer %q is not git's own refusal", err)
+	}
+	assertFileBytes(t, super, "lib/subfile.txt", "sub one\n")
+	entries, derr := os.ReadDir(filepath.Join(super.Path(), "lib"))
+	if derr != nil {
+		t.Fatalf("read the submodule directory: %v", derr)
+	}
+	if len(entries) == 0 {
+		t.Fatal("the working tree emptied although git refused the deinit")
+	}
+}
+
 // The dialog of a submodule ahead of the recorded commit says the commits
 // stay in the repository's git directory, on no branch reachable only
 // through the reflog.
