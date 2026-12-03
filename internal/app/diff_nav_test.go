@@ -102,38 +102,6 @@ func clickDiffLine(t *testing.T, h *testHarness, role ui.Role, text string, newO
 	h.ui.Frame()
 }
 
-// diffLineNodeOnSide returns the access node of a diff line on the old side
-// of a split view (or the new one): the split shows an unchanged line on
-// both sides under the same name, and the divider's X is what tells them
-// apart. A deletion's only node is on the old side, an insertion's on the
-// new, so the unchanged lines are the ones this disambiguates.
-func diffLineNodeOnSide(t *testing.T, h *testHarness, text string, oldSide bool) ui.AccessInfo {
-	t.Helper()
-	dividerX := float32(-1)
-	for _, a := range h.ui.AccessAll() {
-		if a.Role == ui.RoleSplitter {
-			dividerX = a.Bounds.X
-		}
-	}
-	if dividerX < 0 {
-		t.Fatalf("no split divider in the diff; the test wants a split view; texts=%q", h.ui.Texts())
-	}
-	for _, a := range h.ui.AccessAll() {
-		if a.Name != text {
-			continue
-		}
-		center := a.Bounds.X + a.Bounds.W/2
-		if oldSide && center < dividerX {
-			return a
-		}
-		if !oldSide && center > dividerX {
-			return a
-		}
-	}
-	t.Fatalf("no node %q on the %s side of the diff; texts=%q", text, map[bool]string{true: "old", false: "new"}[oldSide], h.ui.Texts())
-	return ui.AccessInfo{}
-}
-
 // openNavRowsDiff opens the unstaged diff of the rows fixture in the Local
 // Changes page.
 func openNavRowsDiff(t *testing.T, name, path string, n int, editRows ...int) (*gitRepoFixture, *testHarness) {
@@ -264,11 +232,12 @@ func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 	var base, edited strings.Builder
 	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&base, "row %02d\n", i)
-		if i == 5 {
+		switch i {
+		case 5:
 			fmt.Fprintf(&edited, "row 05\ninserted line\n")
-		} else if i == 18 {
+		case 18:
 			fmt.Fprintf(&edited, "row 18 edited\n")
-		} else {
+		default:
 			fmt.Fprintf(&edited, "row %02d\n", i)
 		}
 	}
