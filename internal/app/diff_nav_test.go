@@ -223,18 +223,21 @@ func TestDiffNavPrevBetweenHunks(t *testing.T) {
 }
 
 // In the split view the navigation follows the side the user last clicked:
-// after clicking a line of the old side, the jump targets are the old side's
-// lines, which differ from the new side's once an insertion shifts them.
+// after clicking a line of the old side ahead of a change, Next Change jumps
+// to that change in the old side's lines, which differ from the new side's
+// once an insertion shifts them, and Previous Change steps back the same way.
 func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 	repo := newGitRepo(t, "diffnav-split")
-	// A pure insertion after row 5 shifts the new side's line numbers by
-	// one below it; the modification at row 18 is the second change.
+	// Replacing row 5 with an edited row and an inserted one makes the first
+	// change both remove and add lines, and shifts the new side's line
+	// numbers by one below it; the modification at row 18 is the second
+	// change, whose new-side line is not the old one's.
 	var base, edited strings.Builder
 	for i := 1; i <= 30; i++ {
 		fmt.Fprintf(&base, "row %02d\n", i)
 		switch i {
 		case 5:
-			fmt.Fprintf(&edited, "row 05\ninserted line\n")
+			fmt.Fprintf(&edited, "row 05 edited\ninserted line\n")
 		case 18:
 			fmt.Fprintf(&edited, "row 18 edited\n")
 		default:
@@ -260,12 +263,18 @@ func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 		t.Fatalf("fixture wrong: the insertion did not shift the second change's lines (%+v)", hunks[1])
 	}
 
-	// The deletion of the replaced row 18 exists only on the old side:
-	// clicking it gives the old side the keyboard.
-	clickDiffLine(t, h, ui.RoleDeletion, "row 18", false)
+	// The deletion of the replaced row 5 exists only on the old side, ahead
+	// of the second change: clicking it gives the old side the keyboard, and
+	// the count and both buttons read it as inside the first change.
+	clickDiffLine(t, h, ui.RoleDeletion, "row 05", false)
 	if got := st.ActiveSide(); got != editor.DiffOld {
 		t.Fatalf("active side after clicking the deletion = %v, want the old side (%v)", got, editor.DiffOld)
 	}
+	if got, want := st.CursorPos().Line, hunks[0].OldStart; got != want {
+		t.Fatalf("caret line after clicking the deletion = %d, want the first change's old start %d", got, want)
+	}
+	requireDiffNavCounter(t, h, "1 / 2")
+	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘F8)")
 
 	// Next Change jumps in the old side's lines: the second change starts
 	// at the old line of row 18, not the new side's shifted line.
@@ -277,6 +286,19 @@ func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 	}
 	if got, want := st.CursorPos().Line, hunks[1].OldStart; got != want {
 		t.Fatalf("caret line after Next Change = %d, want the old side's hunk start %d (the new side's is %d)", got, want, hunks[1].NewStart)
+	}
+
+	// Previous Change steps back the same way, to the first change's start
+	// in the old side's lines.
+	requireDiffNavButton(t, h, "Previous Change", false, "Go to the previous change (⇧⌘F8)")
+	mustClick(t, h, "Previous Change")
+	h.ui.Frame()
+	requireDiffNavCounter(t, h, "1 / 2")
+	if got := st.ActiveSide(); got != editor.DiffOld {
+		t.Fatalf("active side after Previous Change = %v, want the old side (%v)", got, editor.DiffOld)
+	}
+	if got, want := st.CursorPos().Line, hunks[0].OldStart; got != want {
+		t.Fatalf("caret line after Previous Change = %d, want the first change's old start %d", got, want)
 	}
 }
 
