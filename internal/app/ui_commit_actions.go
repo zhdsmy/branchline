@@ -46,6 +46,11 @@ type commitActionsUIState struct {
 	resetWinFocused     bool
 	resetScaleKnown     bool
 	resetScale          float64
+
+	// readWindowState is an optional test seam returning the live window's
+	// keyboard focus and primary display scale. Production leaves it nil and
+	// queries a.win.IsFocused and mygo.Screen.PrimaryDisplay when a.win != nil.
+	readWindowState func() (focused bool, scale float64, ok bool)
 }
 
 // commitActionsUI returns the app's commit-action state, creating it on first
@@ -164,6 +169,9 @@ func (a *app) commitContextMenu(m *ui.Menu, cm git.Commit) {
 // when either has moved since.
 func (a *app) openResetModal(cm git.Commit) {
 	st := commitActionsUI(a)
+	if st.resetLive {
+		st.logResetClose("reopen")
+	}
 	snap := a.session.Snapshot()
 	cm.Parents = append([]string(nil), cm.Parents...)
 	st.resetOpen = true
@@ -326,14 +334,15 @@ func (a *app) resetHiddenWhy() string {
 }
 
 // noteResetDialogFrame runs once per frame at the end of the window's view
-// and writes the diagnostics only a whole frame can answer: whether the open
-// Reset dialog drew in it at all, and how the window's active state, its
-// keyboard focus and the primary display's scale moved while the dialog was
-// open. The dialog's drawing is the frame counter of the state: resetModal
-// increments it every frame it builds, so a frame that leaves the count as
-// the previous frame noted it drew no dialog.
+// and writes the diagnostics only a whole frame can answer: whether a
+// repository generation move closed an open dialog while History was not
+// drawn, whether the open Reset dialog drew in it at all, and how the
+// window's active state, its keyboard focus and the primary display's scale
+// moved while the dialog was open. The dialog's drawing is the frame counter
+// of the state: resetModal increments it every frame it builds, so a frame
+// that leaves the count as the previous frame noted it drew no dialog.
 func (a *app) noteResetDialogFrame(c *ui.Context) {
-	st := featureState(a, func() *commitActionsUIState { return &commitActionsUIState{} })
+	st := commitActionsUI(a)
 	if !st.resetOpen {
 		return
 	}
@@ -349,9 +358,9 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 	}
 
 	// The window's active state reads through the frame's context on every
-	// platform; the scale of the primary display asks mygo's screen module,
-	// which needs the running application — headless tests never have one,
-	// so it is only read for a live window. Either logs on change alone.
+	// platform; keyboard focus and primary display scale need the running
+	// application — headless tests have no native window unless they install
+	// readWindowState. Each logs on change alone.
 	if active := c.WindowActive(); !st.resetWinActiveKnown {
 		st.resetWinActiveKnown = true
 		st.resetWinActive = active
@@ -359,15 +368,25 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 		st.resetWinActive = active
 		diagLog("reset-dialog window", "active", strconv.FormatBool(active))
 	}
-	if a.win != nil {
-		if focused := a.win.IsFocused(); !st.resetWinFocusKnown {
+	var focused bool
+	var scale float64
+	var haveWin bool
+	if st.readWindowState != nil {
+		focused, scale, haveWin = st.readWindowState()
+	} else if a.win != nil {
+		focused = a.win.IsFocused()
+		scale = mygo.Screen.PrimaryDisplay().ScaleFactor
+		haveWin = true
+	}
+	if haveWin {
+		if !st.resetWinFocusKnown {
 			st.resetWinFocusKnown = true
 			st.resetWinFocused = focused
 		} else if focused != st.resetWinFocused {
 			st.resetWinFocused = focused
 			diagLog("reset-dialog window", "focused", strconv.FormatBool(focused))
 		}
-		if scale := mygo.Screen.PrimaryDisplay().ScaleFactor; !st.resetScaleKnown {
+		if !st.resetScaleKnown {
 			st.resetScaleKnown = true
 			st.resetScale = scale
 		} else if scale != st.resetScale {

@@ -287,9 +287,17 @@ func Run() error {
 	if err != nil {
 		return err
 	}
+	if !mygo.App.RequestSingleInstanceLock() {
+		if dataDirOverridden {
+			return errDataDirSingleInstance(dataDir)
+		}
+		return nil
+	}
 	// The diagnostics log lives in the logs directory — inside the data
-	// directory when one is configured — and starts writing here: a test or
-	// library caller that never runs this line leaves logging off entirely.
+	// directory when one is configured — and starts writing once this process
+	// owns the single-instance lock: a rejected second launch leaves the live
+	// instance's log untouched, and a test or library caller that never runs
+	// this line leaves logging off entirely.
 	if logs, logErr := mygo.App.Path(mygo.PathLogs); logErr == nil {
 		setDiagLogDir(logs)
 		datadir := "default"
@@ -297,12 +305,6 @@ func Run() error {
 			datadir = "override"
 		}
 		diagLog("start", "pid", strconv.Itoa(os.Getpid()), "datadir", datadir)
-	}
-	if !mygo.App.RequestSingleInstanceLock() {
-		if dataDirOverridden {
-			return errDataDirSingleInstance(dataDir)
-		}
-		return nil
 	}
 	var mainApp *app
 	menubar := appMenuBar(func() *app { return mainApp })

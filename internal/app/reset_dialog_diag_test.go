@@ -351,3 +351,174 @@ func TestResetDialogDiagLineStaysWhole(t *testing.T) {
 		}
 	}
 }
+
+// While the Reset dialog is open, changes of window active state, keyboard
+// focus and primary display scale each write one line on transition and
+// nothing on steady frames; once the dialog closes, later changes log nothing.
+func TestResetDialogDiagWindowActiveFocusAndScale(t *testing.T) {
+	h, dir, c1 := setupResetDiagFixture(t, "reset-diag-win")
+
+	focused := true
+	scale := 1.0
+	commitActionsUI(h.app).readWindowState = func() (bool, float64, bool) {
+		return focused, scale, true
+	}
+
+	openResetModalOnMain(t, h, c1, "add f v1")
+	// Steady frames after the baseline capture write neither window nor scale lines.
+	h.ui.Frame()
+	h.ui.Frame()
+	text := readDiagLog(t, dir)
+	wantDiagEventCount(t, text, "reset-dialog window", 0)
+	wantDiagEventCount(t, text, "reset-dialog scale", 0)
+
+	// Window active state toggles through the tester: one line per transition.
+	h.ui.SetWindowActive(false)
+	h.ui.Frame()
+	h.ui.Frame()
+	h.ui.SetWindowActive(true)
+	h.ui.Frame()
+	h.ui.Frame()
+
+	// Keyboard focus and primary display scale toggle through the probe seam:
+	// steady frames repeat nothing, and scale logs both from and to values.
+	focused = false
+	h.ui.Frame()
+	h.ui.Frame()
+	focused = true
+	h.ui.Frame()
+
+	scale = 2.0
+	h.ui.Frame()
+	h.ui.Frame()
+	scale = 1.0
+	h.ui.Frame()
+
+	text = readDiagLog(t, dir)
+	winLines := wantDiagEventCount(t, text, "reset-dialog window", 4)
+	wantDiagKV(t, winLines[0], "active", "false")
+	wantDiagKV(t, winLines[1], "active", "true")
+	wantDiagKV(t, winLines[2], "focused", "false")
+	wantDiagKV(t, winLines[3], "focused", "true")
+	scaleLines := wantDiagEventCount(t, text, "reset-dialog scale", 2)
+	wantDiagKV(t, scaleLines[0], "from", "1")
+	wantDiagKV(t, scaleLines[0], "to", "2")
+	wantDiagKV(t, scaleLines[1], "from", "2")
+	wantDiagKV(t, scaleLines[1], "to", "1")
+
+	// Closing the dialog stops window and scale logging immediately.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+	h.ui.SetWindowActive(false)
+	focused = false
+	scale = 2.0
+	h.ui.Frame()
+
+	text = readDiagLog(t, dir)
+	wantDiagEventCount(t, text, "reset-dialog close", 1)
+	wantDiagEventCount(t, text, "reset-dialog window", 4)
+	wantDiagEventCount(t, text, "reset-dialog scale", 2)
+}
+
+// A repository generation change closes an open Reset dialog on the very next
+// frame even when History is not being drawn — whether the dialog was hidden
+// on Local Changes or the repository itself was closed — without writing a
+// spurious hidden line.
+func TestResetDialogDiagGenerationWhileHiddenAndClosed(t *testing.T) {
+	// Switching repositories while hidden on Local Changes logs close on that
+	// frame without waiting for a return to History.
+	repoA := newGitRepo(t, "reset-diag-gen-hidden-a")
+	repoA.CommitFile("base.txt", "base\n", "base commit")
+	c1 := repoA.CommitFile("f.txt", "v1\n", "add f v1")
+	repoB := newGitRepo(t, "reset-diag-gen-hidden-b")
+	repoB.CommitFile("b.txt", "b\n", "commit in beta")
+
+	dir := t.TempDir()
+	useDiagLogDir(t, dir)
+	h := newTestApp(t, repoB.StoreRepo())
+	openHistoryPage(t, h, repoA.StoreRepo())
+
+	genAtOpen := h.app.session.Generation()
+	openResetModalOnMain(t, h, c1, "add f v1")
+	h.app.open(route{page: pageChanges})
+	h.ui.Frame()
+
+	saved, ok := h.store.Get(h.store.Repos()[0].ID)
+	if !ok {
+		t.Fatal("seeded repository missing from the store")
+	}
+	h.app.openRepo(saved)
+	genAfterSwitch := h.app.session.Generation()
+	h.ui.Frame()
+	h.drain()
+
+	text := readDiagLog(t, dir)
+	wantDiagEventCount(t, text, "reset-dialog hidden", 1)
+	closeLines := wantDiagEventCount(t, text, "reset-dialog close", 1)
+	wantDiagKV(t, closeLines[0], "reason", "generation")
+	wantDiagKV(t, closeLines[0], "from", strconv.FormatUint(genAtOpen, 10))
+	wantDiagKV(t, closeLines[0], "to", strconv.FormatUint(genAfterSwitch, 10))
+
+	// Closing the open repository while the Reset dialog is up logs
+	// reason=generation immediately and never misclassifies it as hidden.
+	h2, dir2, c2 := setupResetDiagFixture(t, "reset-diag-gen-close")
+	genBeforeClose := h2.app.session.Generation()
+	openResetModalOnMain(t, h2, c2, "add f v1")
+	h2.app.session.Close()
+	genAfterClose := h2.app.session.Generation()
+	h2.ui.Frame()
+
+	text2 := readDiagLog(t, dir2)
+	wantDiagEventCount(t, text2, "reset-dialog hidden", 0)
+	closeLines2 := wantDiagEventCount(t, text2, "reset-dialog close", 1)
+	wantDiagKV(t, closeLines2[0], "reason", "generation")
+	wantDiagKV(t, closeLines2[0], "from", strconv.FormatUint(genBeforeClose, 10))
+	wantDiagKV(t, closeLines2[0], "to", strconv.FormatUint(genAfterClose, 10))
+}
+
+// An early return from submitReset leaves the dialog open without logging a
+// close; reopening the Reset dialog while an opening is still live closes the
+// previous opening with reason=reopen before logging the new open, so every
+// opening pairs with exactly one close.
+func TestResetDialogDiagSubmitEarlyReturnAndReopen(t *testing.T) {
+	h, dir, c1 := setupResetDiagFixture(t, "reset-diag-edge")
+
+	openResetModalOnMain(t, h, c1, "add f v1")
+	if err := h.ui.Click("Hard"); err != nil {
+		t.Fatalf("click Hard radio: %v", err)
+	}
+	h.ui.Frame()
+	// Both clicking the disabled button and calling the inner guard return
+	// early without closing the dialog or writing a close line.
+	if err := h.ui.Click("Confirm Reset"); err != nil {
+		t.Fatalf("click disabled Confirm Reset: %v", err)
+	}
+	h.ui.Frame()
+	h.app.submitReset()
+	h.ui.Frame()
+
+	text := readDiagLog(t, dir)
+	wantDiagEventCount(t, text, "reset-dialog open", 1)
+	wantDiagEventCount(t, text, "reset-dialog close", 0)
+
+	// Reopening while live closes the first opening with reason=reopen and
+	// starts a second opening that Cancel then closes with reason=cancel.
+	commits := h.app.session.Snapshot().Commits
+	if len(commits) == 0 {
+		t.Fatal("fixture has no commits to reopen against")
+	}
+	h.app.openResetModal(commits[0])
+	h.ui.Frame()
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+
+	text = readDiagLog(t, dir)
+	wantDiagEventCount(t, text, "reset-dialog open", 2)
+	closeLines := wantDiagEventCount(t, text, "reset-dialog close", 2)
+	wantDiagKV(t, closeLines[0], "reason", "reopen")
+	wantDiagKV(t, closeLines[1], "reason", "cancel")
+}

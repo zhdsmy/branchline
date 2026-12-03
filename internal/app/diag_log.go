@@ -54,6 +54,12 @@ func diagLogValue(v string) string {
 // the line silently: diagnostics must never surface as an error, a dialog or
 // a stalled UI.
 func diagLog(event string, kv ...string) {
+	diagLogMu.Lock()
+	defer diagLogMu.Unlock()
+	if diagLogDir == "" {
+		return
+	}
+
 	var line strings.Builder
 	line.WriteString(time.Now().UTC().Format("2006-01-02T15:04:05.000Z"))
 	line.WriteByte(' ')
@@ -66,11 +72,6 @@ func diagLog(event string, kv ...string) {
 	}
 	line.WriteByte('\n')
 
-	diagLogMu.Lock()
-	defer diagLogMu.Unlock()
-	if diagLogDir == "" {
-		return
-	}
 	path := filepath.Join(diagLogDir, "diagnostics.log")
 	if info, err := os.Stat(path); err == nil && info.Size() >= diagLogMaxSize {
 		rotated := path + ".1"
