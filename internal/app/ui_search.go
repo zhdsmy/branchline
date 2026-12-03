@@ -794,7 +794,17 @@ func (a *app) showSelectedResultInHistory() {
 func (a *app) showSearchResultInHistory(cm git.Commit) {
 	st := a.searchUI()
 	st.open = false
-	st.pendingRevealHash = cm.Hash
+	a.pendingHistoryReveal(cm.Hash)
+}
+
+// pendingHistoryReveal records the commit a cross-page reveal locates in the
+// history graph: applyPendingHistoryReveal grows the loaded history one page
+// at a time until the commit shows, the cap is reached or the user chooses a
+// row herself. Quick Launch's branch choices record their target through the
+// same path.
+func (a *app) pendingHistoryReveal(hash string) {
+	st := a.searchUI()
+	st.pendingRevealHash = hash
 	st.pendingRevealGen = a.session.Generation()
 	st.pendingRevealSteps = 0
 }

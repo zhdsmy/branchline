@@ -216,7 +216,7 @@ func TestScanReposEntriesMenuBarAndSwitcher(t *testing.T) {
 	assertMenuGateDisabled(t, rig)
 
 	escapeCloses(t, h, func() bool { return !scanReposStateOf(h).open })
-	for _, id := range []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories} {
+	for _, id := range []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories, menuIDQuickLaunch} {
 		if !rig.states[id] {
 			t.Errorf("File item %q not enabled again after the scan dialog closed", id)
 		}

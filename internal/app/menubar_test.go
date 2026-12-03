@@ -152,6 +152,7 @@ var menuBarSpec = []struct {
 		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
 		{menuIDAddSSHRepository, "Add SSH Repository…", ""},
 		{menuIDScanRepositories, "Scan for Repositories…", ""},
+		{menuIDQuickLaunch, "Quick Launch…", "CmdOrCtrl+P"},
 	}},
 	{menu: "Edit", items: nil},
 	{menu: "View", items: []menuSpecItem{

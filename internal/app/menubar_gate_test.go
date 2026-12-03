@@ -226,14 +226,14 @@ func TestMenuBarGateSettingsWindowDialogDoesNotCount(t *testing.T) {
 	}
 }
 
-// Without a repository the File menu's five entries are enabled, the Clone
+// Without a repository the File menu's six entries are enabled, the Clone
 // dialog opening disables them, and closing it enables them again.
 func TestMenuBarGateFileItemsWithoutRepository(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
 	h.ui.Frame()
 
-	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories}
+	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories, menuIDQuickLaunch}
 	for _, id := range fileItems {
 		if !rig.states[id] {
 			t.Fatalf("item %q not enabled without a repository before any dialog", id)
