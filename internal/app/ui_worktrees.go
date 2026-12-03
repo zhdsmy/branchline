@@ -201,6 +201,7 @@ func (a *app) worktreeSidebarServices(c *ui.Context) {
 		st.hasClipboard = false
 	}
 	a.removeWorktreeDialog(c)
+	a.worktreeNewDialog(c)
 }
 
 // removeWorktreeDialog is the confirmation of the only path deleting a

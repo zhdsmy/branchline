@@ -112,6 +112,7 @@ func TestRemoteBranchPullIntoMergeAndUpToDateToast(t *testing.T) {
 		"-",
 		"New Branch…",
 		"New Tag…",
+		"New Worktree…",
 		"-",
 		"Delete 'origin/feature'…",
 		"-",

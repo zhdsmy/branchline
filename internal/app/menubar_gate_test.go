@@ -29,6 +29,7 @@ var menuGateIDs = []string{
 	menuIDQuickStash,
 	menuIDNewBranch,
 	menuIDNewTag,
+	menuIDNewWorktree,
 	menuIDApplyPatch,
 	menuIDShowInFinder,
 	menuIDOpenInTerminal,
