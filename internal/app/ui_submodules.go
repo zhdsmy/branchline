@@ -339,6 +339,9 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 		if all {
 			targetPaths = live
 		}
+		if len(targetPaths) == 0 {
+			return submoduleUpdatePlan{}, fmt.Errorf("the repository records no submodules anymore, so nothing was updated; review the repository and open the menu again")
+		}
 		for _, p := range targetPaths {
 			if !liveSet[p] {
 				return submoduleUpdatePlan{}, fmt.Errorf("the submodule %s is no longer recorded in .gitmodules; review the repository and open the menu again", p)

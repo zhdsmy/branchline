@@ -6,7 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// menuGateIDs are the twenty-three menu items the dialog gate of the main
+// menuGateIDs are the twenty-four menu items the dialog gate of the main
 // window manages: the File menu's five entries, the View menu's page items
 // and Refresh, and the whole Repository menu. Settings… and the platform's
 // own items are not among them.
@@ -30,6 +30,7 @@ var menuGateIDs = []string{
 	menuIDNewBranch,
 	menuIDNewTag,
 	menuIDApplyPatch,
+	menuIDUpdateSubmodules,
 	menuIDShowInFinder,
 	menuIDOpenInTerminal,
 	menuIDOpenInEditor,
@@ -92,7 +93,7 @@ func escapeCloses(t *testing.T, h *testHarness, closed func() bool) {
 }
 
 // A dialog the window itself opens — here the toolbar's Push dialog —
-// disables the twenty-three managed menu items in the rig's applied states while
+// disables the twenty-four managed menu items in the rig's applied states while
 // leaving Settings… alone, the clicks of Fetch…, New Branch… and Clone…
 // open nothing on top of it, a Quick Fetch starts no git command, and once
 // Escape closes the dialog every item returns to exactly the state it had
@@ -285,9 +286,11 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	repo := newGitRepo(t, "menugate-apply")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
 	repo.AddBareRemote("origin")
-	// A working-tree change keeps Quick Stash enabled, so every managed
-	// item is enabled at rest and each cycle flips all twenty-three.
+	// A working-tree change keeps Quick Stash enabled and a recorded
+	// submodule keeps Update Submodules enabled, so every managed item is
+	// enabled at rest and each cycle flips all twenty-four.
 	repo.WriteFile("a.txt", "one\ntwo\n")
+	repo.WriteFile(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
 
 	h := newTestApp(t)
 	rig := installMenuBar(h)

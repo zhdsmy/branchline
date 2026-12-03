@@ -170,6 +170,7 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		{menuIDNewBranch, "New Branch…", "Shift+CmdOrCtrl+B"},
 		{menuIDNewTag, "New Tag…", "Shift+CmdOrCtrl+G"},
 		{menuIDApplyPatch, "Apply Patch…", ""},
+		{menuIDUpdateSubmodules, "Update Submodules", ""},
 		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
 		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
 	}

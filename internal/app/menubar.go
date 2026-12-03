@@ -30,6 +30,7 @@ const (
 	menuIDNewBranch          = "menu.repository.new-branch"
 	menuIDNewTag             = "menu.repository.new-tag"
 	menuIDApplyPatch         = "menu.repository.apply-patch"
+	menuIDUpdateSubmodules   = "menu.repository.update-submodules"
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
@@ -185,6 +186,11 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 					a.startPatchPicking()
 				}
 			})},
+			{ID: menuIDUpdateSubmodules, Label: "Update Submodules", Click: click(func(a *app) {
+				if a.menuUpdateSubmodulesEnabled() {
+					a.startSubmoduleUpdate(nil, true)
+				}
+			})},
 			mygo.Separator(),
 			{ID: menuIDShowInFinder, Label: "Show in Finder", Accelerator: "Ctrl+CmdOrCtrl+O", Click: click(func(a *app) {
 				a.showActiveInFinder()
@@ -255,6 +261,16 @@ func (a *app) menuOpenInEditorEnabled() bool {
 	return a.session.HasRepo() && a.session.Meta().Kind != store.SSH
 }
 
+// menuUpdateSubmodulesEnabled is the enabled condition of the Update
+// Submodules menu item: the repository records submodules and no operation
+// is in flight. The click mirrors the condition, so a click arriving before
+// the per-frame update — or through an acceleratorless click of a disabled
+// item — cannot start the update either; the worker re-reads the submodule
+// list before running either way.
+func (a *app) menuUpdateSubmodulesEnabled() bool {
+	return a.session.HasRepo() && !a.session.Busy() && len(a.session.Snapshot().Submodules) > 0
+}
+
 // menuBarEnabledStates computes the enabled state of every menu item the
 // menu bar manages. The state follows the repository first: the six sync
 // items share the toolbar's condition, New Branch… and New Tag… share the
@@ -294,6 +310,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDNewBranch:          createOK,
 		menuIDNewTag:             createOK,
 		menuIDApplyPatch:         hasRepo,
+		menuIDUpdateSubmodules:   a.menuUpdateSubmodulesEnabled(),
 		menuIDShowInFinder:       hasRepo,
 		menuIDOpenInTerminal:     hasRepo,
 		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
