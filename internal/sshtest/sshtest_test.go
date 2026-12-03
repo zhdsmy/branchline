@@ -149,6 +149,86 @@ func TestLoopbackLifecycleAndCleanup(t *testing.T) {
 	}
 }
 
+// TestLoopbackWithServerEnv verifies that WithServerEnv passes environment
+// variables (including values with spaces and isolated GIT_CONFIG_GLOBAL) into
+// loopback SSH sessions for both the default key and generated keys, while
+// leaving default StartLoopback calls without PermitUserEnvironment.
+func TestLoopbackWithServerEnv(t *testing.T) {
+	cfgDir := filepath.Join(t.TempDir(), "server config")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	serverGitConf := filepath.Join(cfgDir, "gitconfig")
+	if err := os.WriteFile(serverGitConf, []byte("[user]\n\tname = Isolated Server\n\temail = isolated@example.com\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := StartLoopback(t,
+		WithServerEnv("BRANCHLINE_SERVER_GREETING", "hello world"),
+		WithServerEnv("GIT_CONFIG_GLOBAL", serverGitConf),
+		WithServerEnv("GIT_CONFIG_NOSYSTEM", "1"),
+	)
+
+	if got := srv.RunShell(t, `printf '%s|%s' "$BRANCHLINE_SERVER_GREETING" "$GIT_CONFIG_GLOBAL"`); got != "hello world|"+serverGitConf {
+		t.Fatalf("server session env = %q, want %q", got, "hello world|"+serverGitConf)
+	}
+
+	// A git repository opened without NoGlobalConfig sees the isolated server
+	// global config rather than the user's real ~/.gitconfig.
+	dir := srv.InitRepo(t, "env-check")
+	ex := srv.Executor(t, dir)
+	ex.NoGlobalConfig = false
+	id, err := git.New(ex).GlobalIdentity()
+	if err != nil {
+		t.Fatalf("GlobalIdentity over loopback with server env: %v", err)
+	}
+	if id.Name != "Isolated Server" || id.Email != "isolated@example.com" {
+		t.Fatalf("server GlobalIdentity = %+v, want Isolated Server <isolated@example.com>", id)
+	}
+
+	// A key added through GenerateKey inherits the same server environment.
+	extraKey := srv.GenerateKey(t, "extra", "")
+	extraEx := srv.Executor(t, dir)
+	extraEx.Identity = extraKey
+	extraEx.NoGlobalConfig = false
+	extraID, err := git.New(extraEx).GlobalIdentity()
+	if err != nil {
+		t.Fatalf("GlobalIdentity with generated key: %v", err)
+	}
+	if extraID.Name != "Isolated Server" || extraID.Email != "isolated@example.com" {
+		t.Fatalf("generated-key GlobalIdentity = %+v, want Isolated Server <isolated@example.com>", extraID)
+	}
+
+	// Without WithServerEnv, PermitUserEnvironment is omitted from sshd_config.
+	plain := StartLoopback(t)
+	sshdCfg, err := os.ReadFile(filepath.Join(plain.baseDir, "sshd_config"))
+	if err != nil {
+		t.Fatalf("read plain sshd_config: %v", err)
+	}
+	if strings.Contains(string(sshdCfg), "PermitUserEnvironment") {
+		t.Fatalf("plain loopback sshd_config unexpectedly enables PermitUserEnvironment:\n%s", sshdCfg)
+	}
+
+	// Invalid names or control characters in values fail fast.
+	for _, tc := range []struct {
+		name string
+		opt  LoopbackOption
+	}{
+		{"bad-key", WithServerEnv("BAD=KEY", "v")},
+		{"empty-key", WithServerEnv("", "v")},
+		{"newline-val", WithServerEnv("OK_KEY", "a\nb")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := runWithStubTB(t, func(tb testing.TB) {
+				startLoopback(tb, defaultLoopbackDeps(), tc.opt)
+			})
+			if !res.failed {
+				t.Fatalf("expected %s to fail, got skipped=%v failed=%v msg=%q", tc.name, res.skipped, res.failed, res.message)
+			}
+		})
+	}
+}
+
 // TestLoopbackParallelInstances verifies that two loopback sshd instances can
 // start, run independent Git operations, and clean up in parallel without
 // port, key, or ControlMaster collisions.

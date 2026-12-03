@@ -238,8 +238,11 @@ func TestRepoSettingsOpenReadsLocalValuesAndGlobalPlaceholders(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("[core]\n\tbare = false\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	h.app.closeRepoSettingsDialog()
+	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()
+	if repoSettingsUI(h.app).open {
+		t.Fatal("Escape did not close the dialog")
+	}
 	clickMenuItem(t, installMenuBar(h), menuIDRepoSettings)
 	h.ui.Frame()
 	h.drain()
@@ -248,6 +251,62 @@ func TestRepoSettingsOpenReadsLocalValuesAndGlobalPlaceholders(t *testing.T) {
 	}
 	if field := repoSettingsField(t, h, "Repository user email"); field.Placeholder != "Not set" {
 		t.Fatalf("email placeholder without a global key = %q, want %q", field.Placeholder, "Not set")
+	}
+}
+
+// A global identity read failure (for example git exiting 128 when neither
+// HOME nor GIT_CONFIG_GLOBAL is set) only turns the placeholders into "Not
+// set" and never blocks reading or saving the repository's own commit
+// identity.
+func TestRepoSettingsGlobalReadFailureAllowsSave(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rps-global-err")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "--unset", "user.name")
+	repo.Git("config", "--unset", "user.email")
+
+	h := openChangesHarness(t, repo)
+	// Unset HOME, XDG_CONFIG_HOME and GIT_CONFIG_GLOBAL after loading the
+	// repository so git config --global fails (exit 128: $HOME not set) while
+	// git config --local still succeeds; isolatedPrefsGitConfig's t.Setenv
+	// restores HOME and GIT_CONFIG_GLOBAL on cleanup.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL"} {
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	st := repoSettingsUI(h.app)
+	if st.globalErr == nil {
+		t.Fatal("fixture did not produce a global identity read failure")
+	}
+	if st.readErr != "" {
+		t.Fatalf("global read failure surfaced as a repository read error: %q", st.readErr)
+	}
+	if field := repoSettingsField(t, h, "Repository user name"); field.Disabled || field.Placeholder != "Not set" {
+		t.Fatalf("name field = placeholder %q disabled=%v, want enabled with Not set", field.Placeholder, field.Disabled)
+	}
+	if field := repoSettingsField(t, h, "Repository user email"); field.Disabled || field.Placeholder != "Not set" {
+		t.Fatalf("email field = placeholder %q disabled=%v, want enabled with Not set", field.Placeholder, field.Disabled)
+	}
+
+	typeInRepoSettingsField(t, h, "Repository user name", "Local Works")
+	typeInRepoSettingsField(t, h, "Repository user email", "local.works@example.com")
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("dialog stayed open after save with failed global read; texts=%q", h.ui.Texts())
+	}
+	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.name")); got != "Local Works" {
+		t.Fatalf("local user.name = %q, want Local Works", got)
+	}
+	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.email")); got != "local.works@example.com" {
+		t.Fatalf("local user.email = %q, want local.works@example.com", got)
 	}
 }
 
@@ -278,6 +337,12 @@ func TestRepoSettingsSaveWritesLocalIdentityAndCommitUsesIt(t *testing.T) {
 
 	if repoSettingsUI(h.app).open {
 		t.Fatalf("the dialog stayed open after a successful save; texts=%q", h.ui.Texts())
+	}
+	if h.app.toast != "" {
+		t.Fatalf("successful save unexpectedly showed toast %q", h.app.toast)
+	}
+	if got := len(activityEntries(h)); got != 0 {
+		t.Fatalf("save recorded %d Activity entries, want 0", got)
 	}
 	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.name")); got != "Repo Author" {
 		t.Fatalf("local user.name = %q, want Repo Author", got)
@@ -586,8 +651,13 @@ func TestRepoSettingsSwitchDuringReadClosesDialog(t *testing.T) {
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
 
+	rig := installMenuBar(h)
 	h.queue.PauseWorkers()
-	h.app.openRepoSettingsDialog()
+	clickMenuItem(t, rig, menuIDRepoSettings)
+	h.ui.Frame()
+	if !repoSettingsUI(h.app).open {
+		t.Fatalf("Repository Settings… did not open the dialog; texts=%q", h.ui.Texts())
+	}
 	readWorker := h.queue.WaitWorker(t)
 
 	// Switch repositories before the read finishes.
@@ -629,6 +699,25 @@ func TestRepoSettingsSwitchDuringSaveKeepsWriteOnOriginal(t *testing.T) {
 	h.queue.PauseWorkers()
 	mustClick(t, h, "Save Repository Settings")
 	saveWorker := h.queue.WaitWorker(t)
+
+	// While the save runs, the controls are disabled, the session is not busy,
+	// and no Activity entry is opened.
+	h.ui.Frame()
+	if h.app.session.Busy() {
+		t.Fatal("saving repository identity made the session busy")
+	}
+	if got := len(activityEntries(h)); got != 0 {
+		t.Fatalf("saving repository identity opened %d Activity entries, want 0", got)
+	}
+	if field := repoSettingsField(t, h, "Repository user name"); !field.Disabled {
+		t.Fatal("name input is editable while saving")
+	}
+	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
+		t.Fatal("Save is enabled while saving")
+	}
+	if cancelBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || !cancelBtn.Disabled {
+		t.Fatalf("Cancel button while saving = ok:%v disabled:%v, want disabled", ok, cancelBtn.Disabled)
+	}
 
 	// Switch repositories while the write is parked, then let it go.
 	h.queue.ResumeWorkers()

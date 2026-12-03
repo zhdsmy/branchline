@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -63,19 +64,97 @@ func lookUpTool(name string, candidates ...string) (string, error) {
 	return "", fmt.Errorf("%s not found on PATH or standard paths", name)
 }
 
+// LoopbackOption configures a loopback sshd started by StartLoopback.
+type LoopbackOption func(*loopbackConfig)
+
+type loopbackConfig struct {
+	serverEnv map[string]string
+}
+
+// WithServerEnv sets an environment variable for every SSH session accepted by
+// the loopback sshd, using PermitUserEnvironment and the authorized_keys
+// environment option. When no server environment is configured, sshd_config
+// and authorized_keys are unchanged.
+func WithServerEnv(key, value string) LoopbackOption {
+	return func(c *loopbackConfig) {
+		if c.serverEnv == nil {
+			c.serverEnv = make(map[string]string)
+		}
+		c.serverEnv[key] = value
+	}
+}
+
+var loopbackAuthKeyOptions = struct {
+	mu     sync.Mutex
+	byPath map[string]string
+}{byPath: make(map[string]string)}
+
+func isValidEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlpha := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isAlpha {
+			return false
+		}
+		if i > 0 && !isAlpha && !isDigit {
+			return false
+		}
+	}
+	return true
+}
+
+func formatAuthKeyEnvOptions(env map[string]string) (string, error) {
+	if len(env) == 0 {
+		return "", nil
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if !isValidEnvName(k) {
+			return "", fmt.Errorf("invalid server environment variable name %q", k)
+		}
+		v := env[k]
+		if strings.ContainsAny(v, "\r\n\x00") {
+			return "", fmt.Errorf("server environment variable %q value contains control characters", k)
+		}
+		escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(k + "=" + v)
+		parts = append(parts, `environment="`+escaped+`"`)
+	}
+	return strings.Join(parts, ",") + " ", nil
+}
+
 // StartLoopback starts a disposable sshd listening on a free port of 127.0.0.1
 // with fresh Ed25519 host and user keys and fully isolated SSH configuration
 // (never reading or modifying ~/.ssh or ssh-agent).
 //
 // If sshd cannot be started on this machine, StartLoopback calls t.Skip with
 // the reason by default, or t.Fatal when BRANCHLINE_REQUIRE_SSH=1 is set.
-func StartLoopback(t testing.TB) *Target {
+func StartLoopback(t testing.TB, opts ...LoopbackOption) *Target {
 	t.Helper()
-	return startLoopback(t, defaultLoopbackDeps())
+	return startLoopback(t, defaultLoopbackDeps(), opts...)
 }
 
-func startLoopback(t testing.TB, deps loopbackDeps) *Target {
+func startLoopback(t testing.TB, deps loopbackDeps, opts ...LoopbackOption) *Target {
 	t.Helper()
+
+	var cfg loopbackConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
+	authKeyPrefix, err := formatAuthKeyEnvOptions(cfg.serverEnv)
+	if err != nil {
+		t.Fatalf("sshtest StartLoopback: %v", err)
+	}
 
 	requireSSH := isEnvTrue(EnvRequireSSH)
 	skipOrFail := func(format string, args ...any) {
@@ -141,7 +220,11 @@ func startLoopback(t testing.TB, deps loopbackDeps) *Target {
 		t.Fatalf("read user public key: %v", err)
 	}
 	authKeys := filepath.Join(baseDir, "authorized_keys")
-	if err := os.WriteFile(authKeys, userPub, 0o600); err != nil {
+	authKeysContent := userPub
+	if authKeyPrefix != "" {
+		authKeysContent = []byte(authKeyPrefix + strings.TrimSpace(string(userPub)) + "\n")
+	}
+	if err := os.WriteFile(authKeys, authKeysContent, 0o600); err != nil {
 		t.Fatalf("write authorized_keys: %v", err)
 	}
 
@@ -229,6 +312,9 @@ func startLoopback(t testing.TB, deps loopbackDeps) *Target {
 		}
 		if sshdSupportsPerSourcePenalties(sshdBin, hostKey) {
 			serverLines = append(serverLines, "PerSourcePenalties no")
+		}
+		if authKeyPrefix != "" {
+			serverLines = append(serverLines, "PermitUserEnvironment yes")
 		}
 		serverLines = append(serverLines, "")
 		serverCfg := strings.Join(serverLines, "\n")
@@ -327,7 +413,18 @@ func startLoopback(t testing.TB, deps loopbackDeps) *Target {
 			continue
 		}
 
+		if authKeyPrefix != "" {
+			loopbackAuthKeyOptions.mu.Lock()
+			loopbackAuthKeyOptions.byPath[authKeys] = authKeyPrefix
+			loopbackAuthKeyOptions.mu.Unlock()
+		}
+
 		t.Cleanup(func() {
+			if authKeyPrefix != "" {
+				loopbackAuthKeyOptions.mu.Lock()
+				delete(loopbackAuthKeyOptions.byPath, authKeys)
+				loopbackAuthKeyOptions.mu.Unlock()
+			}
 			if err := target.close(); err != nil {
 				t.Errorf("sshtest loopback cleanup: %v", err)
 			}
@@ -352,11 +449,14 @@ func (s *Target) AddAuthorizedKey(t testing.TB, pubKey []byte) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	loopbackAuthKeyOptions.mu.Lock()
+	prefix := loopbackAuthKeyOptions.byPath[s.authorizedKeys]
+	loopbackAuthKeyOptions.mu.Unlock()
 	f, err := os.OpenFile(s.authorizedKeys, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatalf("open authorized_keys: %v", err)
 	}
-	_, writeErr := f.WriteString(line + "\n")
+	_, writeErr := f.WriteString(prefix + line + "\n")
 	closeErr := f.Close()
 	if writeErr != nil {
 		t.Fatalf("append authorized_keys: %v", writeErr)

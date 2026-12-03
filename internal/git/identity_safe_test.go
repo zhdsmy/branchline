@@ -1101,3 +1101,109 @@ func TestLocalIdentitySafeExit1WithStderrRefuses(t *testing.T) {
 		}
 	}
 }
+
+// LocalIdentityStrict and SafeSetLocalIdentity work across repository
+// boundaries: an unborn HEAD with no commits yet, a detached HEAD, a
+// repository path containing spaces and non-ASCII characters, and non-ASCII
+// identity values.
+func TestLocalIdentitySafeBoundaries(t *testing.T) {
+	t.Run("unborn HEAD", func(t *testing.T) {
+		isolatedGlobalConfig(t)
+		dir := localConfigRepo(t)
+		// Confirm HEAD is unborn before reading or writing.
+		cmd := exec.Command("git", "-C", dir, "rev-parse", "--verify", "HEAD")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			t.Fatalf("expected unborn HEAD, got %q", out)
+		}
+		r := identityTestRepo(dir)
+		live, err := r.LocalIdentityStrict()
+		if err != nil || live != (Identity{}) {
+			t.Fatalf("unborn local identity = %+v, %v; want empty", live, err)
+		}
+		want := Identity{Name: "Unborn Author", Email: "unborn@example.com"}
+		if err := r.SafeSetLocalIdentity(want, live, nil); err != nil {
+			t.Fatalf("write on unborn repo: %v", err)
+		}
+		got, err := r.LocalIdentityStrict()
+		if err != nil || got != want {
+			t.Fatalf("read back on unborn repo = %+v, %v; want %+v", got, err, want)
+		}
+		name, email := commitInRepo(t, dir, "first")
+		if name != want.Name || email != want.Email {
+			t.Fatalf("first commit author = %q <%q>, want %q <%q>", name, email, want.Name, want.Email)
+		}
+	})
+
+	t.Run("detached HEAD", func(t *testing.T) {
+		isolatedGlobalConfig(t)
+		dir := localConfigRepo(t)
+		runGitCLI(t, dir, "config", "--local", "user.name", "Seed")
+		runGitCLI(t, dir, "config", "--local", "user.email", "seed@example.com")
+		commitInRepo(t, dir, "seed")
+		runGitCLI(t, dir, "checkout", "-q", "--detach", "HEAD")
+
+		r := identityTestRepo(dir)
+		live, err := r.LocalIdentityStrict()
+		if err != nil || live != (Identity{Name: "Seed", Email: "seed@example.com"}) {
+			t.Fatalf("detached local identity = %+v, %v", live, err)
+		}
+		want := Identity{Name: "Detached Author", Email: "detached@example.com"}
+		if err := r.SafeSetLocalIdentity(want, live, nil); err != nil {
+			t.Fatalf("write on detached HEAD: %v", err)
+		}
+		got, err := r.LocalIdentityStrict()
+		if err != nil || got != want {
+			t.Fatalf("read back on detached HEAD = %+v, %v; want %+v", got, err, want)
+		}
+		name, email := commitInRepo(t, dir, "detached")
+		if name != want.Name || email != want.Email {
+			t.Fatalf("detached commit author = %q <%q>, want %q <%q>", name, email, want.Name, want.Email)
+		}
+	})
+
+	t.Run("path with spaces and non-ASCII", func(t *testing.T) {
+		isolatedGlobalConfig(t)
+		dir := filepath.Join(t.TempDir(), "my repo café 日本語")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitCLI(t, dir, "init", "-q", "-b", "main")
+		r := identityTestRepo(dir)
+
+		live, err := r.LocalIdentityStrict()
+		if err != nil || live != (Identity{}) {
+			t.Fatalf("initial identity in non-ASCII path = %+v, %v; want empty", live, err)
+		}
+		want := Identity{Name: "Path Author", Email: "path@example.com"}
+		if err := r.SafeSetLocalIdentity(want, live, nil); err != nil {
+			t.Fatalf("write in non-ASCII path: %v", err)
+		}
+		got, err := r.LocalIdentityStrict()
+		if err != nil || got != want {
+			t.Fatalf("read back in non-ASCII path = %+v, %v; want %+v", got, err, want)
+		}
+		name, email := commitInRepo(t, dir, "unicode path")
+		if name != want.Name || email != want.Email {
+			t.Fatalf("commit author in non-ASCII path = %q <%q>, want %q <%q>", name, email, want.Name, want.Email)
+		}
+	})
+
+	t.Run("non-ASCII identity", func(t *testing.T) {
+		isolatedGlobalConfig(t)
+		dir := localConfigRepo(t)
+		r := identityTestRepo(dir)
+
+		want := Identity{Name: "Zoë Müller", Email: "zoe@example.com"}
+		if err := r.SafeSetLocalIdentity(want, Identity{}, nil); err != nil {
+			t.Fatalf("write non-ASCII identity: %v", err)
+		}
+		got, err := r.LocalIdentityStrict()
+		if err != nil || got != want {
+			t.Fatalf("read back non-ASCII identity = %+v, %v; want %+v", got, err, want)
+		}
+		name, email := commitInRepo(t, dir, "unicode author")
+		if name != want.Name || email != want.Email {
+			t.Fatalf("non-ASCII commit author = %q <%q>, want %q <%q>", name, email, want.Name, want.Email)
+		}
+	})
+}

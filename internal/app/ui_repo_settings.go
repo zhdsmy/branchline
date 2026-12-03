@@ -93,6 +93,7 @@ func (a *app) retryRepoSettings() {
 	if !st.open {
 		return
 	}
+	st.gen++
 	a.startRepoSettingsRead(st)
 }
 
@@ -106,6 +107,7 @@ func (a *app) startRepoSettingsRead(st *repoSettingsUIState) {
 	st.loaded = false
 	st.readErr = ""
 	st.globalErr = nil
+	gen := st.gen
 	type identities struct {
 		local     git.Identity
 		global    git.Identity
@@ -119,24 +121,27 @@ func (a *app) startRepoSettingsRead(st *repoSettingsUIState) {
 		global, globalErr := repo.GlobalIdentity()
 		return identities{local: local, global: global, globalErr: globalErr}, nil
 	}, func(res identities, err error) {
-		st.loading = false
-		st.loaded = true
-		if err != nil {
-			st.readErr = redactSessionError(err).Error()
+		cur := repoSettingsUI(a)
+		if cur.gen != gen {
 			return
 		}
-		st.readErr = ""
-		st.name = res.local.Name
-		st.email = res.local.Email
-		st.expected = res.local
-		st.global = res.global
-		st.globalErr = res.globalErr
+		cur.loading = false
+		cur.loaded = true
+		if err != nil {
+			cur.readErr = redactSessionError(err).Error()
+			return
+		}
+		cur.readErr = ""
+		cur.name = res.local.Name
+		cur.email = res.local.Email
+		cur.expected = res.local
+		cur.global = res.global
+		cur.globalErr = res.globalErr
 	})
 }
 
-// repoSettingsDraftTrimmed is the draft the save compares and writes: the
-// input texts without surrounding whitespace, as the safe write trims them
-// before anything else.
+// draft is the draft the save compares and writes: the input texts without
+// surrounding whitespace, as the safe write trims them before anything else.
 func (st *repoSettingsUIState) draft() git.Identity {
 	return git.Identity{
 		Name:  strings.TrimSpace(st.name),
@@ -144,9 +149,9 @@ func (st *repoSettingsUIState) draft() git.Identity {
 	}
 }
 
-// repoSettingsSaveReady reports whether Save can confirm: the read finished
-// without an error, no save is running, and the draft differs from what was
-// read — a save that would write nothing has no button.
+// saveReady reports whether Save can confirm: the read finished without an
+// error, no save is running, and the draft differs from what was read — a
+// save that would write nothing has no button.
 func (st *repoSettingsUIState) saveReady() bool {
 	if st.loading || !st.loaded || st.readErr != "" || st.saving {
 		return false

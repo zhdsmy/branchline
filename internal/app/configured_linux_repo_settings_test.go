@@ -17,7 +17,12 @@ func TestConfiguredLinuxRepoSettings(t *testing.T) {
 
 	// The container's global identity is the test's own: the repository has
 	// the fixture's local keys, so the inputs load with them and the
-	// placeholders answer the server's global values.
+	// placeholders answer the server's global values. Restore the container's
+	// global identity on cleanup so later tests in the same container see a
+	// clean state.
+	t.Cleanup(func() {
+		srv.RunShell(t, "git config --global --unset-all user.name 2>/dev/null || true; git config --global --unset-all user.email 2>/dev/null || true")
+	})
 	srv.RunShell(t, "git config --global user.name 'Linux Global' && git config --global user.email linux.global@example.com")
 
 	h := newTestApp(t)
