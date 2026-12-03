@@ -132,7 +132,7 @@ func setupScreenshotInteractiveRebaseModal(t *testing.T) *testHarness {
 	h.drain()
 	openIRDialog(t, h, hashes[0], "seed alpha")
 	drainIRPlan(t, h)
-	if !h.ui.HasText("Choose the action and position of each commit") {
+	if !h.ui.HasText("Drag a row or use its arrows to change the order") {
 		t.Fatalf("interactive rebase form missing explainer; texts=%q", h.ui.Texts())
 	}
 	return h
