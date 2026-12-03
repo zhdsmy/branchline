@@ -18,10 +18,10 @@ import (
 )
 
 // sshBrowseTarget names the input field a folder browser or a host menu
-// belongs to: the Address of Add SSH Repository, or the Server Folder of
-// Clone Repository, New Repository or Scan for Repositories. Choosing a
-// folder or a host writes back into the input of the dialog the browser or
-// the menu opened from.
+// belongs to: the Address of Add SSH Repository, the Server Folder of Clone
+// Repository, New Repository or Scan for Repositories, or the Folder of New
+// Worktree. Choosing a folder or a host writes back into the input of the
+// dialog the browser or the menu opened from.
 type sshBrowseTarget int
 
 const (
@@ -29,6 +29,7 @@ const (
 	sshTargetClone
 	sshTargetNewRepo
 	sshTargetScan
+	sshTargetWorktree
 )
 
 // sshUserConfig is the OpenSSH client configuration the host menus read.
@@ -341,7 +342,11 @@ func (a *app) sshHostInputRow(c *ui.Context, target sshBrowseTarget, suffix, key
 }
 
 // sshAddressOf reads the address input and the identity field of target's
-// dialog.
+// dialog. The New Worktree dialog has no address input of its own: the
+// browser opens at the parent of the folder in its input — the default
+// folder's parent while the input is empty or relative — written as the
+// address of the repository's own connection, which is where the worktree
+// must land.
 func (a *app) sshAddressOf(target sshBrowseTarget) (input, identity string) {
 	switch target {
 	case sshTargetClone:
@@ -353,6 +358,12 @@ func (a *app) sshAddressOf(target sshBrowseTarget) (input, identity string) {
 	case sshTargetScan:
 		st := a.scanReposUI()
 		return st.serverFolder, st.serverIdentity
+	case sshTargetWorktree:
+		meta := a.session.Meta()
+		st := worktreeNewUI(a)
+		dir := worktreeServerBrowseDir(st.folder, worktreeNewMainPath(a))
+		r := store.Repo{Kind: store.SSH, Host: meta.Host, User: meta.User, Port: meta.Port, Path: dir}
+		return r.Address(), meta.Identity
 	default:
 		st := a.reposUI()
 		return st.sshAddress, st.sshIdentity
@@ -361,7 +372,10 @@ func (a *app) sshAddressOf(target sshBrowseTarget) (input, identity string) {
 
 // sshWriteAddress writes the address input of target's dialog, as the
 // folder browser and the host menu do. The form's own reconciliation
-// discards whatever a check of the previous address was doing.
+// discards whatever a check of the previous address was doing. The New
+// Worktree dialog keeps only the chosen path: its folder input becomes the
+// chosen directory joined with the input's own last segment — choosing a
+// parent never renames the worktree.
 func (a *app) sshWriteAddress(target sshBrowseTarget, value string) {
 	switch target {
 	case sshTargetClone:
@@ -370,6 +384,19 @@ func (a *app) sshWriteAddress(target sshBrowseTarget, value string) {
 		a.newRepoUI().serverFolder = value
 	case sshTargetScan:
 		a.scanReposUI().serverFolder = value
+	case sshTargetWorktree:
+		st := worktreeNewUI(a)
+		if !st.open {
+			return
+		}
+		// The browser writes an address it built itself, so the parse
+		// never fails in practice; a value it cannot read back writes
+		// nothing rather than a mangled folder.
+		r, err := store.ParseAddress(value)
+		if err != nil || strings.TrimSpace(r.Path) == "" {
+			return
+		}
+		a.worktreeNewJoinChosen(r.Path)
 	default:
 		a.reposUI().sshAddress = value
 	}

@@ -29,6 +29,7 @@ const (
 	menuIDQuickStash         = "menu.repository.quick-stash"
 	menuIDNewBranch          = "menu.repository.new-branch"
 	menuIDNewTag             = "menu.repository.new-tag"
+	menuIDNewWorktree        = "menu.repository.new-worktree"
 	menuIDApplyPatch         = "menu.repository.apply-patch"
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
@@ -178,6 +179,9 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 					a.openNewTagDialog("")
 				}
 			})},
+			{ID: menuIDNewWorktree, Label: "New Worktree…", Click: click(func(a *app) {
+				a.menuOpenWorktreeNew()
+			})},
 			mygo.Separator(),
 			{ID: menuIDApplyPatch, Label: "Apply Patch…", Click: click(func(a *app) {
 				if a.session.HasRepo() {
@@ -212,10 +216,11 @@ func (a *app) menuShowPage(page pageKind) {
 	a.open(route{page: page})
 }
 
-// menuCreateEnabled is the enabled condition of the New Branch… and New Tag…
-// menu items, the menu spelling of the branch row context menu's condition:
-// no write in flight and a commit to start from. The menu always starts at
-// the current branch or HEAD, so the row's per-row hash is the snapshot HEAD.
+// menuCreateEnabled is the enabled condition of the New Branch…, New Tag…
+// and New Worktree… menu items, the menu spelling of the branch row context
+// menu's condition: no write in flight and a commit to start from. The menu
+// always starts at the current branch or HEAD, so the row's per-row hash is
+// the snapshot HEAD.
 func (a *app) menuCreateEnabled() bool {
 	return !a.session.Busy() && a.session.Snapshot().Status.Head != ""
 }
@@ -250,8 +255,9 @@ func (a *app) menuOpenInEditorEnabled() bool {
 
 // menuBarEnabledStates computes the enabled state of every menu item the
 // menu bar manages. The state follows the repository first: the six sync
-// items share the toolbar's condition, New Branch… and New Tag… share the
-// create condition of the reference context menus, Quick Stash shares its
+// items share the toolbar's condition, New Branch…, New Tag… and New
+// Worktree… share the create condition of the reference context menus, Quick
+// Stash shares its
 // own working-tree condition, Open in Editor needs a repository on this
 // Mac, and the page, Finder, Terminal and Save Stash… items need only an
 // open repository. Refresh joins them: with no repository open a reload
@@ -287,6 +293,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDQuickStash:         a.quickStashEnabled(),
 		menuIDNewBranch:          createOK,
 		menuIDNewTag:             createOK,
+		menuIDNewWorktree:        createOK,
 		menuIDApplyPatch:         hasRepo,
 		menuIDShowInFinder:       hasRepo,
 		menuIDOpenInTerminal:     hasRepo,

@@ -47,6 +47,7 @@ func openRemoteBranchMenu(t *testing.T, h *testHarness, rb string) {
 		"-",
 		"New Branch…",
 		"New Tag…",
+		"New Worktree…",
 		"-",
 		"Delete '" + rb + "'…",
 		"-",

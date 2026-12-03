@@ -169,6 +169,7 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		{menuIDQuickPush, "Quick Push", "Alt+Shift+CmdOrCtrl+P"},
 		{menuIDNewBranch, "New Branch…", "Shift+CmdOrCtrl+B"},
 		{menuIDNewTag, "New Tag…", "Shift+CmdOrCtrl+G"},
+		{menuIDNewWorktree, "New Worktree…", ""},
 		{menuIDApplyPatch, "Apply Patch…", ""},
 		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
 		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
@@ -443,9 +444,9 @@ func TestMenuBarSyncItemsDisabledWhileBusy(t *testing.T) {
 }
 
 // The enabled state is applied only when it changes: quiet frames change
-// nothing, and the frame the repository turns busy updates exactly the eight
-// operation items — the six sync items plus New Branch… and New Tag… — and
-// nothing else.
+// nothing, and the frame the repository turns busy updates exactly the nine
+// operation items — the six sync items plus New Branch…, New Tag… and New
+// Worktree… — and nothing else.
 func TestMenuBarEnabledUpdatesOnlyOnChange(t *testing.T) {
 	repo := newGitRepo(t, "menu-enable")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -457,11 +458,11 @@ func TestMenuBarEnabledUpdatesOnlyOnChange(t *testing.T) {
 
 	managed := []string{
 		menuIDFetch, menuIDQuickFetch, menuIDPull, menuIDQuickPull, menuIDPush, menuIDQuickPush,
-		menuIDNewBranch, menuIDNewTag, menuIDLocalChanges, menuIDHistory, menuIDShowInFinder, menuIDOpenInTerminal,
+		menuIDNewBranch, menuIDNewTag, menuIDNewWorktree, menuIDLocalChanges, menuIDHistory, menuIDShowInFinder, menuIDOpenInTerminal,
 	}
 	operation := []string{
 		menuIDFetch, menuIDQuickFetch, menuIDPull, menuIDQuickPull, menuIDPush, menuIDQuickPush,
-		menuIDNewBranch, menuIDNewTag,
+		menuIDNewBranch, menuIDNewTag, menuIDNewWorktree,
 	}
 
 	// Opening the repository disabled nothing enabled: the first frame with

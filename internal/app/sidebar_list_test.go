@@ -540,6 +540,7 @@ var sidebarAccessBaselineMenu = []string{
 	"-",
 	"New Branch…",
 	"New Tag…",
+	"New Worktree…",
 	"-",
 	"Tracking",
 	"-",
