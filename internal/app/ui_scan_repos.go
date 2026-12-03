@@ -30,6 +30,12 @@ var scanReposTopLevelFn = func(ctx context.Context, r *git.Repo) (string, error)
 	return r.WithContext(ctx).TopLevel()
 }
 
+// scanReposResolvePathsFn resolves the physical spellings of the list's
+// repository paths after a scan. It is a package-level variable so tests
+// can fail the resolution deterministically; callers capture it on the UI
+// thread before spawning workers.
+var scanReposResolvePathsFn = git.ResolveRealPaths
+
 // scanReposTimeout is how long one scan may take before the dialog calls it
 // too large a folder. It is a package-level variable so tests can scan with
 // a shorter deadline.
@@ -82,12 +88,17 @@ type scanReposUIState struct {
 	// the time Add runs. root is the scan's logical starting folder and
 	// realRoot its physical spelling, both as the scan answered them, for
 	// recognizing rows the repository list holds under the other spelling.
-	conn      store.Repo
-	repo      *git.Repo
-	root      string
-	realRoot  string
-	rows      []scanReposRow
-	truncated bool
+	// listRealPaths is the physical spelling of the list's own repository
+	// paths on the scanned machine, resolved after the scan, for the
+	// reverse recognition: a list entry written along a symbolic link the
+	// scan never took.
+	conn          store.Repo
+	repo          *git.Repo
+	root          string
+	realRoot      string
+	listRealPaths map[string]string
+	rows          []scanReposRow
+	truncated     bool
 
 	// busy is the scan in flight, checking is the Add in flight (with
 	// checkDone of checkTotal checks answered), and cancel ends whichever
@@ -210,6 +221,26 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 
 	repo := a.scanReposRepoFor(conn)
 	scanFn := scanReposFn
+	resolveFn := scanReposResolvePathsFn
+	// The list's repositories of this machine, read on the UI thread: the
+	// scan resolves their physical spellings so a row matches a list entry
+	// written along a symbolic link as well. Same with the paths blanked
+	// compares exactly the machine — kind, and for a server the host, user
+	// and port.
+	var listPaths []string
+	seenPaths := map[string]bool{}
+	if a.store != nil {
+		probe := conn
+		probe.Path = ""
+		for _, o := range a.store.Repos() {
+			op := o
+			op.Path = ""
+			if probe.Same(op) && o.Path != "" && !seenPaths[o.Path] {
+				seenPaths[o.Path] = true
+				listPaths = append(listPaths, o.Path)
+			}
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), scanReposTimeout)
 	st.conn, st.repo = conn, repo
 	st.busy, st.cancel = true, cancel
@@ -220,6 +251,15 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 	a.spawn(func() {
 		defer cancel()
 		scan, err := scanFn(ctx, repo.Exec, git.RepoScanOptions{})
+		var listRealPaths map[string]string
+		if err == nil && len(listPaths) > 0 {
+			// The resolution is a courtesy, never a failure of the scan: a
+			// resolution that errors leaves the comparison with the
+			// spellings it already had.
+			if resolved, rerr := resolveFn(ctx, repo.Exec, listPaths); rerr == nil {
+				listRealPaths = resolved
+			}
+		}
 		a.post(func() {
 			if !st.open || gen != st.gen {
 				return
@@ -244,6 +284,7 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 			st.step = scanStepResults
 			st.root = scan.Root
 			st.realRoot = scan.RealRoot
+			st.listRealPaths = listRealPaths
 			st.truncated = scan.Truncated
 			st.rows = nil
 			for _, p := range scan.Repos {
@@ -326,8 +367,11 @@ func scanReposRealRowPath(realRoot, root, rowPath string) string {
 
 // scanReposMarkInList disables the rows the repository list already holds:
 // same kind, same host, user and port, same path — where the path compares
-// in both spellings the scan knows, the logical one the rows carry and the
-// physical one the list's TopLevel checks saved. They cannot be checked.
+// in every spelling both sides know. The rows carry the logical one the
+// scan reported and the physical one it re-roots them at; the list's paths
+// compare as written and as the physical spellings the scan resolved them
+// to, so an entry written along a symbolic link is recognized however the
+// scan was pointed at the tree. They cannot be checked.
 func (a *app) scanReposMarkInList(st *scanReposUIState) {
 	for i := range st.rows {
 		row := &st.rows[i]
@@ -335,21 +379,27 @@ func (a *app) scanReposMarkInList(st *scanReposUIState) {
 		if a.store == nil {
 			continue
 		}
-		realPath := scanReposRealRowPath(st.realRoot, st.root, row.path)
+		rowPaths := []string{row.path}
+		if realPath := scanReposRealRowPath(st.realRoot, st.root, row.path); realPath != "" && realPath != row.path {
+			rowPaths = append(rowPaths, realPath)
+		}
+	outer:
 		for _, o := range a.store.Repos() {
-			candidate := st.conn
-			candidate.Path = row.path
-			if o.Same(candidate) {
-				row.inList = true
-				row.checked = false
-				break
+			listPaths := []string{o.Path}
+			if resolved := st.listRealPaths[o.Path]; resolved != "" && resolved != o.Path {
+				listPaths = append(listPaths, resolved)
 			}
-			if realPath != "" && realPath != row.path {
-				candidate.Path = realPath
-				if o.Same(candidate) {
-					row.inList = true
-					row.checked = false
-					break
+			for _, lp := range listPaths {
+				listed := o
+				listed.Path = lp
+				for _, rp := range rowPaths {
+					candidate := st.conn
+					candidate.Path = rp
+					if listed.Same(candidate) {
+						row.inList = true
+						row.checked = false
+						break outer
+					}
 				}
 			}
 		}

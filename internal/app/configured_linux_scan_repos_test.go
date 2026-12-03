@@ -200,4 +200,61 @@ func TestConfiguredLinuxScanRepos(t *testing.T) {
 		}
 		closeDialog(t, h)
 	})
+
+	// The reverse direction: the list holds the repository along the
+	// server's symbolic link, the scan walks the physical tree, and the row
+	// is marked In list because the scan resolved the list's own path on
+	// that server.
+	t.Run("reverse symlink", func(t *testing.T) {
+		real := strings.TrimSpace(srv.RunShell(t, "mktemp -d "+git.ShellQuote(srv.RootDir+"-scanrev.XXXXXX")))
+		if !strings.HasPrefix(real, srv.RootDir+"-scanrev.") {
+			t.Fatalf("unexpected remote scan dir %q (root %q)", real, srv.RootDir)
+		}
+		t.Cleanup(func() {
+			srv.RunShell(t, "rm -rf -- "+git.ShellQuote(real))
+		})
+		scanReposServerRepo(t, srv, real+"/revalpha")
+		link := real + "-link"
+		srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
+		t.Cleanup(func() {
+			srv.RunShell(t, "rm -f -- "+git.ShellQuote(link))
+		})
+
+		stored, err := store.ParseAddress(srv.Address(link + "/revalpha"))
+		if err != nil {
+			t.Fatalf("parse the stored address: %v", err)
+		}
+		stored.Name = "revalpha"
+		if _, err := h.store.Add(stored); err != nil {
+			t.Fatalf("seed the store with the link-spelled repository: %v", err)
+		}
+
+		scanReposOpenDialog(t, h)
+		if err := h.ui.Click("SSH Server"); err != nil {
+			t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+		h.ui.Type(srv.Address(real))
+		h.ui.Frame()
+		if err := h.ui.Click("Scan"); err != nil {
+			t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+		h.drain()
+		st := scanReposStateOf(h)
+		if st.step != scanStepResults {
+			t.Fatalf("the scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+		}
+		if len(st.rows) != 1 {
+			t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
+		}
+		box := scanReposCheck(t, h, "revalpha")
+		if box.Checked || !box.Disabled {
+			t.Fatalf("row revalpha = checked %v disabled %v, want In list", box.Checked, box.Disabled)
+		}
+		if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+			t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+		}
+		closeDialog(t, h)
+	})
 }

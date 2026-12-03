@@ -64,6 +64,15 @@ func scanReposStubTopLevel(t *testing.T, fn func(ctx context.Context, r *git.Rep
 	t.Cleanup(func() { scanReposTopLevelFn = prev })
 }
 
+// scanReposStubScanResolve substitutes the resolution of the list's paths
+// after a scan, restoring the real one afterwards.
+func scanReposStubScanResolve(t *testing.T, fn func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error)) {
+	t.Helper()
+	prev := scanReposResolvePathsFn
+	scanReposResolvePathsFn = fn
+	t.Cleanup(func() { scanReposResolvePathsFn = prev })
+}
+
 // scanReposLocalTree lists every path below dir on this machine so tests can
 // verify that scanning and checking write nothing into any folder.
 func scanReposLocalTree(t *testing.T, dir string) string {
@@ -1762,6 +1771,246 @@ func TestScanReposSaveFailureRollsBackInDialog(t *testing.T) {
 	}
 	if len(disk.Repos()) != 0 {
 		t.Fatalf("failed save wrote repositories to disk: %+v", disk.Repos())
+	}
+	closeDialog(t, h)
+}
+
+// The reverse direction of the symlink comparison: the repository list can
+// hold a path in its symbolic-link spelling — older data, a moved folder
+// with a link left behind — while the scan walks the physical tree. The row
+// of such a repository must still be marked In list: the scan resolves the
+// list's own paths on the machine it scanned and compares those spellings
+// as well. A repository the list does not hold stays checked and addable.
+func TestScanReposReverseSymlinkMarksInList(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real := filepath.Join(parent, "real")
+	scanReposMkRepo(t, filepath.Join(real, "alpha"))
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(link, "alpha"), Name: "alpha"},
+	)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, real)
+	if len(scanReposStateOf(h).rows) != 1 {
+		t.Fatalf("the scan found %d repositories, want 1: %+v", len(scanReposStateOf(h).rows), scanReposStateOf(h).rows)
+	}
+	box := scanReposCheck(t, h, "alpha")
+	if box.Checked || !box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v, want In list", box.Checked, box.Disabled)
+	}
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+	}
+	closeDialog(t, h)
+
+	// A repository the list does not hold under any spelling stays checked
+	// and joins the list when added.
+	scanReposMkRepo(t, filepath.Join(real, "beta"))
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, real)
+	if box := scanReposCheck(t, h, "beta"); !box.Checked || box.Disabled {
+		t.Fatalf("row beta = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	}
+	if box := scanReposCheck(t, h, "alpha"); box.Checked || !box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v, want In list", box.Checked, box.Disabled)
+	}
+	if !h.ui.HasText("Add 1 Repository") {
+		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Add 1 Repository")
+	h.ui.Frame()
+	h.drain()
+	if !h.ui.HasText("Added 1 repository.") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	found := false
+	for _, r := range h.store.Repos() {
+		if r.Path == filepath.Join(real, "beta") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("beta did not join the list: %+v", h.store.Repos())
+	}
+}
+
+// The reverse direction over a real loopback sshd: the list holds the
+// repository's path along the server's symbolic link, the scan walks the
+// physical tree, and the row is marked In list because the scan resolved
+// the list's own paths on that server.
+func TestScanReposReverseSymlinkLoopbackSSH(t *testing.T) {
+	srv := scanReposStartLoopback(t)
+	real := srv.TempDir(t, "scanreverse")
+	scanReposServerRepo(t, srv, real+"/alpha")
+	link := real + "-link"
+	srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
+	t.Cleanup(func() {
+		srv.RunShell(t, "rm -f -- "+git.ShellQuote(link))
+	})
+
+	stored, err := store.ParseAddress(srv.Address(link + "/alpha"))
+	if err != nil {
+		t.Fatalf("parse the stored address: %v", err)
+	}
+	stored.Name = "alpha"
+	h := newTestApp(t, stored)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return srv.Repo(t, meta.Path)
+	}
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	if err := h.ui.Click("SSH Server"); err != nil {
+		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.ui.Type(srv.Address(real))
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	h.ui.Type(srv.Identity)
+	h.ui.Frame()
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	st := scanReposStateOf(h)
+	if st.step != scanStepResults {
+		t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+	}
+	if len(st.rows) != 1 {
+		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
+	}
+	box := scanReposCheck(t, h, "alpha")
+	if box.Checked || !box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v, want In list", box.Checked, box.Disabled)
+	}
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
+	}
+	if info, ok := h.ui.AccessByRole(ui.RoleButton, "Add 0 Repositories"); !ok || !info.Disabled {
+		t.Fatalf("the zero-count Add button = %+v, want present and disabled", info)
+	}
+	closeDialog(t, h)
+}
+
+// The resolution of the list's paths costs no extra remote command when the
+// list holds nothing of the scanned server — a repository of another server
+// among it, whose paths must never be resolved on the scanned one: scanning
+// is exactly the one ssh invocation it always was.
+func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
+	logFile := filepath.Join(t.TempDir(), "ssh-count.log")
+	wrapper := "#!/bin/sh\n" +
+		"printf x >> " + git.ShellQuote(logFile) + "\n"
+	binDir := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir ssh wrapper bin: %v", err)
+	}
+	// The wrapper delegates to the loopback target's own ssh, which only
+	// exists once the server is up: write the second half after starting it.
+	srv := scanReposStartLoopback(t)
+	wrapper += "exec " + git.ShellQuote(srv.SSHProgram()) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "ssh"), []byte(wrapper), 0o755); err != nil {
+		t.Fatalf("write counting ssh wrapper: %v", err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	root := srv.TempDir(t, "scancount")
+	scanReposServerRepo(t, srv, root+"/alpha")
+
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "elsewhere"), Name: "elsewhere"},
+		store.Repo{Kind: store.SSH, Host: "other.example.invalid", User: "ada", Port: 22, Path: "/srv/repos/theirs", Name: "theirs"},
+	)
+	scanReposOpenDialog(t, h)
+	if err := h.ui.Click("SSH Server"); err != nil {
+		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.ui.Type(srv.Address(root))
+	h.ui.Key(0, ui.KeyTab)
+	h.ui.Frame()
+	h.ui.Type(srv.Identity)
+	h.ui.Frame()
+	if err := os.WriteFile(logFile, nil, 0o600); err != nil {
+		t.Fatalf("reset ssh count log: %v", err)
+	}
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	st := scanReposStateOf(h)
+	if st.step != scanStepResults {
+		t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+	}
+	if len(st.rows) != 1 {
+		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
+	}
+	data, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("read ssh count log: %v", err)
+	}
+	if n := len(strings.TrimRight(string(data), "\n")); n != 1 {
+		t.Fatalf("scanning with no repository of this server in the list ran %d ssh invocations, want exactly 1", n)
+	}
+	closeDialog(t, h)
+}
+
+// When the resolution of the list's paths fails, the scan's results show
+// exactly as before, just without the extra comparison: no error text, rows
+// checked and addable, nothing marked In list.
+func TestScanReposResolveFailureKeepsResults(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real := filepath.Join(parent, "real")
+	scanReposMkRepo(t, filepath.Join(real, "alpha"))
+	link := filepath.Join(parent, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	scanReposStubScanResolve(t, func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error) {
+		return nil, errors.New("the resolution is unavailable")
+	})
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(link, "alpha"), Name: "alpha"},
+	)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, real)
+	st := scanReposStateOf(h)
+	if len(st.rows) != 1 {
+		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
+	}
+	if st.err != "" {
+		t.Fatalf("the resolution's failure surfaced as a scan error %q", st.err)
+	}
+	box := scanReposCheck(t, h, "alpha")
+	if !box.Checked || box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	}
+	if h.ui.HasText("In list") {
+		t.Fatalf("an unresolved row is marked In list; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Add 1 Repository") {
+		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
 	}
 	closeDialog(t, h)
 }
