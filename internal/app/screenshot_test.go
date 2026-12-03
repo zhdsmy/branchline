@@ -337,6 +337,9 @@ func captureScreenshot(t *testing.T, h *testHarness, state screenshotState, name
 		img = cropScreenshotDialog(t, tt, full, name)
 	}
 	if crop == screenshotCropRegion {
+		if state.windowView != nil {
+			t.Fatalf("screenshot %s combines secondary windowView with main-window region crop", name)
+		}
 		region, err := cropScreenshotRegion(full, state.region, screenshotScale)
 		if err != nil {
 			t.Fatalf("screenshot %s region crop failed: %v", name, err)

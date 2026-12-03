@@ -77,9 +77,7 @@ func setupScreenshotBatchHistoryFilter(t *testing.T) *testHarness {
 	t.Helper()
 	r, _ := buildRichRepo(t, "branchline")
 	h := newSnapshotApp(t)
-	h.openRepo(r.StoreRepo())
-	h.drain()
-	mustSnapshotClick(t, h, "History")
+	openHistoryPage(t, h, r.StoreRepo())
 	h.drain()
 	// The fixture's experiment commit is unreachable from main's HEAD, so
 	// the Current Branch scope visibly narrows the list.
@@ -108,9 +106,7 @@ func setupScreenshotBatchSearchResults(t *testing.T) *testHarness {
 	t.Helper()
 	r, _ := buildRichRepo(t, "branchline")
 	h := newSnapshotApp(t)
-	h.openRepo(r.StoreRepo())
-	h.drain()
-	mustSnapshotClick(t, h, "History")
+	openHistoryPage(t, h, r.StoreRepo())
 	h.drain()
 	openSearchView(t, h)
 	submitSearchQuery(t, h, "greeting")
@@ -176,11 +172,7 @@ func setupScreenshotBatchBlameView(t *testing.T) *testHarness {
 	t.Helper()
 	repo := newDetGitRepo(t, "blame-fixture")
 	base := screenshotFixtureTime
-	var b strings.Builder
-	for _, l := range []string{"alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta"} {
-		b.WriteString(l + "\n")
-	}
-	content := b.String()
+	content := linesText("alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta")
 	detCommitFile(t, repo, base, "code.txt", content, "create code")
 	withDelta := strings.Replace(content, "delta\n", "delta refined\n", 1)
 	screenshotBatchDetCommitAs(t, repo, base.Add(time.Hour), "Grace Hopper", "grace@branchline.test", "code.txt", withDelta, "refine delta")
@@ -257,17 +249,8 @@ func setupScreenshotBatchBatchDeleteBranches(t *testing.T) *testHarness {
 	closeSync(t, h)
 	h.openRepo(r.StoreRepo())
 	h.drain()
-	clickBranchRow(t, h, "feature")
-	cmdClickBranchRow(t, h, "experiment")
-	wantPicked(t, h, "experiment", "feature")
-
-	if err := h.ui.RightClick("feature"); err != nil {
-		t.Fatalf("right-click selected row feature: %v\ntexts=%q", err, h.ui.Texts())
-	}
-	if err := h.ui.ChooseMenuItem("Delete 2 Branches…"); err != nil {
-		t.Fatalf("choose Delete 2 Branches: %v; menu=%q", err, h.ui.Menu())
-	}
-	h.ui.Frame()
+	selectBranchesForBatch(t, h, "feature", "experiment")
+	chooseBatchItem(t, h, "feature", "Delete 2 Branches…")
 	if !h.ui.HasText("Commits only these branches have are lost from the log.") {
 		t.Fatalf("batch-delete-branches state missing its warning; texts=%q", h.ui.Texts())
 	}
