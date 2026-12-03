@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // interactiveRebaseFoldChain is one kept commit of the plan and the fold
@@ -67,6 +68,7 @@ type irDerivedCache struct {
 	msgFailed     bool
 	msgValidation string
 	needed        []string
+	results       []interactiveRebaseResult
 }
 
 // irDerived returns the derived results of the current plan rows and message
@@ -99,6 +101,11 @@ func (st *interactiveRebaseUIState) irDerived(ms *interactiveRebaseMessagesState
 	}
 	c.msgLoading, c.msgFailed, c.msgValidation = interactiveRebaseMessagesBlocker(rows, c.targets, ms)
 	c.needed = interactiveRebaseNeededMessages(rows, c.targets, ms)
+	// The result preview derives from the same inputs on the same key: an
+	// unchanged plan and message state shows the cached outcome frame after
+	// frame, and a drag, a move, a changed action or an edited draft
+	// recomputes it once for the summary and the list of the same frame.
+	c.results = interactiveRebaseResults(rows, c.chains, ms.drafts)
 	c.valid = true
 	return c
 }
@@ -572,6 +579,28 @@ func (a *app) interactiveRebaseMessagePanel(c *ui.Context, p palette, st *intera
 				}
 				ms.editDirty = false
 			}
+		}
+
+		// The commit message rules warn without blocking, exactly as the
+		// commit box does: measured against the draft as it stands this
+		// pass — a squash chain's merged message reads its first line as
+		// the subject, the composition's job, not the warning's — with the
+		// severe state in the danger color and the rest muted, and nothing
+		// at all for an empty draft or one inside every limit, so the
+		// panel keeps its layout. Done and the rebase never disable for
+		// it: the message is the user's own judgment.
+		prefs := store.Settings{}
+		if a.store != nil {
+			prefs = a.store.Settings()
+		}
+		if warning, severe := commitMessageWarning(ms.editText, prefs); warning != "" {
+			color := p.muted
+			if severe {
+				color = p.danger
+			}
+			ui.Row(c.Key("ir-msg-warning")).FillWidth().Justify(ui.Start).Role(ui.RoleStatus).Label("Rebase Message Warning").Children(func() {
+				ui.Text(c, warning).FontSize(11.5).TextColor(color).MaxWidth(560)
+			})
 		}
 
 		ui.Row(c.Key("ir-msg-actions")).Gap(8).Justify(ui.End).Children(func() {
