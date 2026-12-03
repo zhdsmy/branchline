@@ -174,6 +174,7 @@ var menuBarSpec = []struct {
 		{menuIDNewWorktree, "New Worktree…", ""},
 		{menuIDApplyPatch, "Apply Patch…", ""},
 		{menuIDUpdateSubmodules, "Update Submodules", ""},
+		{menuIDAddSubmodule, "Add Submodule…", ""},
 		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
 		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
 		{menuIDOpenInEditor, "Open in Editor", ""},
@@ -526,9 +527,9 @@ func TestMenuBarSyncItemsDisabledWhileBusy(t *testing.T) {
 }
 
 // The enabled state is applied only when it changes: quiet frames change
-// nothing, and the frame the repository turns busy updates exactly the nine
-// operation items — the six sync items plus New Branch…, New Tag… and New
-// Worktree… — and nothing else.
+// nothing, and the frame the repository turns busy updates exactly the ten
+// operation items — the six sync items plus New Branch…, New Tag…, New
+// Worktree… and Add Submodule… — and nothing else.
 func TestMenuBarEnabledUpdatesOnlyOnChange(t *testing.T) {
 	repo := newGitRepo(t, "menu-enable")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -544,7 +545,7 @@ func TestMenuBarEnabledUpdatesOnlyOnChange(t *testing.T) {
 	}
 	operation := []string{
 		menuIDFetch, menuIDQuickFetch, menuIDPull, menuIDQuickPull, menuIDPush, menuIDQuickPush,
-		menuIDNewBranch, menuIDNewTag, menuIDNewWorktree,
+		menuIDNewBranch, menuIDNewTag, menuIDNewWorktree, menuIDAddSubmodule,
 	}
 
 	// Opening the repository disabled nothing enabled: the first frame with
