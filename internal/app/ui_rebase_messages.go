@@ -67,6 +67,7 @@ type irDerivedCache struct {
 	msgFailed     bool
 	msgValidation string
 	needed        []string
+	results       []interactiveRebaseResult
 }
 
 // irDerived returns the derived results of the current plan rows and message
@@ -99,6 +100,11 @@ func (st *interactiveRebaseUIState) irDerived(ms *interactiveRebaseMessagesState
 	}
 	c.msgLoading, c.msgFailed, c.msgValidation = interactiveRebaseMessagesBlocker(rows, c.targets, ms)
 	c.needed = interactiveRebaseNeededMessages(rows, c.targets, ms)
+	// The result preview derives from the same inputs on the same key: an
+	// unchanged plan and message state shows the cached outcome frame after
+	// frame, and a drag, a move, a changed action or an edited draft
+	// recomputes it once for the summary and the list of the same frame.
+	c.results = interactiveRebaseResults(rows, c.chains, ms.drafts)
 	c.valid = true
 	return c
 }

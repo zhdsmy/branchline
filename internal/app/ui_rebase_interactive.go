@@ -87,9 +87,18 @@ type interactiveRebaseUIState struct {
 
 	// derived is the cache of everything the form computes from the plan and
 	// the message state: fold chains, message targets, the validation, the
-	// drop count, the blocker results and the messages still to read. An
-	// unchanged plan and message state hit it, so a frame scans nothing.
+	// drop count, the blocker results, the messages still to read and the
+	// result preview. An unchanged plan and message state hit it, so a frame
+	// scans nothing.
 	derived irDerivedCache
+
+	// resultExpanded is the toggle of the rebase result list, collapsed
+	// every time the form opens and never saved: the preview answers what
+	// this rebase leaves behind, a question the user asks of the draft at
+	// hand, so nothing of it survives into the next draft. resultList is
+	// the place of the expanded rows, kept by commit across their moves.
+	resultExpanded bool
+	resultList     ui.ListState
 }
 
 // interactiveRebaseMove is one move of the plan a control recorded: the
@@ -139,6 +148,8 @@ func (st *interactiveRebaseUIState) clearInteractiveRebaseDraft() {
 	st.list = ui.ListState{}
 	st.moves = nil
 	st.derived = irDerivedCache{}
+	st.resultExpanded = false
+	st.resultList = ui.ListState{}
 }
 
 // commitInteractiveRebaseMenuItems adds the interactive rebase item to the
@@ -180,6 +191,8 @@ func (a *app) openInteractiveRebaseModal(cm git.Commit) {
 	st.list = ui.ListState{}
 	st.moves = nil
 	st.derived = irDerivedCache{}
+	st.resultExpanded = false
+	st.resultList = ui.ListState{}
 	a.clearInteractiveRebaseMessages()
 	a.startInteractiveRebasePlanRead(st)
 	a.startInteractiveRebaseOptionsRead(st.onto, st.branch, st.expectedHead)
@@ -464,6 +477,7 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 				applyInteractiveRebaseMoves(st)
 			}
 		}
+		a.interactiveRebaseResultSection(c, p, st, derived)
 		a.interactiveRebaseMessagePanel(c, p, st)
 		if drops > 0 {
 			ui.Text(c, fmt.Sprintf("%d commit(s) will be dropped.", drops)).FontSize(12).TextColor(p.danger)
@@ -500,7 +514,14 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*interactiveRebaseRow, pos int) {
 	row := display[pos]
 	short := irShort(row.hash)
-	ui.Row(c.Key("ir-row-" + row.hash)).Height(30).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
+	// The rows are exactly as tall as the height the list estimates an
+	// unmeasured row at — eight units of the theme's spacing — so its
+	// first layout measures every row in the visible range and none
+	// builds late: a row built late forgets the input its elements took
+	// that pass, and a press that is a click, as every one on the action
+	// choice is, would never land. Draggable rows widen the window of
+	// those late builds across the form's first frames.
+	ui.Row(c.Key("ir-row-" + row.hash)).Height(32).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
 		ui.Text(c, row.subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		ui.Text(c, row.author).FontSize(11.5).TextColor(p.muted).SingleLine().Ellipsis("…").Width(96).Shrink(0)
