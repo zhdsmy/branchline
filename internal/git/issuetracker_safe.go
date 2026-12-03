@@ -37,26 +37,6 @@ if [ -n "$err" ]; then printf '%s\n' "$err" >&2; exit 1; fi
 if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then printf 'git config exited %s reading the issue tracker file\n' "$rc" >&2; exit 1; fi
 `
 
-// trackerRulesStrictFile reads the rules of file where git runs, with the
-// strictness of the identity read: a damaged or inaccessible file fails the
-// read instead of answering no rules, so a rewrite can never mistake rules
-// it cannot see for none. A missing file — or one without issuetracker
-// keys — answers empty without error.
-func (r *Repo) trackerRulesStrictFile(file string) ([]TrackerRule, error) {
-	script := `f=` + ShellQuote(file) + `
-if [ -e "$f" ] || [ -L "$f" ]; then
-	if [ ! -f "$f" ]; then printf '%s\n' "the issue tracker file is not a regular file" >&2; exit 1; fi
-` + trackerConfigScript + `
-fi
-exit 0
-`
-	out, err := r.run(quick, "-c", "alias.branchlinescript=!"+script, "branchlinescript")
-	if err != nil {
-		return nil, err
-	}
-	return parseTrackerRules(string(out)), nil
-}
-
 // TrackerRulesStrict reads the clone-local issue tracker rules — the ones
 // the repository's own issuetracker file of the git directory holds — with
 // the strictness the overwrite-protected write needs: a damaged or

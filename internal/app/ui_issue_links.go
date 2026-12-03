@@ -115,9 +115,10 @@ func (st *issueLinkUIState) segments(text string) []issuelink.Segment {
 func (a *app) commitMessageText(c *ui.Context, text string, fontSize float32, weight int, color ui.Color) {
 	segs := issueLinksUI(a).segments(text)
 	if !issuelink.HasLink(segs) {
-		t := ui.Text(c, text).FontSize(fontSize).TextColor(color)
 		if weight != 0 {
-			t = t.FontWeight(weight)
+			ui.Text(c, text).FontSize(fontSize).FontWeight(weight).TextColor(color)
+		} else {
+			ui.Text(c, text).FontSize(fontSize).TextColor(color)
 		}
 		return
 	}
