@@ -38,7 +38,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 9216
+	screenshotMaxSizeKiB = 10240
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -93,6 +93,15 @@ const (
 	// the accessibility tree; a scene that fails to produce it fails the
 	// test rather than silently falling back to a full-window capture.
 	screenshotCropDialog
+	// screenshotCropRegion captures exactly the rectangle of the main window
+	// the scene names in its region field, in window points. Features that
+	// live inside the main panel — the search results, the blame view — are
+	// not dialogs, so their baselines keep only the slice of the window the
+	// feature fills instead of a full window of unrelated pixels. The
+	// rectangle is the crop: no margin is added, and a region that is empty
+	// or reaches outside the window fails the test rather than silently
+	// falling back to a full-window capture.
+	screenshotCropRegion
 )
 
 // screenshotDialogMarginPt is the context kept around a cropped dialog, in
@@ -103,6 +112,10 @@ type screenshotState struct {
 	name  string
 	setup func(t *testing.T) *testHarness
 	crop  screenshotCropMode
+	// region is the rectangle of the main window screenshotCropRegion keeps,
+	// in window points before the backing scale is applied. It is read only
+	// in that crop mode.
+	region image.Rectangle
 	// windowView, when set, captures this secondary window's view at
 	// windowWidth by windowHeight instead of the main window. The harness
 	// still drives the main window; only the pixels come from the secondary
@@ -153,6 +166,15 @@ func screenshotStates() []screenshotState {
 		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
 		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
 		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner},
+		{name: "new-repo-dialog", setup: setupScreenshotBatchNewRepoDialog, crop: screenshotCropDialog},
+		{name: "diff-hunk-bar", setup: setupScreenshotBatchDiffHunkBar, crop: screenshotCropRegion, region: image.Rect(605, 130, 1200, 436)},
+		{name: "history-filter", setup: setupScreenshotBatchHistoryFilter, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 250)},
+		{name: "search-results", setup: setupScreenshotBatchSearchResults, crop: screenshotCropRegion, region: image.Rect(232, 50, 1200, 280)},
+		{name: "file-history", setup: setupScreenshotBatchFileHistory, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 206)},
+		{name: "blame-view", setup: setupScreenshotBatchBlameView, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 294)},
+		{name: "rebase-dialog", setup: setupScreenshotBatchRebaseDialog, crop: screenshotCropDialog},
+		{name: "batch-delete-branches", setup: setupScreenshotBatchBatchDeleteBranches, crop: screenshotCropDialog},
+		{name: "remote-manage-dialog", setup: setupScreenshotBatchRemoteManageDialog, crop: screenshotCropDialog},
 	}
 }
 
@@ -314,6 +336,13 @@ func captureScreenshot(t *testing.T, h *testHarness, state screenshotState, name
 	if crop == screenshotCropDialog {
 		img = cropScreenshotDialog(t, tt, full, name)
 	}
+	if crop == screenshotCropRegion {
+		region, err := cropScreenshotRegion(full, state.region, screenshotScale)
+		if err != nil {
+			t.Fatalf("screenshot %s region crop failed: %v", name, err)
+		}
+		img = region
+	}
 	tt.SetDark(false)
 	tt.Frame()
 	return img
@@ -359,6 +388,32 @@ func cropScreenshotDialog(t *testing.T, tt *ui.Tester, full *image.RGBA, name st
 	out := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
 	draw.Draw(out, out.Bounds(), full, image.Pt(x0, y0), draw.Src)
 	return out
+}
+
+// cropScreenshotRegion cuts the capture down to exactly the rectangle region
+// names, in window points converted to backing pixels by scale. The region
+// is the crop itself — nothing is added around it — and it must be non-empty
+// and sit inside the window: a scene whose region slipped out of the window
+// must fail rather than degenerate into a partial or full-window baseline.
+func cropScreenshotRegion(full *image.RGBA, region image.Rectangle, scale int) (*image.RGBA, error) {
+	if scale <= 0 {
+		return nil, fmt.Errorf("backing scale = %d, want a positive integer", scale)
+	}
+	if region.Empty() {
+		return nil, fmt.Errorf("region %v is empty", region)
+	}
+	fb := full.Bounds()
+	window := image.Rect(0, 0, fb.Dx()/scale, fb.Dy()/scale)
+	if !region.In(window) {
+		return nil, fmt.Errorf("region %v reaches outside the window %v", region, window)
+	}
+	x0 := fb.Min.X + region.Min.X*scale
+	y0 := fb.Min.Y + region.Min.Y*scale
+	x1 := fb.Min.X + region.Max.X*scale
+	y1 := fb.Min.Y + region.Max.Y*scale
+	out := image.NewRGBA(image.Rect(0, 0, x1-x0, y1-y0))
+	draw.Draw(out, out.Bounds(), full, image.Pt(x0, y0), draw.Src)
+	return out, nil
 }
 
 // prepareScreenshotState drives one real product path into a screenshot
@@ -1297,6 +1352,104 @@ func TestScreenshotCompareImages(t *testing.T) {
 		}
 		if screenshotWithinTolerance(stats, screenshotMaxRatio) {
 			t.Fatal("size mismatch stats should never pass screenshotWithinTolerance")
+		}
+	})
+}
+
+// TestScreenshotRegion checks the window-points-to-backing-pixels conversion
+// of the region crop and its refusal paths. The conversion is a pure
+// function returning an error: its failure cases are exercised here without
+// touching a testing.T, so no failure is reported from a goroutine the test
+// does not own.
+func TestScreenshotRegion(t *testing.T) {
+	mkWindow := func() *image.RGBA {
+		// One colored pixel per backing pixel so the crop's provenance can be
+		// checked exactly: each pixel holds its own coordinates.
+		img := image.NewRGBA(image.Rect(0, 0, 10, 8))
+		for y := 0; y < 8; y++ {
+			for x := 0; x < 10; x++ {
+				img.SetRGBA(x, y, color.RGBA{R: uint8(x), G: uint8(y), B: 0, A: 255})
+			}
+		}
+		return img
+	}
+
+	t.Run("points convert to backing pixels at the region's edges", func(t *testing.T) {
+		full := mkWindow()
+		out, err := cropScreenshotRegion(full, image.Rect(1, 1, 3, 2), 2)
+		if err != nil {
+			t.Fatalf("valid region rejected: %v", err)
+		}
+		if got := out.Bounds().Size(); got != image.Pt(4, 2) {
+			t.Fatalf("crop size = %v, want (4,2): (3-1)x(2-1) points at scale 2", got)
+		}
+		if px := out.RGBAAt(0, 0); px != (color.RGBA{R: 2, G: 2, B: 0, A: 255}) {
+			t.Fatalf("crop origin pixel = %+v, want the backing pixel (2,2) of window point (1,1) at scale 2", px)
+		}
+		if px := out.RGBAAt(3, 1); px != (color.RGBA{R: 5, G: 3, B: 0, A: 255}) {
+			t.Fatalf("crop last pixel = %+v, want the backing pixel (5,3) before window point (3,2) at scale 2", px)
+		}
+	})
+
+	t.Run("region touching the window's far edge is inside", func(t *testing.T) {
+		full := mkWindow()
+		// The window is 5x4 points at scale 2: a region ending exactly at
+		// (5,4) is fully inside.
+		out, err := cropScreenshotRegion(full, image.Rect(3, 2, 5, 4), 2)
+		if err != nil {
+			t.Fatalf("edge-touching region rejected: %v", err)
+		}
+		if got := out.Bounds().Size(); got != image.Pt(4, 4) {
+			t.Fatalf("crop size = %v, want (4,4)", got)
+		}
+		if px := out.RGBAAt(0, 0); px != (color.RGBA{R: 6, G: 4, B: 0, A: 255}) {
+			t.Fatalf("crop origin pixel = %+v, want the backing pixel (6,4)", px)
+		}
+	})
+
+	t.Run("whole window region keeps every pixel", func(t *testing.T) {
+		full := mkWindow()
+		out, err := cropScreenshotRegion(full, image.Rect(0, 0, 5, 4), 2)
+		if err != nil {
+			t.Fatalf("whole-window region rejected: %v", err)
+		}
+		if got := out.Bounds().Size(); got != full.Bounds().Size() {
+			t.Fatalf("crop size = %v, want the full %v", got, full.Bounds().Size())
+		}
+	})
+
+	t.Run("empty regions are refused", func(t *testing.T) {
+		full := mkWindow()
+		for _, region := range []image.Rectangle{
+			{},
+			image.Rect(2, 2, 2, 3),
+			image.Rect(2, 2, 3, 2),
+		} {
+			if _, err := cropScreenshotRegion(full, region, 2); err == nil {
+				t.Fatalf("empty region %v accepted", region)
+			}
+		}
+	})
+
+	t.Run("regions outside the window are refused", func(t *testing.T) {
+		full := mkWindow()
+		for name, region := range map[string]image.Rectangle{
+			"negative x":          image.Rect(-1, 0, 2, 2),
+			"negative y":          image.Rect(0, -1, 2, 2),
+			"past the right edge": image.Rect(4, 0, 6, 2),
+			"past the bottom":     image.Rect(0, 3, 2, 5),
+			"entirely outside":    image.Rect(10, 10, 12, 12),
+		} {
+			if _, err := cropScreenshotRegion(full, region, 2); err == nil {
+				t.Fatalf("%s: region %v outside the window accepted", name, region)
+			}
+		}
+	})
+
+	t.Run("non-positive scale is refused", func(t *testing.T) {
+		full := mkWindow()
+		if _, err := cropScreenshotRegion(full, image.Rect(0, 0, 1, 1), 0); err == nil {
+			t.Fatal("zero scale accepted")
 		}
 	})
 }
