@@ -1,0 +1,457 @@
+package app
+
+// UI tests of the Repository Settings dialog's Issue Tracker and Diff
+// sections: rule rows validate and save, the overwrite protection refuses
+// external edits, a partial save keeps the written part applied, the
+// repository's own tab width overrides the global one, and the shared rules
+// of .issuetracker show read-only.
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
+)
+
+// typeInRuleField types text into the field labeled label — one of the
+// dialog's rule inputs — as a user selecting everything and typing over it.
+func typeInRuleField(t *testing.T, h *testHarness, label, text string) {
+	t.Helper()
+	info, ok := h.ui.AccessByRole(ui.RoleTextField, label)
+	if !ok {
+		t.Fatalf("no text field labeled %q; texts=%q", label, h.ui.Texts())
+	}
+	h.ui.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	h.ui.Frame()
+	h.ui.Command("selectAll")
+	h.ui.Type(text)
+	h.ui.Frame()
+}
+
+// cloneTrackerFile is the path of the fixture's clone-local issuetracker file.
+func cloneTrackerFile(repo *gitRepoFixture) string {
+	return filepath.Join(repo.Path(), ".git", "issuetracker")
+}
+
+// readCloneTrackerRules parses the fixture's clone-local issuetracker file
+// through the git layer: what the file means, escapes included, rather than
+// its raw bytes.
+func readCloneTrackerRules(t *testing.T, repo *gitRepoFixture) []git.TrackerRule {
+	t.Helper()
+	r := git.New(&git.LocalExecutor{Dir: repo.Path()})
+	rules, err := r.TrackerRules(false)
+	if err != nil {
+		t.Fatalf("read back clone tracker rules: %v", err)
+	}
+	return rules
+}
+
+// The Issue Tracker section of the dialog: a row added through Add Rule
+// takes a pattern and a URL, an invalid pattern shows its error and disables
+// Save even with a valid edit pending, and a fixed row saves into the
+// clone-local file.
+func TestRepoSettingsTrackerAddRowValidateAndSave(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-add")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	if !h.ui.HasText("Issue Tracker") {
+		t.Fatalf("the Issue Tracker section is missing; texts=%q", h.ui.Texts())
+	}
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+
+	typeInRuleField(t, h, "Rule 1 Pattern", "#(\\d+)")
+	typeInRuleField(t, h, "Rule 1 URL", "https://tracker.example.com/issues/$1")
+	if btn := repoSettingsSaveButton(t, h); btn.Disabled {
+		t.Fatal("Save is disabled with a valid new rule")
+	}
+
+	// Break the pattern: the row shows its error and Save disables.
+	typeInRuleField(t, h, "Rule 1 Pattern", "#(\\d+")
+	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
+		t.Fatal("Save is enabled with an invalid pattern")
+	}
+
+	typeInRuleField(t, h, "Rule 1 Pattern", "#(\\d+)")
+	if btn := repoSettingsSaveButton(t, h); btn.Disabled {
+		t.Fatal("Save is disabled after fixing the pattern")
+	}
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after a successful save; texts=%q", h.ui.Texts())
+	}
+	rules := readCloneTrackerRules(t, repo)
+	if len(rules) != 1 || rules[0].Regex != `#(\d+)` || rules[0].URL != "https://tracker.example.com/issues/$1" {
+		t.Fatalf("the clone tracker rules = %+v, want the saved rule", rules)
+	}
+}
+
+// Removing one of two rows drops exactly that rule from the saved file.
+func TestRepoSettingsTrackerRemoveRow(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-remove")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	typeInRuleField(t, h, "Rule 1 Pattern", "AAA")
+	typeInRuleField(t, h, "Rule 1 URL", "https://a.example.com/$0")
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	typeInRuleField(t, h, "Rule 2 Pattern", "BBB")
+	typeInRuleField(t, h, "Rule 2 URL", "https://b.example.com/$0")
+
+	// Remove the first row: the second survives the save.
+	mustClick(t, h, "Remove Rule")
+	h.ui.Frame()
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after a successful save; texts=%q", h.ui.Texts())
+	}
+	rules := readCloneTrackerRules(t, repo)
+	if len(rules) != 1 || rules[0].Regex != "BBB" || rules[0].URL != "https://b.example.com/$0" {
+		t.Fatalf("the clone tracker rules = %+v, want only the second row's rule", rules)
+	}
+}
+
+// A row with both fields empty is ignored: it neither blocks nor writes.
+func TestRepoSettingsTrackerEmptyRowsIgnored(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-empty")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	// Only the identity changes; the empty rule row must not count.
+	typeInRepoSettingsField(t, h, "Repository user email", "empty.rows@example.com")
+	if btn := repoSettingsSaveButton(t, h); btn.Disabled {
+		t.Fatal("Save is disabled although a real change is pending")
+	}
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after the save; texts=%q", h.ui.Texts())
+	}
+	if content, err := os.ReadFile(cloneTrackerFile(repo)); err == nil && strings.Contains(string(content), "issuetracker") {
+		t.Fatalf("the empty row wrote rules:\n%s", content)
+	}
+}
+
+// Rules saved through the dialog link commit messages immediately: no
+// reopening the repository, no second read.
+func TestRepoSettingsTrackerSaveShowsLinksImmediately(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-links")
+	hash := repo.CommitFile("a.txt", "one\n", "fix #42 now")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	h.drain()
+	// The repository opened without rules: the commit detail shows no link.
+	clickCommitRow(t, h, hash, "fix #42 now")
+	h.ui.Frame()
+	h.drain()
+	if _, ok := h.ui.AccessByRole(ui.RoleLink, "#42"); ok {
+		t.Fatal("a link showed before any rule existed")
+	}
+
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	typeInRuleField(t, h, "Rule 1 Pattern", "#(\\d+)")
+	typeInRuleField(t, h, "Rule 1 URL", "https://tracker.example.com/issues/$1")
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after the save; texts=%q", h.ui.Texts())
+	}
+
+	// The already selected commit links its issue reference at once.
+	h.ui.Frame()
+	link := accessLink(t, h, "#42")
+	clickAccess(t, h, link)
+	urls := h.ui.OpenedURLs()
+	if len(urls) != 1 || urls[0] != "https://tracker.example.com/issues/42" {
+		t.Fatalf("opened URLs = %v, want the new rule's URL", urls)
+	}
+}
+
+// When the rules file changes underneath the open dialog, saving refuses:
+// the dialog stays open with the conflict message and nothing is written.
+func TestRepoSettingsTrackerExternalChangeRefuses(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-external")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	// Someone else writes rules after the dialog read the file.
+	outside := "[issuetracker \"outside\"]\n\tregex = zzz\n\turl = https://outside.example.com\n"
+	if err := os.WriteFile(cloneTrackerFile(repo), []byte(outside), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	typeInRuleField(t, h, "Rule 1 Pattern", "AAA")
+	typeInRuleField(t, h, "Rule 1 URL", "https://a.example.com/$0")
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if !repoSettingsUI(h.app).open {
+		t.Fatal("the dialog closed although the save was refused")
+	}
+	want := "issue tracker rules changed since they were read. Close and reopen this dialog to see them."
+	if !h.ui.HasText(want) {
+		t.Fatalf("conflict message missing; texts=%q", h.ui.Texts())
+	}
+	content, err := os.ReadFile(cloneTrackerFile(repo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(content) != outside {
+		t.Fatalf("the external edit was overwritten:\nwant:\n%s\ngot:\n%s", outside, content)
+	}
+}
+
+// When the identity write succeeds and the rules write fails, the next save
+// does not fail the identity again as changed: the part already written
+// counts as applied.
+func TestRepoSettingsPartialSaveKeepsWrittenParts(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-partial")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "--unset", "user.email")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	// Both parts change; the rules file changes underneath so only their
+	// write can fail.
+	typeInRepoSettingsField(t, h, "Repository user email", "partial@example.com")
+	mustClick(t, h, "Add Rule")
+	h.ui.Frame()
+	typeInRuleField(t, h, "Rule 1 Pattern", "AAA")
+	typeInRuleField(t, h, "Rule 1 URL", "https://a.example.com/$0")
+	outside := "[issuetracker \"outside\"]\n\tregex = zzz\n\turl = https://outside.example.com\n"
+	if err := os.WriteFile(cloneTrackerFile(repo), []byte(outside), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+
+	if !repoSettingsUI(h.app).open {
+		t.Fatal("the dialog closed although the rules write failed")
+	}
+	if !h.ui.HasText("Issue tracker") || !h.ui.HasText("changed since they were read") {
+		t.Fatalf("the issue tracker error is missing; texts=%q", h.ui.Texts())
+	}
+	// The identity part succeeded and stays written.
+	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.email")); got != "partial@example.com" {
+		t.Fatalf("user.email = %q, want the written partial@example.com", got)
+	}
+
+	// Saving again: the identity must not fail as changed — it counts as
+	// applied since it was written.
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+	if !repoSettingsUI(h.app).open {
+		t.Fatal("the dialog closed although the rules write still fails")
+	}
+	texts := strings.Join(h.ui.Texts(), "\n")
+	if strings.Contains(texts, "Commit identity") {
+		t.Fatalf("the second save reported the identity again; texts=%q", h.ui.Texts())
+	}
+}
+
+// A broken clone-local rules file fails the dialog's read: the error shows
+// with a Retry button and Save is disabled, exactly as a broken identity
+// read, and repairing the file lets the retry load everything.
+func TestRepoSettingsTrackerReadFailureShowsErrorAndRetry(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-readerr")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	broken := []byte("[issuetracker \"a\"\nregex = x\n")
+	if err := os.WriteFile(cloneTrackerFile(repo), broken, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	if !h.ui.HasText("bad config") {
+		t.Fatalf("no tracker read error shown; texts=%q", h.ui.Texts())
+	}
+	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
+		t.Fatal("Save is enabled although the rules read failed")
+	}
+
+	// Repair and retry: the dialog loads the rules for editing.
+	good := "[issuetracker \"good\"]\n\tregex = fixed\n\turl = https://good.example.com\n"
+	if err := os.WriteFile(cloneTrackerFile(repo), []byte(good), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustClick(t, h, "Retry")
+	h.drain()
+	if h.ui.HasText("bad config") {
+		t.Fatalf("the read error survived the successful retry; texts=%q", h.ui.Texts())
+	}
+	// The loaded rule fills a row.
+	if field, ok := h.ui.AccessByRole(ui.RoleTextField, "Rule 1 Pattern"); !ok || field.Value != "fixed" {
+		fields := []string{}
+		for _, a := range h.ui.AccessAll() {
+			if a.Role == ui.RoleTextField {
+				fields = append(fields, a.Name+"="+a.Value)
+			}
+		}
+		t.Fatalf("rule row after retry = %+v (found=%v), want the loaded pattern; fields=%v", field, ok, fields)
+	}
+}
+
+// The shared rules of the working tree's .issuetracker list read-only in
+// the dialog; a rule that cannot link shows why.
+func TestRepoSettingsSharedRulesListed(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-shared")
+	repo.WriteFile(".issuetracker", "[issuetracker \"good\"]\n\tregex = \"#(\\\\d+)\"\n\turl = https://shared.example.com/$1\n[issuetracker \"bad\"]\n\tregex = broken\n\turl = javascript:alert(1)\n")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	if !h.ui.HasText("Shared through .issuetracker in the repository:") {
+		t.Fatalf("the shared rules header is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("#(\\d+)") {
+		t.Fatalf("the shared rule's pattern is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("https://shared.example.com/$1") {
+		t.Fatalf("the shared rule's URL is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("http") {
+		t.Fatalf("no reason shown for the unusable rule; texts=%q", h.ui.Texts())
+	}
+	// Shared rules alone do not enable Save: nothing changed.
+	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
+		t.Fatal("Save is enabled without any change")
+	}
+}
+
+// The dialog's Tab Width popup writes the repository's own setting: the
+// diffs of this repository expand tabs with it while other repositories
+// keep the global width, and choosing Use Global again clears the override.
+func TestRepoSettingsTabWidth(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-tab")
+	repo.CommitFile("code.go", "package main\n\nfunc f() {\n\tvar indented = 1\n\tvar other = 1\n}\n", "base")
+	repo.WriteFile("code.go", "package main\n\nfunc f() {\n\tvar indented = 2\n\tvar other = 2\n}\n")
+	other := newGitRepo(t, "rst-tab-other")
+	other.CommitFile("o.go", "package main\n\nfunc g() {\n\tvar x = 1\n}\n", "base")
+	other.WriteFile("o.go", "package main\n\nfunc g() {\n\tvar x = 2\n}\n")
+
+	h := openChangesHarness(t, repo)
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+
+	if !h.ui.HasText("Diff") {
+		t.Fatalf("the Diff section is missing; texts=%q", h.ui.Texts())
+	}
+	// The popup offers Use Global with the global effective width.
+	if !h.ui.HasText("Use Global (4)") {
+		t.Fatalf("the Use Global choice is missing; texts=%q", h.ui.Texts())
+	}
+	driveSelect(t, h, "Repository Diff Tab Width", 0, 1)
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after the save; texts=%q", h.ui.Texts())
+	}
+
+	meta, ok := h.store.Get(h.app.session.Meta().ID)
+	if !ok {
+		t.Fatal("the repository is missing from the store")
+	}
+	if meta.Local.TabWidth != 2 {
+		t.Fatalf("stored TabWidth = %d, want 2", meta.Local.TabWidth)
+	}
+	if got := h.app.session.DiffTabWidth(); got != 2 {
+		t.Fatalf("session DiffTabWidth = %d, want 2", got)
+	}
+
+	// The open diff of this repository expands tabs with 2.
+	mustClick(t, h, "Unstaged code.go")
+	h.drain()
+	if h.app.changesView.diff.state == nil {
+		t.Fatal("no diff state: the diff did not open")
+	}
+	if got := h.app.changesView.diff.state.TabSize; got != 2 {
+		t.Fatalf("diff tab size = %d, want the repository's 2", got)
+	}
+
+	// Another repository without its own choice uses the global width.
+	h.openRepo(other.StoreRepo())
+	h.drain()
+	if got := h.app.session.DiffTabWidth(); got != 0 {
+		t.Fatalf("other repository's DiffTabWidth = %d, want the global 0", got)
+	}
+	mustClick(t, h, "Unstaged o.go")
+	h.drain()
+	if h.app.changesView.diff.state == nil {
+		t.Fatal("no diff state in the other repository")
+	}
+	if got := h.app.changesView.diff.state.TabSize; got != 0 {
+		t.Fatalf("other repository diff tab size = %d, want the global default", got)
+	}
+
+	// Back in the first repository, choosing Use Global clears the override.
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+	driveSelect(t, h, "Repository Diff Tab Width", 1, 0)
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("the dialog stayed open after clearing; texts=%q", h.ui.Texts())
+	}
+	meta, ok = h.store.Get(h.app.session.Meta().ID)
+	if !ok {
+		t.Fatal("the repository is missing from the store")
+	}
+	if meta.Local.TabWidth != 0 {
+		t.Fatalf("stored TabWidth after Use Global = %d, want 0", meta.Local.TabWidth)
+	}
+	if got := h.app.session.DiffTabWidth(); got != 0 {
+		t.Fatalf("session DiffTabWidth after Use Global = %d, want the global 0", got)
+	}
+}
