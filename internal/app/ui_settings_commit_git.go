@@ -280,6 +280,11 @@ func (a *app) primeGitSettings() {
 	st.saveErr = ""
 	st.saving = false
 	st.saveGen++
+	// The GitHub section primed with the page starts clean, as the toolchain
+	// drafts do: a half-typed token of an earlier visit does not come back.
+	gt := githubTokenStateOf(a)
+	gt.draft = ""
+	gt.err = ""
 	a.startGitSettingsLoad(st)
 }
 
@@ -515,6 +520,8 @@ func (a *app) settingsGitPage(c *ui.Context, p palette) {
 			if st.saveErr != "" {
 				ui.Text(c, st.saveErr).FontSize(11.5).TextColor(p.danger).MaxWidth(400)
 			}
+
+			a.githubTokenSection(c, p)
 		})
 	})
 }

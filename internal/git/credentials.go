@@ -12,20 +12,26 @@ import (
 // environment, the git configuration or a file; for a repository on a
 // server it travels on the standard input of ssh.
 type Credential struct {
-	// URL is the remote, http or https, without a user.
+	// URL is the remote, http or https, without a user. One without a
+	// path — https://github.com, or with the slash alone — binds the host
+	// instead: every repository of it shares the account.
 	URL      string
 	Username string
 	Password string
 }
 
 // remoteURL is the credential's URL, cleaned, or nil when it is not one
-// git asks a password for.
+// git asks a password for. A path of the slash alone is no path, so the
+// two ways of writing a host binding are one.
 func (c Credential) remoteURL() *url.URL {
 	u, err := url.Parse(strings.TrimSpace(c.URL))
 	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
 		return nil
 	}
 	u.User = nil
+	if u.Path == "/" {
+		u.Path = ""
+	}
 	return u
 }
 
@@ -41,7 +47,8 @@ func credentialConfig(creds []Credential) []string {
 			continue
 		}
 		// git matches the configuration by path, where repo and repo.git
-		// differ: both get it.
+		// differ: both get it. The host binding has no path at all, so the
+		// two shapes come out as the same key and only the first survives.
 		other := *u
 		other.Path = strings.TrimSuffix(u.Path, "/")
 		if strings.HasSuffix(other.Path, ".git") {
@@ -49,8 +56,13 @@ func credentialConfig(creds []Credential) []string {
 		} else if other.Path != "" {
 			other.Path += ".git"
 		}
+		seen := map[string]bool{}
 		for _, v := range []*url.URL{u, &other} {
 			key := "credential." + v.String()
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			out = append(out, "-c", key+".helper=", "-c", key+".useHttpPath=true")
 			if c.Username != "" {
 				out = append(out, "-c", key+".username="+c.Username)
@@ -71,23 +83,36 @@ func sameRemotePath(a, b string) bool {
 }
 
 // credentialFor answers a question of git from the bound credentials:
-// the remote with the same host and path. git says the path, as the
-// configuration asks it to for these remotes; another repository of the
-// same host is asked to the user.
+// the remote with the same host and path, or — when no credential names
+// the path — a host binding, whose URL carries no path and so answers for
+// every repository of its host. git says the path, as the configuration
+// asks it to for these remotes; a question without one is never answered,
+// and a repository of another scheme, host or port is asked to the user.
 func credentialFor(creds []Credential, prompt string) (string, bool) {
 	asked, ok := promptURL(prompt)
 	if !ok || strings.Trim(asked.Path, "/") == "" {
 		return "", false
 	}
-	for _, c := range creds {
-		u := c.remoteURL()
-		if u == nil || u.Scheme != asked.Scheme || !strings.EqualFold(u.Host, asked.Host) || !sameRemotePath(u.Path, asked.Path) {
-			continue
+	for _, hostOnly := range []bool{false, true} {
+		for _, c := range creds {
+			u := c.remoteURL()
+			if u == nil || u.Scheme != asked.Scheme || !strings.EqualFold(u.Host, asked.Host) {
+				continue
+			}
+			if hostOnly {
+				// A path binding never widens to the whole host: only an
+				// empty path binds the host.
+				if strings.Trim(u.Path, "/") != "" {
+					continue
+				}
+			} else if !sameRemotePath(u.Path, asked.Path) {
+				continue
+			}
+			if strings.HasPrefix(strings.TrimSpace(prompt), "Username") {
+				return c.Username, c.Username != ""
+			}
+			return c.Password, true
 		}
-		if strings.HasPrefix(strings.TrimSpace(prompt), "Username") {
-			return c.Username, c.Username != ""
-		}
-		return c.Password, true
 	}
 	return "", false
 }

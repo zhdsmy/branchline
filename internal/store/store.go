@@ -699,6 +699,9 @@ type Settings struct {
 	// registered depth of 6, while an older store keeps the historical
 	// fallback of 4.
 	ScanDepth int `json:"scanDepth,omitempty"`
+	// GitHubToken records only that a GitHub personal access token was
+	// saved — the token itself lives in the login keychain, never here.
+	GitHubToken bool `json:"githubToken,omitempty"`
 }
 
 // ToolSetup is a program and its arguments, with $LOCAL, $REMOTE, $BASE and
@@ -751,7 +754,8 @@ func settingsUnset(v Settings) bool {
 		v.AuthorName == "" && v.AuthorEmail == "" && !v.SignedOffBy && v.GitPath == "" && v.EnvPath == "" && !v.VerboseGit && !v.TraceGit && !v.TraceCurl && !v.TraceSSH && !v.TracePack && !v.TracePerf && v.Terminal == "" && v.Editor == "" &&
 		v.DiffTool == "" && v.MergeTool == "" && v.CustomDiff == (ToolSetup{}) && v.CustomMerge == (ToolSetup{}) && v.DiffFont == "" && v.DiffFontSize == 0 && v.DiffTabWidth == 0 && len(v.SourceFolders) == 0 && len(v.SSHKeys) == 0 && len(v.SSHKeyFiles) == 0 &&
 		!v.GitHubAvatars && !v.HandleGitHub && !v.HandleBitbucket && v.CommitPrompt == "" && v.ReviewPrompt == "" && v.UpdateFeed == "" && v.SupportEmail == "" && v.LastUpdateCheck == "" && len(v.Commands) == 0 &&
-		len(v.MergeTools) == 0 && !v.NoIssueLinks && !v.DisableStatusUpdate && v.StatusUpdateSeconds == 0 && !v.AutoCheckUpdates && !v.AutoDownloadUpdates && v.UpdateInterval == "" && v.UpdateChannel == "" && !v.NoSyntaxHighlight && v.ScanDepth == 0
+		len(v.MergeTools) == 0 && !v.NoIssueLinks && !v.DisableStatusUpdate && v.StatusUpdateSeconds == 0 && !v.AutoCheckUpdates && !v.AutoDownloadUpdates && v.UpdateInterval == "" && v.UpdateChannel == "" && !v.NoSyntaxHighlight && v.ScanDepth == 0 &&
+		!v.GitHubToken
 }
 
 func (s *Store) Settings() Settings {

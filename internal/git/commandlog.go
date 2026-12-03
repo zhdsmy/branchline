@@ -469,7 +469,67 @@ func redactLine(line string, truncatedAtEnd bool) string {
 	line = redactHeaderLine(line)
 	line = redactBearerAndBasicTokens(line)
 	line = redactSensitiveKeyValues(line)
+	line = redactGitHubTokens(line)
 	return line
+}
+
+// gitHubTokenPrefixes start the tokens GitHub issues: the classic personal
+// access token ghp_, the OAuth access token gho_, the user-to-server ghu_,
+// the server-to-server ghs_ and the refresh token ghr_, and the fine-grained
+// personal access token github_pat_. A run of fewer than twenty characters
+// after the prefix is not a token.
+var gitHubTokenPrefixes = []struct {
+	prefix      string
+	underscores bool
+}{
+	{"ghp_", false},
+	{"gho_", false},
+	{"ghu_", false},
+	{"ghs_", false},
+	{"ghr_", false},
+	{"github_pat_", true},
+}
+
+// redactGitHubTokens replaces every GitHub token in the line — a prefix and
+// twenty or more characters of its alphabet — with [REDACTED]. The scan is
+// one pass in the order the prefixes stand in the text, so replacements
+// never shift what is still to be searched.
+func redactGitHubTokens(line string) string {
+	if !strings.Contains(line, "g") {
+		return line
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(line) {
+		prefix, underscores, found := "", false, false
+		for _, p := range gitHubTokenPrefixes {
+			if strings.HasPrefix(line[i:], p.prefix) {
+				prefix, underscores, found = p.prefix, p.underscores, true
+				break
+			}
+		}
+		if !found {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		end := i + len(prefix)
+		for end < len(line) && isGitHubTokenChar(line[end], underscores) {
+			end++
+		}
+		if end-i-len(prefix) < 20 {
+			b.WriteByte(line[i])
+			i++
+			continue
+		}
+		b.WriteString("[REDACTED]")
+		i = end
+	}
+	return b.String()
+}
+
+func isGitHubTokenChar(c byte, underscores bool) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || underscores && c == '_'
 }
 
 var urlSchemes = []string{"https://", "http://", "ssh://", "git://", "ftps://", "ftp://"}

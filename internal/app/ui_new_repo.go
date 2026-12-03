@@ -220,6 +220,9 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 	}
 	st2 := syncStateFor(a)
 	ask := st2.ask
+	// The token binds on the UI thread for the executor on this Mac; the
+	// server side gets none, as the token is never sent to a server.
+	creds := a.tokenCredentials()
 
 	st.busy, st.err = true, ""
 	st.gen++
@@ -228,7 +231,7 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 	st2.syncWorkerStarted()
 	a.spawn(func() {
 		defer st2.syncWorkerDone()
-		top, err := initNewInto(onServer, parentInput, remote, name, branch, prefs, ask)
+		top, err := initNewInto(onServer, parentInput, remote, name, branch, prefs, ask, creds)
 		a.post(func() {
 			if !st.open || st.gen != gen {
 				return
@@ -267,16 +270,16 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 // than the input path: the server answers ~/ with the absolute home, and a
 // path through a symlink with the canonical one. The returned error already
 // reads for the user; the caller decides how much of it to show.
-func initNewInto(onServer bool, parentInput string, remote store.Repo, name, branch string, prefs store.Settings, ask *git.AskPass) (string, error) {
+func initNewInto(onServer bool, parentInput string, remote store.Repo, name, branch string, prefs store.Settings, ask *git.AskPass, creds []git.Credential) (string, error) {
 	var ex git.Executor
 	if onServer {
-		ex = repoWithAskPass(git.New(remote.ExecutorFor(prefs)), ask).Exec
+		ex = repoWithAskPass(git.New(remote.ExecutorFor(prefs)), ask, nil).Exec
 	} else {
 		parent := expandCloneHome(parentInput)
 		if !filepath.IsAbs(parent) {
 			return "", fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
 		}
-		ex = repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)), ask).Exec
+		ex = repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)), ask, creds).Exec
 	}
 	return git.InitNew(ex, name, branch)
 }
