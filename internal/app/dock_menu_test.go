@@ -251,7 +251,7 @@ func TestDockMenuClickSwitchesRepository(t *testing.T) {
 	beta.CommitFile("b.txt", "two\n", "beta commit")
 
 	h := newTestApp(t)
-	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+	seedDockRepo(t, h, alpha.StoreRepo())
 	betaSaved := seedDockRepo(t, h, beta.StoreRepo())
 	h.openRepo(alpha.StoreRepo())
 	h.drain()
@@ -276,7 +276,6 @@ func TestDockMenuClickSwitchesRepository(t *testing.T) {
 	if got := rec.labels(); len(got) == 0 || got[0] != "dock-sw-beta" {
 		t.Fatalf("after the switch the labels = %v, want dock-sw-beta first", got)
 	}
-	_ = alphaSaved
 }
 
 // Choosing the repository already open changes nothing: the session
