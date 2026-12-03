@@ -54,16 +54,44 @@ func (a *app) tagsSectionContextMenu(m *ui.Menu) {
 	a.tagsSortMenuItems(m)
 }
 
-// remoteFetchMenuItem is the first entry of a remote row's context menu:
-// fetching only that remote, downloading its new branches and pruning the
-// ones deleted there, never the other remotes the repository knows. The
-// separator behind it is emitted here as well, so the menu's head stays one
-// call in the row.
+// remoteFetchMenuItem is the head of a remote row's context menu: fetching
+// only that remote, downloading its new branches and pruning the ones deleted
+// there, never the other remotes the repository knows — and beneath it the
+// automatic fetch's per-remote toggle, a checked item while the remote is
+// included in automatic fetching. The separator behind them is emitted here
+// as well, so the menu's head stays one call in the row.
 func (a *app) remoteFetchMenuItem(m *ui.Menu, remote string) {
 	if m.Item("Fetch '" + remote + "'").Disabled(a.session.Busy()).Chosen() {
 		a.fetchRemote(remote)
 	}
+	if m.Item("Fetch '" + remote + "' Automatically").Checked(repoLocalSettings(a).AutoFetches(remote)).Disabled(a.store == nil).Chosen() {
+		a.toggleRemoteAutoFetch(remote)
+	}
 	m.Separator()
+}
+
+// toggleRemoteAutoFetch flips the remote's inclusion in automatic fetching
+// and saves it in the repository's settings: the check mark is nothing but
+// the saved preference, so it toggles the same whether the global master
+// switch is on or off — excluding a remote fetches nothing. The settings
+// write preserves every other per-repository setting, and a failed write
+// surfaces as the settings toast, as the other per-repository choices' do.
+func (a *app) toggleRemoteAutoFetch(remote string) {
+	if a.store == nil {
+		return
+	}
+	id := a.session.Meta().ID
+	if id == "" {
+		return
+	}
+	meta, ok := a.store.Get(id)
+	if !ok {
+		return
+	}
+	included := meta.Local.AutoFetches(remote)
+	if err := a.store.UpdateLocal(id, meta.Local.WithAutoFetch(remote, !included)); err != nil {
+		a.toast = "Cannot save settings: " + err.Error()
+	}
 }
 
 // fetchRemote fetches one remote through the sync worker and its askpass
@@ -106,6 +134,9 @@ func (a *app) fetchRemote(remote string) {
 		if dropIfStale(a, gen) {
 			return
 		}
+		// This fetch is one of the open repository's as much as the toolbar's:
+		// its end restarts the automatic fetch's interval.
+		noteRepoFetched(a)
 	}) {
 		st.syncWorkerDone()
 	}
