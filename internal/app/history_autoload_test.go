@@ -75,7 +75,7 @@ func scrollFileHistoryToLoad(t *testing.T, h *testHarness) bool {
 		if last >= len(st.histCommits)-1 {
 			return false
 		}
-		scrollListStep(t, h, "File History", 600)
+		scrollListStep(t, h, "File History", 240)
 	}
 	t.Fatalf("never reached the end of the file history list; texts=%q", h.ui.Texts())
 	return false
@@ -111,6 +111,9 @@ func TestHistoryAutoLoadAtEnd(t *testing.T) {
 
 	if !scrollHistoryToLoad(t, h) {
 		t.Fatal("reached the end of the commit list without a page read starting")
+	}
+	if _, last := h.app.historyView.list.Visible(); last >= 499 {
+		t.Fatalf("page read waited until last visible row %d, want it to start in the near-end zone before row 499", last)
 	}
 	if got := h.app.session.logLimit; got != 1000 {
 		t.Fatalf("logLimit after reaching the end = %d, want 1000 (exactly one step)", got)
@@ -287,7 +290,15 @@ func TestHistoryAutoLoadSkippedWhileBusy(t *testing.T) {
 	h.queue.ResumeWorkers()
 	h.queue.ReleaseWorker(writeWorker)
 	h.drain()
-	h.ui.Frame()
+	for range 3 {
+		h.ui.Frame()
+	}
+	if h.app.session.Loading() {
+		t.Fatal("a queued page read started after the busy write finished")
+	}
+	if got := h.app.session.logLimit; got != 500 {
+		t.Fatalf("logLimit changed after the busy write finished = %d, want 500", got)
+	}
 
 	// The button still reads once the write is done.
 	if err := h.ui.Click("Load More"); err != nil {
@@ -324,6 +335,9 @@ func TestHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 	// second arrival must not pile another page onto the read.
 	for range 3 {
 		scrollHistoryStep(t, h, -1500)
+	}
+	if _, last := h.app.historyView.list.Visible(); last >= 399 {
+		t.Fatalf("scrolling away left last visible row = %d, want outside the near-end zone (< 399)", last)
 	}
 	for step := 0; step < 200; step++ {
 		_, last := h.app.historyView.list.Visible()
@@ -451,8 +465,10 @@ func openAutoLoadFileHistory(t *testing.T, name string, n int) *testHarness {
 	return h
 }
 
-// Scrolling the File History list to its end reads the next page of the
-// file's commits without the Load More button.
+// Scrolling the File History list near its end reads the next page of the
+// file's commits ahead of the last row without the Load More button;
+// standing at the end starts no further read until the user scrolls on to
+// the new end.
 func TestFileHistoryAutoLoadNextPage(t *testing.T) {
 	h := openAutoLoadFileHistory(t, "fh-autoload", 250)
 
@@ -463,6 +479,9 @@ func TestFileHistoryAutoLoadNextPage(t *testing.T) {
 
 	if !scrollFileHistoryToLoad(t, h) {
 		t.Fatal("reached the end of the file history list without a page read starting")
+	}
+	if _, last := st.histList.Visible(); last >= 99 {
+		t.Fatalf("file history read waited until last visible row %d, want it to start in the near-end zone before row 99", last)
 	}
 	if got := st.histLimit; got != 200 {
 		t.Fatalf("histLimit after reaching the end = %d, want 200 (exactly one step)", got)
@@ -475,10 +494,97 @@ func TestFileHistoryAutoLoadNextPage(t *testing.T) {
 	if st.histLimit != 200 {
 		t.Fatalf("histLimit after auto-load = %d, want 200 (no second read)", st.histLimit)
 	}
+
+	// Standing still after the page arrived reads nothing more.
+	for range 5 {
+		h.ui.Frame()
+	}
+	if len(st.histCommits) != 200 || st.histLimit != 200 || st.histLoading {
+		t.Fatalf("frames after first auto-load = %d commits, histLimit %d (loading=%v), want 200, 200 (loading=false)", len(st.histCommits), st.histLimit, st.histLoading)
+	}
+
+	// Scrolling on to the new end reads the third and final page.
+	if !scrollFileHistoryToLoad(t, h) {
+		t.Fatal("scrolling to the new file history end started no page read")
+	}
+	h.drain()
+	if len(st.histCommits) != 250 || st.histLimit != 300 {
+		t.Fatalf("after second auto-load = %d commits, histLimit %d, want 250, 300", len(st.histCommits), st.histLimit)
+	}
 }
 
-// While a File History read is in flight, scrolling the end again starts
-// no second read.
+// Moving to the second commit or scrolling into the middle of the File
+// History list — farther from the end than the near-end zone — starts no
+// page read; continuing into the near-end zone does.
+func TestFileHistoryAutoLoadNotInMiddle(t *testing.T) {
+	h := openAutoLoadFileHistory(t, "fh-automid", 250)
+
+	st := h.app.fileInspectorUI()
+	firstCommit := st.histCommits[0]
+	if err := h.ui.Click(fileCommitRowLabel(firstCommit.Hash, firstCommit.Subject)); err != nil {
+		t.Fatalf("click first file commit row: %v", err)
+	}
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyDown)
+	h.ui.Frame()
+	if st.histLoading || st.histLimit != 100 {
+		t.Fatalf("pressing Down from the first row started a read: loading=%v histLimit=%d, want false, 100", st.histLoading, st.histLimit)
+	}
+
+	for step := 0; step < 20; step++ {
+		_, last := st.histList.Visible()
+		if last >= 30 {
+			break
+		}
+		scrollListStep(t, h, "File History", 240)
+	}
+	_, last := st.histList.Visible()
+	if last < 30 || last >= 79 {
+		t.Fatalf("last visible row = %d, want the middle of the first page (30..78)", last)
+	}
+	if st.histLoading || st.histLimit != 100 || len(st.histCommits) != 100 {
+		t.Fatalf("middle of file history started a read: loading=%v histLimit=%d commits=%d", st.histLoading, st.histLimit, len(st.histCommits))
+	}
+
+	if !scrollFileHistoryToLoad(t, h) {
+		t.Fatal("continuing to the file history end started no page read")
+	}
+	h.drain()
+	if len(st.histCommits) != 200 || st.histLimit != 200 {
+		t.Fatalf("after scrolling to end = %d commits, histLimit %d, want 200, 200", len(st.histCommits), st.histLimit)
+	}
+}
+
+// With every commit of the file already loaded (fewer commits than
+// histLimit), scrolling File History to the end starts no read.
+func TestFileHistoryAutoLoadSkippedWhenFullyLoaded(t *testing.T) {
+	h := openAutoLoadFileHistory(t, "fh-autofull", 50)
+
+	st := h.app.fileInspectorUI()
+	if len(st.histCommits) != 50 || st.histLimit != 100 {
+		t.Fatalf("fixture = %d commits, histLimit %d, want 50, 100", len(st.histCommits), st.histLimit)
+	}
+
+	for step := 0; step < 40; step++ {
+		_, last := st.histList.Visible()
+		if last >= len(st.histCommits)-1 {
+			break
+		}
+		scrollListStep(t, h, "File History", 240)
+	}
+	for range 3 {
+		h.ui.Frame()
+	}
+	if st.histLoading {
+		t.Fatal("a file history read started although every commit is loaded")
+	}
+	if len(st.histCommits) != 50 || st.histLimit != 100 {
+		t.Fatalf("after scrolling fully loaded file history = %d commits, histLimit %d, want 50, 100", len(st.histCommits), st.histLimit)
+	}
+}
+
+// While a File History read is in flight, scrolling away from the end and
+// back to it starts no second read.
 func TestFileHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 	h := openAutoLoadFileHistory(t, "fh-autoloading", 250)
 
@@ -498,12 +604,15 @@ func TestFileHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 	for range 3 {
 		scrollListStep(t, h, "File History", -600)
 	}
+	if _, last := st.histList.Visible(); last >= 79 {
+		t.Fatalf("scrolling away left last visible row = %d, want outside the near-end zone (< 79)", last)
+	}
 	for step := 0; step < 100; step++ {
 		_, last := st.histList.Visible()
 		if last >= len(st.histCommits)-1 {
 			break
 		}
-		scrollListStep(t, h, "File History", 600)
+		scrollListStep(t, h, "File History", 240)
 	}
 	if got := st.histLimit; got != 200 {
 		t.Fatalf("histLimit grew during the in-flight read: %d, want 200", got)

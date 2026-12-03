@@ -30,9 +30,9 @@ const (
 const fileHistoryPageSize = 100
 
 // fileHistoryListNearEnd is how many rows before the end of the file's
-// commit list count as near it for automatic loading: the page is 100 rows,
-// so the read starts as the user enters the last pageful.
-const fileHistoryListNearEnd = 100
+// commit list count as near it for automatic loading: one page is 100 rows,
+// so the next page starts about a fifth of it before the user reaches the end.
+const fileHistoryListNearEnd = 20
 
 // fileBlameBatchWindow is the longest the streaming blame read collects
 // hunks before another batch goes to the UI: attribution fills in steps of
@@ -641,8 +641,7 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 	st.histList.NearEnd = fileHistoryListNearEnd
 	st.histList.EndReached = func(int) {
 		if len(st.histCommits) >= st.histLimit && !st.histLoading {
-			st.histLimit += fileHistoryPageSize
-			a.startFileHistoryLogLoad()
+			a.loadMoreFileHistory()
 		}
 	}
 
@@ -733,10 +732,18 @@ func (a *app) fileHistoryLoadMoreRow(c *ui.Context, p palette) {
 			ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(fg).SingleLine()
 		})
 		if b.Clicked() {
-			st.histLimit += fileHistoryPageSize
-			a.startFileHistoryLogLoad()
+			a.loadMoreFileHistory()
 		}
 	})
+}
+
+// loadMoreFileHistory grows the file's commit walk by one page and starts the
+// background read. Both the Load More button and the list's EndReached
+// callback use it.
+func (a *app) loadMoreFileHistory() {
+	st := a.fileInspectorUI()
+	st.histLimit += fileHistoryPageSize
+	a.startFileHistoryLogLoad()
 }
 
 // fileBlameModeView is the Blame mode: the lines of the file with the commit
