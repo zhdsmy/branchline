@@ -359,20 +359,29 @@ func (a *app) addLocalRepo(st *reposUIState) {
 		if err != nil || dir == "" {
 			return
 		}
-		repo := git.New(store.Repo{Kind: store.Local, Path: dir}.ExecutorFor(prefs))
-		top, topErr := repo.TopLevel()
-		a.post(func() {
-			if isNotRepository(topErr) {
-				st.notGitOpen, st.notGitDir = true, dir
-				st.notGitRepo = store.Repo{Kind: store.Local, Path: dir}
-				return
-			}
-			if topErr != nil {
-				a.toast = fmt.Sprintf("Cannot open %s: %s", dir, git.RedactText(topErr.Error()))
-				return
-			}
-			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
-		})
+		a.addLocalRepoAt(st, prefs, dir)
+	})
+}
+
+// addLocalRepoAt is the worker body everything adding a local folder shares —
+// the picker of Add Local Repository and a folder dropped on the window. It
+// runs inside a background worker: dir reduces to the root of the repository
+// it is in, saves and opens it. A folder outside any repository opens the
+// not-a-git notice; any other error reads as a toast.
+func (a *app) addLocalRepoAt(st *reposUIState, prefs store.Settings, dir string) {
+	repo := git.New(store.Repo{Kind: store.Local, Path: dir}.ExecutorFor(prefs))
+	top, topErr := repo.TopLevel()
+	a.post(func() {
+		if isNotRepository(topErr) {
+			st.notGitOpen, st.notGitDir = true, dir
+			st.notGitRepo = store.Repo{Kind: store.Local, Path: dir}
+			return
+		}
+		if topErr != nil {
+			a.toast = fmt.Sprintf("Cannot open %s: %s", dir, git.RedactText(topErr.Error()))
+			return
+		}
+		a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 	})
 }
 

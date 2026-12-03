@@ -85,6 +85,16 @@ type app struct {
 	menubarEnabled map[string]bool
 	dialogOpen     bool
 
+	// dockMenuSink installs the Dock menu of recent repositories: in
+	// production it is App.Dock.SetMenu, assigned in Run once the window
+	// exists; tests substitute a recorder. nil means no Dock integration,
+	// and the per-frame revision check skips entirely. dockMenuRev is the
+	// store revision the installed menu was built at, advanced by one so
+	// the zero value can never match — the first frame with a sink always
+	// builds.
+	dockMenuSink func(*mygo.Menu)
+	dockMenuRev  uint64
+
 	// Test hooks: nil in production.
 	postFn     func(func())
 	spawnFn    func(func())
@@ -331,6 +341,7 @@ func Run() error {
 			Content:              ui.View(a.view),
 		})
 		mainApp = a
+		a.dockMenuSink = mygo.App.Dock.SetMenu
 		mygo.App.OnQuit(a.closeSyncUI)
 		startAutoRefresh(a)
 		a.openStartupRepo()
