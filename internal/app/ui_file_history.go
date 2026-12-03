@@ -479,6 +479,15 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 	// again when an item is chosen, and must never read the mutable commit
 	// the detail pane may have moved on from.
 	commit.Parents = append([]string(nil), commit.Parents...)
+	openRev := commit.Hash
+	if f.Status == 'D' && len(commit.Parents) > 0 {
+		// The file does not exist in a commit that deleted it: its open
+		// entries read the version of the first parent, as Blame does.
+		openRev = commit.Parents[0]
+	}
+	a.openFileMenuItems(m, false, func(action openFileAction) {
+		a.openCommittedFile(action, openRev, f.Path)
+	})
 	blameRev, blameOK := commit.Hash, true
 	if f.Status == 'D' {
 		if len(commit.Parents) > 0 {
@@ -503,6 +512,9 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 // newly added ones, and every file before the first commit — have neither
 // history nor a revision to blame at, so both entries are disabled for them.
 func (a *app) changesFileContextMenu(m *ui.Menu, f git.FileChange) {
+	a.openFileMenuItems(m, f.Status == 'D', func(action openFileAction) {
+		a.openLocalChangeFile(action, f)
+	})
 	unborn := a.session.Snapshot().Status.Head == ""
 	noHistory := unborn || f.Status == '?' || f.Status == '!' || f.Status == 'A'
 	path := f.Path
