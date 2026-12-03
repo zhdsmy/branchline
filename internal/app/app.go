@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -285,6 +286,17 @@ func Run() error {
 	dataDir, dataDirOverridden, err := configureDataDir(os.LookupEnv, mygo.App.SetPath)
 	if err != nil {
 		return err
+	}
+	// The diagnostics log lives in the logs directory — inside the data
+	// directory when one is configured — and starts writing here: a test or
+	// library caller that never runs this line leaves logging off entirely.
+	if logs, logErr := mygo.App.Path(mygo.PathLogs); logErr == nil {
+		setDiagLogDir(logs)
+		datadir := "default"
+		if dataDirOverridden {
+			datadir = "override"
+		}
+		diagLog("start", "pid", strconv.Itoa(os.Getpid()), "datadir", datadir)
 	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		if dataDirOverridden {
