@@ -47,6 +47,7 @@ const (
 	sidebarRowStash
 	sidebarRowStashActions
 	sidebarRowWorktree
+	sidebarRowSubmodule
 	sidebarRowPlaceholder
 )
 
@@ -102,6 +103,14 @@ type sidebarRowEntry struct {
 	worktree     git.Worktree
 	worktreeMain bool
 
+	// Submodule rows: the submodule's path in the repository, the state
+	// pieces the row shows — empty for a submodule in step, one whose read
+	// failed, or one beyond the state read's limit — and whether the read
+	// found it checked out, which the Open menu item's disabling needs.
+	submodule     string
+	subPieces     []string
+	subCheckedOut bool
+
 	// fullName asks a reference row to show its whole name instead of
 	// the last slash segment: the flat rows of the filtered sidebar have
 	// no folders ahead of them to shorten against.
@@ -118,31 +127,34 @@ type sidebarRowEntry struct {
 // visible references of every section in display order, and the
 // multi-select counts of the three reference kinds.
 type sidebarRowCache struct {
-	valid         bool
-	localSorted   []git.Branch
-	remoteSorted  []git.Branch
-	tagSorted     []git.Tag
-	remotes       []string
-	stashes       []git.Stash
-	worktrees     []git.Worktree
-	branchesColl  bool
-	remotesColl   bool
-	tagsColl      bool
-	stashesColl   bool
-	worktreesColl bool
-	closedRev     uint64
-	hasRepo       bool
-	pickVersion   uint64
-	pickLen       int
-	stashSelKey   string
-	filter        string
-	rows          []sidebarRowEntry
-	localVisible  []git.Branch
-	remoteVisible []git.Branch
-	tagVisible    []git.Tag
-	localPicks    int
-	remotePicks   int
-	tagPicks      int
+	valid          bool
+	localSorted    []git.Branch
+	remoteSorted   []git.Branch
+	tagSorted      []git.Tag
+	remotes        []string
+	stashes        []git.Stash
+	worktrees      []git.Worktree
+	submodules     []string
+	subStateRev    uint64
+	branchesColl   bool
+	remotesColl    bool
+	tagsColl       bool
+	stashesColl    bool
+	worktreesColl  bool
+	submodulesColl bool
+	closedRev      uint64
+	hasRepo        bool
+	pickVersion    uint64
+	pickLen        int
+	stashSelKey    string
+	filter         string
+	rows           []sidebarRowEntry
+	localVisible   []git.Branch
+	remoteVisible  []git.Branch
+	tagVisible     []git.Tag
+	localPicks     int
+	remotePicks    int
+	tagPicks       int
 }
 
 // sameSidebarInputs reports whether the cache was built from exactly these
@@ -159,8 +171,8 @@ type sidebarRowCache struct {
 // rows already cached.
 func (rc *sidebarRowCache) sameSidebarInputs(
 	localSorted, remoteSorted []git.Branch, tagSorted []git.Tag,
-	remotes []string, stashes []git.Stash, worktrees []git.Worktree,
-	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl bool, closedRev uint64, hasRepo bool,
+	remotes []string, stashes []git.Stash, worktrees []git.Worktree, submodules []string, subStateRev uint64,
+	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl, submodulesColl bool, closedRev uint64, hasRepo bool,
 	pickVersion uint64, pickLen int, stashSelKey string, filter string,
 ) bool {
 	return rc.valid &&
@@ -170,11 +182,14 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 		sameBackingSlice(rc.remotes, remotes) &&
 		sameBackingSlice(rc.stashes, stashes) &&
 		sameBackingSlice(rc.worktrees, worktrees) &&
+		sameBackingSlice(rc.submodules, submodules) &&
+		rc.subStateRev == subStateRev &&
 		rc.branchesColl == branchesColl &&
 		rc.remotesColl == remotesColl &&
 		rc.tagsColl == tagsColl &&
 		rc.stashesColl == stashesColl &&
 		rc.worktreesColl == worktreesColl &&
+		rc.submodulesColl == submodulesColl &&
 		rc.closedRev == closedRev &&
 		rc.hasRepo == hasRepo &&
 		rc.pickVersion == pickVersion &&
@@ -203,9 +218,15 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	refs := a.session.Snapshot().Refs
 	stashes := a.session.Snapshot().Stashes
 	wtList := a.session.Snapshot().Worktrees
+	smList := a.session.Snapshot().Submodules
 	localSorted := a.sortedLocalBranches(refs.Branches)
 	remoteSorted := a.sortedRemoteBranches(refs.Remote)
 	tagSorted := a.sortedTags(refs.Tags)
+
+	// The submodule states read of the snapshot this frame shows starts
+	// here, before the cache check: a hit must never skip it, and a miss
+	// rebuilds against the states the read last published.
+	a.submoduleStatesTick()
 
 	// The input box above the list has already committed this frame's
 	// typing into the state, so the selection pruning and the row table
@@ -215,9 +236,10 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
 	a.pruneSidebarFilterSelection(stashes, filter)
 
+	smState := submoduleUI(a)
 	rc := &a.refsView.sidebarRows
-	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes, wtList,
-		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed, worktrees.collapsed,
+	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes, wtList, smList, smState.stateRev,
+		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed, worktrees.collapsed, smState.collapsed,
 		a.refsView.sidebarClosedRev, a.session.HasRepo(),
 		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, filter) {
 		return rc.rows
@@ -625,32 +647,79 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	// The Submodules section stands last, after Worktrees, and exists only
+	// while the repository records submodules: a repository without them
+	// shows neither the header nor a row — the screenshots of a plain
+	// repository never change. The rows keep .gitmodules' order, the count
+	// is every recorded submodule, the filter narrows them by path exactly
+	// as it narrows the other sections, and the state pieces are the ones
+	// the background read published for this snapshot.
+	smList := a.session.Snapshot().Submodules
+	smState := submoduleUI(a)
+	if len(smList) > 0 {
+		smMatches := 0
+		for _, subPath := range smList {
+			if sidebarSubmoduleMatches(subPath, filter) {
+				smMatches++
+			}
+		}
+		smCount := len(smList)
+		if filtering {
+			smCount = smMatches
+		}
+		rows = append(rows, sidebarRowEntry{
+			kind: sidebarRowSection, key: "sec-Submodules", title: "Submodules", count: smCount, collapsed: &smState.collapsed,
+			toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionSubmodules, collapsed) },
+		})
+		if !smState.collapsed {
+			shown := 0
+			for _, subPath := range smList {
+				if !sidebarSubmoduleMatches(subPath, filter) {
+					continue
+				}
+				shown++
+				row := sidebarRowEntry{kind: sidebarRowSubmodule, key: "sm-" + subPath, submodule: subPath}
+				if s, ok := smState.states[subPath]; ok {
+					row.subPieces = submoduleStatePieces(s)
+					row.subCheckedOut = s.CheckedOut()
+				}
+				rows = append(rows, row)
+			}
+			if filtering && shown == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-submodules", text: "No matches"})
+			}
+		}
+	}
+
 	*rc = sidebarRowCache{
-		valid:         true,
-		localSorted:   localSorted,
-		remoteSorted:  remoteSorted,
-		tagSorted:     tagSorted,
-		remotes:       refs.Remotes,
-		stashes:       stashes,
-		worktrees:     wtList,
-		branchesColl:  a.branchesCollapsed,
-		remotesColl:   a.remotesCollapsed,
-		tagsColl:      a.tagsCollapsed,
-		stashesColl:   stash.collapsed,
-		worktreesColl: worktreeUI(a).collapsed,
-		closedRev:     a.refsView.sidebarClosedRev,
-		hasRepo:       a.session.HasRepo(),
-		pickVersion:   a.refsView.pickVersion,
-		pickLen:       len(pick),
-		stashSelKey:   stash.selectedKey,
-		filter:        filter,
-		rows:          rows,
-		localVisible:  localVisible,
-		remoteVisible: remoteVisible,
-		tagVisible:    tagVisible,
-		localPicks:    localPicks,
-		remotePicks:   remotePicks,
-		tagPicks:      tagPicks,
+		valid:          true,
+		localSorted:    localSorted,
+		remoteSorted:   remoteSorted,
+		tagSorted:      tagSorted,
+		remotes:        refs.Remotes,
+		stashes:        stashes,
+		worktrees:      wtList,
+		submodules:     smList,
+		subStateRev:    smState.stateRev,
+		branchesColl:   a.branchesCollapsed,
+		remotesColl:    a.remotesCollapsed,
+		tagsColl:       a.tagsCollapsed,
+		stashesColl:    stash.collapsed,
+		worktreesColl:  worktreeUI(a).collapsed,
+		submodulesColl: smState.collapsed,
+		closedRev:      a.refsView.sidebarClosedRev,
+		hasRepo:        a.session.HasRepo(),
+		pickVersion:    a.refsView.pickVersion,
+		pickLen:        len(pick),
+		stashSelKey:    stash.selectedKey,
+		filter:         filter,
+		rows:           rows,
+		localVisible:   localVisible,
+		remoteVisible:  remoteVisible,
+		tagVisible:     tagVisible,
+		localPicks:     localPicks,
+		remotePicks:    remotePicks,
+		tagPicks:       tagPicks,
 	}
 }
 
@@ -700,6 +769,8 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 		a.stashActionBar(c, entry.stash, a.session.Busy())
 	case sidebarRowWorktree:
 		a.worktreeRow(c, entry.worktree, entry.worktreeMain)
+	case sidebarRowSubmodule:
+		a.submoduleRow(c, entry)
 	case sidebarRowPlaceholder:
 		a.refPlaceholderRow(c, entry.text)
 	}
