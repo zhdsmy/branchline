@@ -1393,7 +1393,16 @@ func TestSubmoduleAddAndRemove(t *testing.T) {
 	if err != nil || string(body) != "lib\n" {
 		t.Fatalf("cloned %q %v", body, err)
 	}
-	if err := r.SubmoduleDeinit("vendor/lib", false); err != nil {
+	// The addition is still staged, which git counts as a local modification:
+	// deinit without force must refuse instead of discarding it, and the
+	// freshly cloned files stay. Forcing it removes the working tree.
+	if err := r.SubmoduleDeinit("vendor/lib", false); err == nil {
+		t.Fatal("deinit of a just-added submodule without force succeeded")
+	}
+	if body, err := os.ReadFile(filepath.Join(dir, "vendor", "lib", "lib.txt")); err != nil || string(body) != "lib\n" {
+		t.Fatalf("just-added submodule file after the refused deinit %q %v", body, err)
+	}
+	if err := r.SubmoduleDeinit("vendor/lib", true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "vendor", "lib", "lib.txt")); !os.IsNotExist(err) {

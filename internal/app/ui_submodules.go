@@ -63,8 +63,9 @@ type submoduleUpdatePlan struct {
 // submoduleUIState is the per-app state of the Submodules section: the
 // collapsed flag the section header toggles — a view preference surviving
 // repository switches as the other sections' do — the states the
-// background read reported, the update confirmation's captured plan, and
-// the clipboard text a Copy Path menu item asked for.
+// background read reported, the update confirmation's captured plan, the
+// deinit confirmation's captured answer, and the clipboard text a Copy
+// Path menu item asked for.
 type submoduleUIState struct {
 	repoGen uint64
 
@@ -80,6 +81,14 @@ type submoduleUIState struct {
 
 	updOpen bool
 	updPlan submoduleUpdatePlan
+
+	// deinit is the deinit confirmation's captured answer: the submodule it
+	// asks about, the state read when the dialog opened — which the body
+	// shows and the write worker re-verifies — and the discard checkbox.
+	deinitOpen    bool
+	deinitPath    string
+	deinitState   git.SubmoduleState
+	deinitDiscard bool
 
 	clipboard    string
 	hasClipboard bool
@@ -206,10 +215,25 @@ func (a *app) submoduleRow(c *ui.Context, entry sidebarRowEntry) {
 		if m.Item("Update Submodule").Disabled(busy || dialogOpen || noRepo).Chosen() {
 			a.startSubmoduleUpdate([]string{subPath}, false)
 		}
+		// Init registers the submodule without touching its working tree:
+		// harmless on one already registered, useless on one checked out.
+		// When the state read has not answered yet the row carries no state,
+		// so the item enables — exactly as Deinit disables with Open — and
+		// git answers for a submodule already initialized.
+		if m.Item("Init Submodule").Disabled(entry.subCheckedOut || busy || dialogOpen || noRepo).Chosen() {
+			a.submitSubmoduleInitSync(subPath, false)
+		}
+		if m.Item("Sync Submodule URL").Disabled(busy || dialogOpen || noRepo).Chosen() {
+			a.submitSubmoduleInitSync(subPath, true)
+		}
 		if m.Item("Copy Path").Disabled(busy || dialogOpen || noRepo).Chosen() {
 			st := submoduleUI(a)
 			st.clipboard = a.submoduleFullPath(subPath)
 			st.hasClipboard = true
+		}
+		m.Separator()
+		if m.Item("Deinit Submodule…").Disabled(!entry.subCheckedOut || busy || dialogOpen || noRepo).Chosen() {
+			a.startSubmoduleDeinit(subPath)
 		}
 	})
 }
@@ -429,6 +453,7 @@ func (a *app) submoduleSidebarServices(c *ui.Context) {
 		st.hasClipboard = false
 	}
 	a.submoduleUpdateDialog(c)
+	a.submoduleDeinitDialog(c)
 }
 
 // submoduleUpdateDialog is the confirmation of an update that would move a
