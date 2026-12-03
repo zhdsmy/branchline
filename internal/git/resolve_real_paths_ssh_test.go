@@ -52,7 +52,7 @@ func resolveServerFixture(t *testing.T, srv *sshtest.Target) (real, link string)
 		git.ShellQuote(real+"/alpha")+" "+
 		git.ShellQuote(real+"/space dir")+" "+
 		git.ShellQuote(real+"/café")+" "+
-		git.ShellQuote(real+"/new\nline"))
+		git.ShellQuote(real+"/trail\n"))
 	srv.RunShell(t, "printf x > "+git.ShellQuote(real+"/plain-file"))
 	link = parent + "/link"
 	srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
@@ -76,7 +76,7 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 		link + "/alpha",
 		link + "/space dir",
 		link + "/café",
-		link + "/new\nline",
+		link + "/trail\n",
 		real + "/alpha",
 		real + "/missing",
 		real + "/plain-file",
@@ -89,7 +89,7 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 		link + "/alpha":     real + "/alpha",
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
-		link + "/new\nline": real + "/new\nline",
+		link + "/trail\n": real + "/trail\n",
 		real + "/alpha":     real + "/alpha",
 	}
 	if len(got) != len(want) {
@@ -180,7 +180,7 @@ func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 		link + "/alpha",
 		link + "/space dir",
 		link + "/café",
-		link + "/new\nline",
+		link + "/trail\n",
 		real + "/alpha",
 		real + "/missing",
 		real + "/plain-file",
@@ -193,7 +193,7 @@ func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 		link + "/alpha":     real + "/alpha",
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
-		link + "/new\nline": real + "/new\nline",
+		link + "/trail\n": real + "/trail\n",
 		real + "/alpha":     real + "/alpha",
 	}
 	if len(got) != len(want) {

@@ -21,7 +21,7 @@ func resolveRealPathsFixture(t *testing.T) (real, link string) {
 		t.Fatalf("resolve the fixture parent: %v", err)
 	}
 	real = filepath.Join(parent, "real")
-	for _, rel := range []string{"alpha", "space dir", "café", "new\nline", "-leading"} {
+	for _, rel := range []string{"alpha", "space dir", "café", "trail\n", "-leading"} {
 		if err := os.MkdirAll(filepath.Join(real, filepath.FromSlash(rel)), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
@@ -50,7 +50,7 @@ func TestResolveRealPathsLocal(t *testing.T) {
 		filepath.Join(link, "alpha"),
 		filepath.Join(link, "space dir"),
 		filepath.Join(link, "café"),
-		filepath.Join(link, "new\nline"),
+		filepath.Join(link, "trail\n"),
 		filepath.Join(link, "-leading"),
 		plain,
 		filepath.Join(real, "missing"),
@@ -64,7 +64,7 @@ func TestResolveRealPathsLocal(t *testing.T) {
 		filepath.Join(link, "alpha"):     filepath.Join(real, "alpha"),
 		filepath.Join(link, "space dir"): filepath.Join(real, "space dir"),
 		filepath.Join(link, "café"):      filepath.Join(real, "café"),
-		filepath.Join(link, "new\nline"): filepath.Join(real, "new\nline"),
+		filepath.Join(link, "trail\n"): filepath.Join(real, "trail\n"),
 		filepath.Join(link, "-leading"):  filepath.Join(real, "-leading"),
 		plain:                            plain,
 	}
