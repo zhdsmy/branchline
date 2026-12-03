@@ -33,6 +33,7 @@ var menuGateIDs = []string{
 	menuIDShowInFinder,
 	menuIDOpenInTerminal,
 	menuIDOpenInEditor,
+	menuIDRepoSettings,
 }
 
 // menuGateStates copies the last applied enabled state of every gated item,
