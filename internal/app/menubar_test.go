@@ -182,10 +182,11 @@ var menuBarSpec = []struct {
 	{menu: "Window", items: nil},
 }
 
-// idsOfItems is the IDs of the items that carry one, in order.
+// idsOfItems is the IDs of the items that carry one, in depth-first order
+// across submenus.
 func idsOfItems(items []*mygo.MenuItem) []string {
 	var ids []string
-	for _, it := range items {
+	for _, it := range allMenuItems(items) {
 		if it.ID != "" {
 			ids = append(ids, it.ID)
 		}
@@ -240,6 +241,9 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		t.Fatalf("the specification covers %d menu(s), the menu bar has %d; every top-level menu needs a group, empty ones included", len(menuBarSpec), len(items))
 	}
 	for i, group := range menuBarSpec {
+		if items[i].ID != "" {
+			t.Errorf("top-level %s menu carries ID %q; top-level menus do not carry IDs", group.menu, items[i].ID)
+		}
 		got := idsOfItems(items[i].Submenu)
 		want := idsOfSpec(group.items)
 		if len(got) != len(want) {
@@ -594,7 +598,7 @@ func TestMenuBarEnabledUpdatesOnlyOnChange(t *testing.T) {
 		t.Fatalf("a second busy frame applied the enabled state %d time(s), want 0; %v", n, rig.applied)
 	}
 
-	// The operation ends: the same eight items flip back, again once each.
+	// The operation ends: the same operation items flip back, again once each.
 	h.queue.ResumeWorkers()
 	h.queue.ReleaseWorker(fetchWorker)
 	rig.resetCounters()

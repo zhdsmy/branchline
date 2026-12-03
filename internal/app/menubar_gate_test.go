@@ -19,10 +19,14 @@ func menuGateStates(rig *menuBarRig) map[string]bool {
 }
 
 // assertMenuGateDisabled requires every gated item disabled in the rig's
-// last applied states, and the exempt Settings… item neither disabled nor
-// ever synced — it is no entry of the enabled-state table at all.
+// last applied states, and every exempt item (Settings… and Activity)
+// neither disabled nor ever synced — none is an entry of the enabled-state
+// table at all.
 func assertMenuGateDisabled(t *testing.T, rig *menuBarRig) {
 	t.Helper()
+	if len(rig.managedIDs) == 0 {
+		t.Fatal("menuBarEnabledStates returned no items; the dialog gate test proves nothing")
+	}
 	for _, id := range rig.managedIDs {
 		state, applied := rig.states[id]
 		if !applied {
@@ -31,11 +35,13 @@ func assertMenuGateDisabled(t *testing.T, rig *menuBarRig) {
 			t.Errorf("item %q enabled with a dialog open", id)
 		}
 	}
-	if _, applied := rig.states[menuIDSettings]; applied {
-		t.Error("Settings… was synced by the enabled-state table; it must stay out of it")
-	}
-	if it := menuItem(t, rig, menuIDSettings); !it.IsEnabled() {
-		t.Error("Settings… disabled with a dialog open")
+	for _, id := range exemptMenuIDs() {
+		if _, applied := rig.states[id]; applied {
+			t.Errorf("exempt item %q was synced by the enabled-state table; it must stay out of it", id)
+		}
+		if it := menuItem(t, rig, id); !it.IsEnabled() {
+			t.Errorf("exempt item %q disabled with a dialog open", id)
+		}
 	}
 }
 
@@ -267,6 +273,9 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	rig := installMenuBar(h)
 	openSyncRepo(t, h, repo.StoreRepo())
 	h.ui.Frame()
+	if len(rig.managedIDs) == 0 {
+		t.Fatal("menuBarEnabledStates returned no items; the counting below would prove nothing")
+	}
 	for _, id := range rig.managedIDs {
 		state, applied := rig.states[id]
 		if !applied {
