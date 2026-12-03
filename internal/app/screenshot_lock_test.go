@@ -40,6 +40,11 @@ const screenshotLockTimeout = 2 * time.Minute
 // afterwards — Go runs cleanups last-in first-out.
 func acquireScreenshotFixedLock(t *testing.T, dir string) {
 	t.Helper()
+	acquireScreenshotFixedLockWith(t, dir, t.Errorf)
+}
+
+func acquireScreenshotFixedLockWith(t *testing.T, dir string, reportExisting func(format string, args ...any)) {
+	t.Helper()
 	f, err := os.OpenFile(screenshotFixedLockFile, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		t.Fatalf("open screenshot fixed-path lock file %s: %v", screenshotFixedLockFile, err)
@@ -65,7 +70,7 @@ func acquireScreenshotFixedLock(t *testing.T, dir string) {
 	}
 	t.Cleanup(func() {
 		if _, statErr := os.Stat(dir); statErr == nil {
-			t.Errorf("screenshot fixed-path lock on %s released while the protected directory %s still exists; the lock cleanup must run after the cleanup removing the tree", screenshotFixedLockFile, dir)
+			reportExisting("screenshot fixed-path lock on %s released while the protected directory %s still exists; the lock cleanup must run after the cleanup removing the tree", screenshotFixedLockFile, dir)
 		}
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
@@ -192,6 +197,27 @@ func TestScreenshotFixedLockExcludesOtherProcesses(t *testing.T) {
 		expectLockProbe(t, screenshotLockProbeBusy, "while held")
 	})
 	expectLockProbeWithin(t, screenshotLockProbeAcquired, "after release", 30*time.Second)
+}
+
+// Releasing the fixed-path lock while its protected directory still exists
+// reports the ordering error before unlocking and still releases the lock so
+// later tests are not stranded.
+func TestScreenshotFixedLockChecksDirBeforeRelease(t *testing.T) {
+	stillPresent := t.TempDir()
+	var reported string
+	probedBusyDuringCheck := false
+
+	t.Run("dir-still-exists", func(t *testing.T) {
+		acquireScreenshotFixedLockWith(t, stillPresent, func(format string, args ...any) {
+			reported = fmt.Sprintf(format, args...)
+			expectLockProbe(t, screenshotLockProbeBusy, "while checking existing dir before unlock")
+			probedBusyDuringCheck = true
+		})
+	})
+	if !probedBusyDuringCheck || !strings.Contains(reported, stillPresent) || !strings.Contains(reported, screenshotFixedLockFile) {
+		t.Fatalf("expected pre-release error naming %q and %q while lock held, got probedBusy=%v msg=%q", stillPresent, screenshotFixedLockFile, probedBusyDuringCheck, reported)
+	}
+	expectLockProbeWithin(t, screenshotLockProbeAcquired, "after reporting existing dir", 30*time.Second)
 }
 
 // The ssh-folder-browser scene holds the fixed-path lock for the whole
