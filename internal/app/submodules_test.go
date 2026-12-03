@@ -550,7 +550,7 @@ func TestSubmoduleOpenCheckedOut(t *testing.T) {
 	openSubmoduleRepo(t, h, super.StoreRepo())
 
 	menu := openSubmoduleMenu(t, h, "lib")
-	want := []string{"Open", "Update Submodule", "Copy Path"}
+	want := []string{"Open", "Update Submodule", "Init Submodule", "Sync Submodule URL", "Copy Path", "-", "Deinit Submodule…"}
 	if len(menu) != len(want) {
 		t.Fatalf("submodule menu %q, want exactly %q", menu, want)
 	}
