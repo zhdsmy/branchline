@@ -74,8 +74,8 @@ func diffNavCounterText(pos diffNavPosition) string {
 // box — and with it the buttons and the header's layout — as the caret
 // walks the changes.
 func diffNavCounterWidth(c *ui.Context, total int) float32 {
-	digits := strings.Repeat("8", len(strconv.Itoa(total)))
 	totalText := strconv.Itoa(total)
+	digits := strings.Repeat("8", len(totalText))
 	measure := func(text string) float64 {
 		w, _ := c.MeasureText(0, ui.Span{Text: text, Size: 11.5, Weight: 600})
 		return float64(w)
