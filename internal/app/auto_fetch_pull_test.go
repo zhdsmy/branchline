@@ -128,11 +128,12 @@ func TestAutoFetchPullEntryCompletionTimers(t *testing.T) {
 
 	// A completion arriving after the repository switched away is dropped
 	// before the timer is restamped: the old repository's pull must never
-	// touch the new repository's interval, which counts from the moment the
-	// new repository opened. The completion lands at five minutes past the
-	// opening of the first repository and the new repository's first tick
-	// comes two minutes later, so a stamp of the dropped completion would let
-	// the automatic fetch fire a full two minutes early.
+	// touch the new repository's interval, which counts from the new
+	// repository's first tick (autoFetchTick primes the stamp on a new
+	// generation). The dropped completion lands five minutes after repo A
+	// opened and repo B's priming tick comes two minutes later, so a stamp
+	// from the dropped completion would let the automatic fetch fire a full
+	// two minutes early.
 	t.Run("stale-pull-completion-does-not-restart-timer", func(t *testing.T) {
 		repoA, _ := pullDialogFixture(t, "af-stale-pull-a")
 		repoB, _ := pullDialogFixture(t, "af-stale-pull-b")
@@ -166,21 +167,23 @@ func TestAutoFetchPullEntryCompletionTimers(t *testing.T) {
 			t.Fatalf("active repository = %q, want %q", got, repoB.Path())
 		}
 
-		// The dropped completion of repo A's pull landed five minutes past the
-		// opening. The stamp of repo B is its own opening, two minutes later.
+		// The dropped completion of repo A's pull landed five minutes after
+		// repo A opened. Repo B's timer is stamped at its first tick, two
+		// minutes later (seven minutes after repo A opened).
 		rig.clock.advance(2 * time.Minute)
 		tickAutoRefresh(t, h) // primes repo B's timer
 		if got := autoFetchCount(h); got != 0 {
 			t.Fatalf("the priming tick ran %d automatic fetch command(s), want 0", got)
 		}
 
-		// Fifteen minutes after the dropped completion — three minutes into
-		// repo B's interval short of one: a stamp of the completion would fire
-		// here, the opening's stamp must not.
+		// Ten minutes and one second after the dropped completion — eight
+		// minutes and one second into repo B's ten-minute interval (1m59s
+		// short of one): a stamp from the dropped completion would fire here,
+		// whereas repo B's priming stamp must not.
 		rig.clock.advance(8*time.Minute + time.Second)
 		tickAutoRefresh(t, h)
 		if got := autoFetchCount(h); got != 0 {
-			t.Fatalf("tick fifteen minutes after the dropped completion ran %d automatic fetch command(s), want 0 — a stale pull completion must not restamp the timer", got)
+			t.Fatalf("tick ten minutes and one second after the dropped completion (8m01s into repo B's interval) ran %d automatic fetch command(s), want 0 — a stale pull completion must not restamp the timer", got)
 		}
 		rig.clock.advance(2 * time.Minute)
 		tickAutoRefresh(t, h)
