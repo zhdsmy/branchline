@@ -39,6 +39,10 @@ const (
 	historyLaneWidth = 12.0
 	historyMaxLanes  = 12
 	historyRowHeight = 24.0
+	// historyListNearEnd is how many rows before the end of the commit list
+	// count as near it for automatic loading: one page is 500 rows, so the
+	// next page starts about a fifth of it before the user reaches the end.
+	historyListNearEnd = 100
 	// historyGraphPad is how far past its row the graph lines reach so that
 	// lines connect seamlessly across rows.
 	historyGraphPad = 3.0
@@ -343,6 +347,19 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 	// changing the choice: the menu acts on the row it was opened for.
 	hv.list.Selection = &hv.selection
 	hv.list.MenuKeepsSelection = true
+	// The user scrolling near the end of the loaded commits starts the next
+	// page, under the same conditions the Load More row enables its button:
+	// the walk has more commits, and no snapshot read or write is in
+	// flight. A miss queues nothing: reaching the end again once the
+	// session settles — or once a page arrived — fires again. The list
+	// calls EndReached for the user's scrolling only, so programmatic
+	// reveals like Show in History never load through it.
+	hv.list.NearEnd = historyListNearEnd
+	hv.list.EndReached = func(int) {
+		if snap.More && !a.session.Loading() && !a.session.Busy() {
+			a.session.LoadMore(0)
+		}
+	}
 
 	ui.Column(c.Key("history-list")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Row(c.Key("history-list-header")).Height(30).FillWidth().PaddingX(14).Gap(10).AlignItems(ui.Center).Children(func() {
