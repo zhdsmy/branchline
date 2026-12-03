@@ -87,23 +87,28 @@ func submoduleInitSyncGuarded(repo *git.Repo, subPath string, sync bool) error {
 // startSubmoduleDeinit runs the pre-dialog read of Deinit Submodule…: the
 // state of the submodule as it is right now, which the dialog shows and the
 // write worker later re-verifies. A state that does not read explains
-// itself in a toast and opens nothing.
+// itself in a toast and opens nothing. If another dialog opened or a write
+// started while the read was in flight, the stale answer is dropped instead
+// of stacking on top of it.
 func (a *app) startSubmoduleDeinit(subPath string) {
-	if a.session.Busy() || !a.session.HasRepo() {
+	if a.session.Busy() || a.dialogOpen || !a.session.HasRepo() {
 		return
 	}
-	st := submoduleUI(a)
 	sessionRead(a.session, "submodule-deinit-check", func(repo *git.Repo) (git.SubmoduleState, error) {
 		return repo.SubmoduleStateOf(subPath)
 	}, func(state git.SubmoduleState, err error) {
+		cur := submoduleUI(a)
+		if a.dialogOpen || cur.updOpen || cur.deinitOpen || a.session.Busy() {
+			return
+		}
 		if err != nil {
 			a.toast = fmt.Sprintf("Cannot read the state of submodule %s: %s", subPath, git.RedactText(err.Error()))
 			return
 		}
-		st.deinitPath = subPath
-		st.deinitState = state
-		st.deinitDiscard = false
-		st.deinitOpen = true
+		cur.deinitPath = subPath
+		cur.deinitState = state
+		cur.deinitDiscard = false
+		cur.deinitOpen = true
 	})
 }
 
@@ -181,6 +186,9 @@ func (a *app) submitSubmoduleDeinit() {
 		return
 	}
 	st := submoduleUI(a)
+	if st.deinitState.Uncommitted > 0 && !st.deinitDiscard {
+		return
+	}
 	path := st.deinitPath
 	state := st.deinitState
 	force := st.deinitState.Uncommitted > 0 && st.deinitDiscard

@@ -44,6 +44,11 @@ func TestConfiguredLinuxSubmoduleDeinit(t *testing.T) {
 		t.Fatalf("remote.origin.url after sync = %q, want %q", got, moved)
 	}
 
+	// Commit the .gitmodules update so the deinit checks below exercise the
+	// submodule's own working tree rather than an unstaged .gitmodules edit.
+	srv.RunGit(t, super, "add", ".gitmodules")
+	srv.RunGit(t, super, "commit", "-q", "-m", "record moved submodule url")
+
 	// A dirty submodule refuses without force and keeps the changed bytes.
 	srv.WriteFile(t, lib, "lib.txt", []byte("changed on linux\n"))
 	err := r.SubmoduleDeinit("lib", false)

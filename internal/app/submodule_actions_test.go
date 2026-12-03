@@ -370,14 +370,18 @@ func TestSubmoduleInitSyncRefusesWhenPathRemoved(t *testing.T) {
 			h.queue.ReleaseWorker(writeWorker)
 			h.drain()
 
-			if err := h.app.session.ActionErr(); err == nil {
+			err := h.app.session.ActionErr()
+			if err == nil {
 				t.Fatalf("%s of a removed submodule succeeded, want the guard's refusal", tc.item)
+			}
+			if !strings.Contains(err.Error(), "no longer recorded in .gitmodules") {
+				t.Fatalf("%s error = %q, want the .gitmodules guard refusal", tc.item, err)
 			}
 			for _, e := range activityEntries(h) {
 				commands, _ := e.commands()
 				for _, cmd := range commands {
-					if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == tc.verb {
-						t.Fatalf("git submodule %s ran although the guard must refuse; entry %q commands %v", tc.verb, e.label, commands)
+					if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && (cmd.Args[1] == "init" || cmd.Args[1] == "sync") {
+						t.Fatalf("git submodule %s ran although the guard must refuse; entry %q commands %v", cmd.Args[1], e.label, commands)
 					}
 				}
 			}
@@ -738,4 +742,195 @@ func TestSubmoduleDeinitAheadDialogNotesReflog(t *testing.T) {
 	}
 	mustClick(t, h, "Cancel")
 	h.drain()
+}
+
+// Switching to another repository while the pre-dialog state read of
+// Deinit Submodule… is still running discards the stale read: the deinit
+// confirmation never opens on the newly opened repository.
+func TestSubmoduleDeinitCheckDiscardedOnRepoSwitch(t *testing.T) {
+	super, _ := newSubmoduleFixture(t, "sm-deinit-switch")
+	other := newGitRepo(t, "sm-deinit-other")
+	other.CommitFile("other.txt", "other\n", "other commit")
+
+	h := newTestApp(t)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	h.queue.PauseWorkers()
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Deinit Submodule…"); err != nil {
+		t.Fatalf("choose Deinit Submodule…: %v; menu=%q", err, menu)
+	}
+	checkWorker := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	h.openRepo(other.StoreRepo())
+	h.queue.ReleaseWorker(checkWorker)
+	h.drain()
+	h.drain()
+
+	if h.ui.HasText(deinitDialogText) {
+		t.Fatalf("deinit confirmation opened after switching repository; texts=%q", h.ui.Texts())
+	}
+	if h.app.dialogOpen {
+		t.Fatalf("a stale dialog stayed open after repository switch; texts=%q", h.ui.Texts())
+	}
+}
+
+// Opening another dialog while the pre-dialog state read of Deinit
+// Submodule… is still running keeps the deinit confirmation from opening on
+// top of it: only the already-open dialog stays on screen.
+func TestSubmoduleDeinitCheckSkippedWhenAnotherDialogOpens(t *testing.T) {
+	super, _ := newSubmoduleFixture(t, "sm-deinit-other-dialog")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	h.queue.PauseWorkers()
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Deinit Submodule…"); err != nil {
+		t.Fatalf("choose Deinit Submodule…: %v; menu=%q", err, menu)
+	}
+	checkWorker := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	openAddSubmoduleFromMenu(t, h, rig)
+	if !h.app.dialogOpen || framedDialogs != 1 {
+		t.Fatalf("before stale deinit check finishes: dialogOpen=%v framedDialogs=%d, want true and 1", h.app.dialogOpen, framedDialogs)
+	}
+
+	h.queue.ReleaseWorker(checkWorker)
+	h.drain()
+
+	if h.ui.HasText(deinitDialogText) {
+		t.Fatalf("deinit confirmation opened over an already-open dialog; texts=%q", h.ui.Texts())
+	}
+	if !addSubmoduleDialogOpen(h) {
+		t.Fatalf("the already-open Add Submodule dialog disappeared; texts=%q", h.ui.Texts())
+	}
+	if framedDialogs != 1 {
+		t.Fatalf("framedDialogs = %d, want 1", framedDialogs)
+	}
+	mustClick(t, h, "Cancel")
+	h.drain()
+}
+
+// Before the background submodule state read lands, a checked-out submodule
+// row carries no state yet, so Init Submodule is enabled while Deinit and
+// Open stay disabled. Choosing Init Submodule on an already-registered,
+// checked-out submodule succeeds harmlessly without modifying its working
+// tree or uncommitted files.
+func TestSubmoduleInitWhileStateUnreadIsHarmlessOnCheckedOut(t *testing.T) {
+	super, sub := newSubmoduleFixture(t, "sm-init-unread")
+	super.WriteFile("lib/subfile.txt", "local modification\n")
+	super.WriteFile("lib/untracked.txt", "keep untracked\n")
+	other := newGitRepo(t, "sm-init-unread-other")
+	other.CommitFile("other.txt", "other\n", "other commit")
+
+	h := newTestApp(t)
+	openSubmoduleRepo(t, h, super.StoreRepo())
+
+	// Collapse the Submodules section, switch away and back so the section
+	// stays collapsed on reopen with no cached state for this generation.
+	mustClick(t, h, "Submodules")
+	h.ui.Frame()
+	h.openRepo(other.StoreRepo())
+	h.drain()
+	h.openRepo(super.StoreRepo())
+	h.drain()
+
+	// Expanding the section starts the background state read; hold it so the
+	// row renders before any state lands.
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Submodules")
+	h.ui.Frame()
+	stateWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+
+	requireSubmoduleMenu(t, h, "lib")
+	requireMenuItemDisabled(t, h, "Open")
+	requireMenuItemDisabled(t, h, "Deinit Submodule…")
+	h.queue.ResumeWorkers()
+	if err := h.ui.ChooseMenuItem("Init Submodule"); err != nil {
+		t.Fatalf("Init Submodule disabled while state unread: %v", err)
+	}
+	h.queue.ReleaseWorker(stateWorker)
+	h.drain()
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("Init Submodule on already-registered checked-out submodule failed: %v", err)
+	}
+	if got := strings.TrimSpace(super.Git("config", "--get", "submodule.lib.url")); got != sub.Path() {
+		t.Fatalf("submodule.lib.url = %q, want %q", got, sub.Path())
+	}
+	assertFileBytes(t, super, "lib/subfile.txt", "local modification\n")
+	assertFileBytes(t, super, "lib/untracked.txt", "keep untracked\n")
+}
+
+// Pressing Enter never confirms the destructive Deinit confirmation dialog
+// even after the discard checkbox is ticked and focused (arming the Deinit
+// button), and the Deinit button disables while a repository write is in
+// flight.
+func TestSubmoduleDeinitDialogEnterDoesNotConfirmAndBusyDisables(t *testing.T) {
+	super, _ := newSubmoduleFixture(t, "sm-deinit-enter-busy")
+	super.WriteFile("lib/dirty.txt", "dirty bytes\n")
+
+	h := newTestApp(t)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Deinit Submodule…"); err != nil {
+		t.Fatalf("choose Deinit Submodule…: %v; menu=%q", err, menu)
+	}
+	h.drain()
+	h.ui.Frame()
+	requireDeinitDialog(t, h)
+
+	// Tick and focus the checkbox so the primary button is enabled and focus
+	// is not on Cancel: Enter now reaches any dialog-level shortcut, which a
+	// destructive dialog must not register.
+	if err := h.ui.Click("Also discard uncommitted changes and untracked files"); err != nil {
+		t.Fatalf("tick the discard checkbox: %v", err)
+	}
+	h.ui.Frame()
+	btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Deinit Submodule")
+	if !ok || btn.Disabled {
+		t.Fatalf("Confirm Deinit Submodule after ticking discard = %+v (ok=%v), want enabled", btn, ok)
+	}
+
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	requireDeinitDialog(t, h)
+	for _, e := range activityEntries(h) {
+		if strings.Contains(e.label, "Deinit submodule") {
+			t.Fatalf("Enter confirmed the destructive deinit dialog: %q", e.label)
+		}
+	}
+	assertFileBytes(t, super, "lib/dirty.txt", "dirty bytes\n")
+
+	// While a write runs, the primary button disables even with discard ticked.
+	h.queue.PauseWorkers()
+	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	writeWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	btn, ok = h.ui.AccessByRole(ui.RoleButton, "Confirm Deinit Submodule")
+	if !ok {
+		t.Fatalf("Confirm Deinit Submodule button missing while busy; texts=%q", h.ui.Texts())
+	}
+	if !btn.Disabled {
+		t.Fatal("Confirm Deinit Submodule stayed enabled while session is busy")
+	}
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(writeWorker)
+	h.drain()
+	h.drain()
+
+	mustClick(t, h, "Cancel")
+	h.drain()
+	assertFileBytes(t, super, "lib/dirty.txt", "dirty bytes\n")
 }
