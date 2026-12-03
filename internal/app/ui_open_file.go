@@ -64,10 +64,9 @@ func openFileUI(a *app) *openFileState {
 
 // pickOpenWithApp is the system open dialog of Open With…: one application
 // of /Applications, packages staying single files the application open can
-// be named by. It is a package-level variable so the state can point at it
-// the way tests point at their own picker; it runs inside a background
-// worker as the callers do, never on the UI thread.
-var pickOpenWithApp = func(parent *mygo.Window) (string, error) {
+// be named by. It runs inside a background worker, never on the UI thread;
+// tests replace openFileState.pickApp instead.
+func pickOpenWithApp(parent *mygo.Window) (string, error) {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent:      parent,
 		Title:       "Open With",
@@ -142,36 +141,35 @@ func (a *app) openLocalChangeFile(action openFileAction, f git.FileChange) {
 	if repo == nil || f.Status == 'D' {
 		return
 	}
+	filePath := f.Path
 	if a.session.Meta().Kind == store.SSH {
 		parent := externalDiffUI(a).snapshotParent
-		path := f.Path
 		produce := func() (string, error) {
-			data, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: path})
+			data, err := repo.BlobContent(git.BlobSide{Rev: "worktree", Path: filePath})
 			if err != nil {
 				return "", err
 			}
-			return writeOpenSnapshot(parent, path, data)
+			return writeOpenSnapshot(parent, filePath, data)
 		}
-		a.startOpenFile(action, path, produce)
+		a.startOpenFile(action, filePath, produce)
 		return
 	}
-	path := f.Path
 	produce := func() (string, error) {
 		root, err := repo.TopLevel()
 		if err != nil {
 			return "", err
 		}
-		full := filepath.Join(root, filepath.FromSlash(path))
+		full := filepath.Join(root, filepath.FromSlash(filePath))
 		info, err := os.Stat(full)
 		if err != nil {
 			return "", err
 		}
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("%s is not a regular file", path)
+			return "", fmt.Errorf("%s is not a regular file", filePath)
 		}
 		return full, nil
 	}
-	a.startOpenFile(action, path, produce)
+	a.startOpenFile(action, filePath, produce)
 }
 
 // writeOpenSnapshot stores data as the read-only remote version of repoPath
@@ -190,6 +188,12 @@ func writeOpenSnapshot(parent, repoPath string, data []byte) (string, error) {
 	return snap.Write("remote", repoPath, data, false)
 }
 
+// openFileErrToast formats the single failure toast for any step of opening
+// a file, redacting credentials that may appear in git or system error text.
+func openFileErrToast(name string, err error) string {
+	return "Cannot open " + name + ": " + git.RedactText(err.Error())
+}
+
 // startOpenFile runs one open pipeline after its click on the UI thread:
 // produce resolves the file to open in the background — reading a version
 // into a snapshot, or checking the working-tree file is still there — and
@@ -204,9 +208,9 @@ func (a *app) startOpenFile(action openFileAction, repoPath string, produce func
 	open, preview, openWith := st.open, st.preview, st.openWith
 	name := path.Base(repoPath)
 	fail := func(err error) {
-		text := err.Error()
+		msg := openFileErrToast(name, err)
 		a.post(func() {
-			a.toast = "Cannot open " + name + ": " + git.RedactText(text)
+			a.toast = msg
 		})
 	}
 	openDefault := func(file string) {
@@ -217,7 +221,7 @@ func (a *app) startOpenFile(action openFileAction, repoPath string, produce func
 			err = mygo.Shell.OpenPath(file)
 		}
 		if err != nil {
-			a.toast = "Cannot open " + name + ": " + git.RedactText(err.Error())
+			a.toast = openFileErrToast(name, err)
 		}
 	}
 	openQuickLook := func(file string) {
@@ -228,7 +232,7 @@ func (a *app) startOpenFile(action openFileAction, repoPath string, produce func
 			err = mygo.Shell.PreviewItem(file)
 		}
 		if err != nil {
-			a.toast = "Cannot open " + name + ": " + git.RedactText(err.Error())
+			a.toast = openFileErrToast(name, err)
 		}
 	}
 	switch action {
@@ -245,24 +249,22 @@ func (a *app) startOpenFile(action openFileAction, repoPath string, produce func
 		a.spawn(func() {
 			appPath, err := pick(win)
 			if err != nil {
+				msg := openFileErrToast(name, err)
 				a.post(func() {
 					st.picking = false
-					a.toast = "Cannot open " + name + ": " + git.RedactText(err.Error())
+					a.toast = msg
 				})
 				return
 			}
-			if appPath == "" {
-				// Canceling the picker ends the whole flow: nothing is read,
-				// no snapshot folder is created and nothing opens.
-				a.post(func() {
-					st.picking = false
-				})
-				return
-			}
-			file, err := produce()
 			a.post(func() {
 				st.picking = false
 			})
+			if appPath == "" {
+				// Canceling the picker ends the whole flow: nothing is read,
+				// no snapshot folder is created and nothing opens.
+				return
+			}
+			file, err := produce()
 			if err != nil {
 				fail(err)
 				return

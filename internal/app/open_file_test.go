@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+
+	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // openFileCapture is the test seam of opening files outside the app: every
@@ -108,10 +111,10 @@ func installOpenFileSeams(t *testing.T, h *testHarness) (*openFileCapture, strin
 	return capture, snapParent
 }
 
-// assertSnapshotCopy verifies that exactly one path was captured, that it is
-// a snapshot file of snapParent named after the repository file, that its
-// content is what git stores at rev for path, and that it is read-only.
-func assertSnapshotCopy(t *testing.T, captured []string, snapParent string, repo *gitRepoFixture, rev, path, what string) string {
+// assertSnapshotFile verifies that exactly one path was captured, that it is
+// a read-only (0400) snapshot file inside snapParent named wantName whose
+// bytes equal want.
+func assertSnapshotFile(t *testing.T, captured []string, snapParent, wantName, want, what string) string {
 	t.Helper()
 	if len(captured) != 1 {
 		t.Fatalf("%s captured paths = %q, want exactly one", what, captured)
@@ -120,16 +123,15 @@ func assertSnapshotCopy(t *testing.T, captured []string, snapParent string, repo
 	if !strings.HasPrefix(file, snapParent+string(os.PathSeparator)) {
 		t.Fatalf("%s file %q is not inside the snapshot parent %q", what, file, snapParent)
 	}
-	if filepath.Base(file) != filepath.Base(filepath.FromSlash(path)) {
-		t.Fatalf("%s snapshot name = %q, want the file's name %q", what, filepath.Base(file), filepath.Base(filepath.FromSlash(path)))
+	if filepath.Base(file) != wantName {
+		t.Fatalf("%s snapshot name = %q, want %q", what, filepath.Base(file), wantName)
 	}
-	want := repo.Git("show", rev+":"+path)
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatalf("read %s snapshot %q: %v", what, file, err)
 	}
 	if string(data) != want {
-		t.Fatalf("%s snapshot content = %q, want %q of git show %s:%s", what, string(data), want, rev, path)
+		t.Fatalf("%s snapshot content = %q, want %q", what, string(data), want)
 	}
 	info, err := os.Stat(file)
 	if err != nil {
@@ -139,6 +141,15 @@ func assertSnapshotCopy(t *testing.T, captured []string, snapParent string, repo
 		t.Fatalf("%s snapshot permissions = %o, want 0400", what, info.Mode().Perm())
 	}
 	return file
+}
+
+// assertSnapshotCopy verifies that exactly one path was captured, that it is
+// a snapshot file of snapParent named after the repository file, that its
+// content is what git stores at rev for path, and that it is read-only.
+func assertSnapshotCopy(t *testing.T, captured []string, snapParent string, repo *gitRepoFixture, rev, path, what string) string {
+	t.Helper()
+	want := repo.Git("show", rev+":"+path)
+	return assertSnapshotFile(t, captured, snapParent, filepath.Base(filepath.FromSlash(path)), want, what)
 }
 
 // assertNoOpens verifies that no opening of any kind was captured: the
@@ -687,7 +698,6 @@ func TestOpenFilePathsWithSpacesAndNonASCII(t *testing.T) {
 	const filePath = "docs/说明 one.txt"
 	first := repo.CommitFile(filePath, "说明 v1\n", "create 说明 one")
 	second := repo.CommitFile(filePath, "说明 v1\n说明 v2\n", "extend 说明 one")
-	_ = first
 
 	h := newTestApp(t)
 	capture, snapParent := installOpenFileSeams(t, h)
@@ -701,32 +711,17 @@ func TestOpenFilePathsWithSpacesAndNonASCII(t *testing.T) {
 	// The History row's snapshot copy carries the file's name and content.
 	chooseFileMenuItem(t, h, fileRowLabel(filePath), "Open")
 	h.drain()
-	opened := capture.openedPaths()
-	if len(opened) != 1 {
-		t.Fatalf("history opens = %q, want exactly one", opened)
-	}
-	if filepath.Base(opened[0]) != "说明 one.txt" {
-		t.Fatalf("snapshot name = %q, want 说明 one.txt", filepath.Base(opened[0]))
-	}
-	if !strings.HasPrefix(opened[0], snapParent+string(os.PathSeparator)) {
-		t.Fatalf("snapshot %q is not inside the snapshot parent", opened[0])
-	}
-	want := repo.Git("show", second+":"+filePath)
-	if data, err := os.ReadFile(opened[0]); err != nil || string(data) != want {
-		t.Fatalf("snapshot content err %v, want %q of git show", err, want)
-	}
+	assertSnapshotCopy(t, capture.openedPaths(), snapParent, repo, second, filePath, "history open")
 
 	// The comparison's row reads the target version of the same file.
 	selectComparePair(t, h, second, "extend 说明 one", first, "create 说明 one")
 	chooseFileMenuItem(t, h, fileRowLabel(filePath), "Open")
 	h.drain()
-	opened = capture.openedPaths()
+	opened := capture.openedPaths()
 	if len(opened) != 2 {
 		t.Fatalf("compare opens = %q, want a second one", opened)
 	}
-	if data, err := os.ReadFile(opened[1]); err != nil || string(data) != want {
-		t.Fatalf("compare snapshot content err %v, want %q of git show", err, want)
-	}
+	assertSnapshotCopy(t, opened[1:], snapParent, repo, second, filePath, "compare open")
 
 	// The working-tree file itself opens from Local Changes, dirty with a
 	// trailing space in the name's folder it never leaves.
@@ -743,5 +738,241 @@ func TestOpenFilePathsWithSpacesAndNonASCII(t *testing.T) {
 	}
 	if got := extSnapshotDirs(t, snapParent2); len(got) != 0 {
 		t.Fatalf("snapshot folders after the local open = %v, want none", got)
+	}
+}
+
+// Choosing Open With… again while an application picker is still open is
+// ignored: no second picker starts, no blob is read, and no snapshot folder
+// is created. Once the picker closes, a later Open With… works again.
+func TestOpenFileOpenWithReentryIgnoredWhilePickerOpen(t *testing.T) {
+	repo := newGitRepo(t, "of-openwith-reentry")
+	repo.WriteFile("first.txt", "first v1\n")
+	repo.WriteFile("second.txt", "second v1\n")
+	repo.Git("add", "first.txt", "second.txt")
+	repo.Git("commit", "-m", "seed two files")
+	head := headOf(t, repo)
+
+	cmdLog := git.NewCommandLog()
+	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+	}
+	capture, snapParent := installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, head, "seed two files")
+	h.drain()
+
+	beforeRecs, _ := cmdLog.Snapshot()
+	cmdStart := len(beforeRecs)
+
+	entered := make(chan struct{}, 2)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
+
+	var pickMu sync.Mutex
+	var picks int
+	openFileUI(h.app).pickApp = func(_ *mygo.Window) (string, error) {
+		pickMu.Lock()
+		picks++
+		n := picks
+		pickMu.Unlock()
+		entered <- struct{}{}
+		<-release
+		if n == 1 {
+			return "", nil
+		}
+		return "/Applications/Fake Editor.app", nil
+	}
+
+	chooseFileMenuItem(t, h, fileRowLabel("first.txt"), "Open With…")
+	<-entered
+
+	// A second Open With… while the first picker is open must be dropped.
+	chooseFileMenuItem(t, h, fileRowLabel("second.txt"), "Open With…")
+	if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
+		t.Fatalf("snapshot folders while picker is open = %v, want none", got)
+	}
+
+	unlock()
+	h.drain()
+
+	pickMu.Lock()
+	gotPicks := picks
+	pickMu.Unlock()
+	if gotPicks != 1 {
+		t.Fatalf("application picks during re-entry = %d, want 1", gotPicks)
+	}
+	assertNoOpens(t, capture)
+	if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
+		t.Fatalf("snapshot folders after canceled re-entry = %v, want none", got)
+	}
+	afterRecs, dropped := cmdLog.Snapshot()
+	if dropped != 0 {
+		t.Fatalf("command log dropped %d records, want 0", dropped)
+	}
+	if len(afterRecs) != cmdStart {
+		t.Fatalf("git commands during canceled/ignored Open With… = %+v, want none", afterRecs[cmdStart:])
+	}
+	if openFileUI(h.app).picking {
+		t.Fatal("picking flag remained set after picker closed")
+	}
+
+	// After the first picker closes, a fresh Open With… proceeds normally.
+	openFileUI(h.app).pickApp = capture.pickApp
+	capture.setPickResult("/Applications/Fake Editor.app")
+	chooseFileMenuItem(t, h, fileRowLabel("second.txt"), "Open With…")
+	h.drain()
+
+	if capture.pickCount() != 1 {
+		t.Fatalf("follow-up picks = %d, want 1", capture.pickCount())
+	}
+	calls := capture.openWithCalls()
+	if len(calls) != 1 || calls[0][0] != "/Applications/Fake Editor.app" {
+		t.Fatalf("follow-up open -a calls = %q, want one call for Fake Editor.app", calls)
+	}
+	assertSnapshotCopy(t, []string{calls[0][1]}, snapParent, repo, head, "second.txt", "follow-up open -a")
+}
+
+// Opening files via Open, Quick Look and Open With… is strictly read-only:
+// HEAD, branches, the index, the working tree and stashes are unchanged,
+// only read git commands run, and committed snapshots are mode 0400.
+func TestOpenFileReadOnlyLeavesRepoUntouched(t *testing.T) {
+	repo, first, second := openFileHistoryFixture(t, "of-readonly")
+	repo.Git("branch", "topic", first)
+	repo.WriteFile("file.txt", "stashed draft\n")
+	repo.Git("stash", "push", "-m", "saved draft")
+	repo.WriteFile("staged.txt", "staged body\n")
+	repo.Git("add", "staged.txt")
+	repo.WriteFile("file.txt", "v1 line\nv2 line\nunstaged edit\n")
+	repo.WriteFile("untracked.txt", "untracked body\n")
+
+	type repoState struct {
+		head      string
+		refs      string
+		index     string
+		status    string
+		stashes   string
+		fileBody  string
+		stageBody string
+		extraBody string
+	}
+	readState := func() repoState {
+		readBytes := func(rel string) string {
+			b, err := os.ReadFile(filepath.Join(repo.Path(), rel))
+			if err != nil {
+				t.Fatalf("read %s: %v", rel, err)
+			}
+			return string(b)
+		}
+		return repoState{
+			head:      repo.Git("rev-parse", "HEAD"),
+			refs:      repo.Git("for-each-ref", "--format=%(refname) %(objectname)"),
+			index:     repo.Git("ls-files", "--stage"),
+			status:    repo.Git("status", "--porcelain=v1", "-uall"),
+			stashes:   repo.Git("stash", "list"),
+			fileBody:  readBytes("file.txt"),
+			stageBody: readBytes("staged.txt"),
+			extraBody: readBytes("untracked.txt"),
+		}
+	}
+	before := readState()
+
+	cmdLog := git.NewCommandLog()
+	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+	}
+	capture, snapParent := installOpenFileSeams(t, h)
+	capture.setPickResult("/Applications/Fake Editor.app")
+
+	// Exercise Open, Quick Look and Open With… on a History file row.
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, second, "second grow")
+	h.drain()
+
+	recs, _ := cmdLog.Snapshot()
+	histStart := len(recs)
+	for _, item := range []string{"Open", "Quick Look", "Open With…"} {
+		chooseFileMenuItem(t, h, fileRowLabel("file.txt"), item)
+		h.drain()
+	}
+
+	recs, dropped := cmdLog.Snapshot()
+	if dropped != 0 {
+		t.Fatalf("command log dropped %d records during history opens, want 0", dropped)
+	}
+	histCmds := recs[histStart:]
+	catFiles := 0
+	for _, r := range histCmds {
+		if len(r.Args) == 0 {
+			t.Fatalf("empty git command args in %+v", r)
+		}
+		switch r.Args[0] {
+		case "rev-parse":
+		case "cat-file":
+			catFiles++
+		default:
+			t.Fatalf("unexpected non-read git command during history open: %q (%v)", r.Command, r.Args)
+		}
+	}
+	if catFiles < 3 {
+		t.Fatalf("history open cat-file count = %d, want at least 3; commands=%+v", catFiles, histCmds)
+	}
+	assertSnapshotCopy(t, capture.openedPaths(), snapParent, repo, second, "file.txt", "history open")
+	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, second, "file.txt", "history preview")
+	calls := capture.openWithCalls()
+	if len(calls) != 1 || calls[0][0] != "/Applications/Fake Editor.app" {
+		t.Fatalf("history open -a calls = %q, want one call for Fake Editor.app", calls)
+	}
+	assertSnapshotCopy(t, []string{calls[0][1]}, snapParent, repo, second, "file.txt", "history open -a")
+
+	// Exercise Open, Quick Look and Open With… on a Local Changes row.
+	mustClick(t, h, "Changes")
+	h.ui.Frame()
+	h.drain()
+
+	recs, _ = cmdLog.Snapshot()
+	chgStart := len(recs)
+	snapsBefore := len(extSnapshotDirs(t, snapParent))
+	for _, item := range []string{"Open", "Quick Look", "Open With…"} {
+		chooseFileMenuItem(t, h, "Unstaged file.txt", item)
+		h.drain()
+	}
+
+	recs, dropped = cmdLog.Snapshot()
+	if dropped != 0 {
+		t.Fatalf("command log dropped %d records during changes opens, want 0", dropped)
+	}
+	chgCmds := recs[chgStart:]
+	revParses := 0
+	for _, r := range chgCmds {
+		if len(r.Args) == 0 || r.Args[0] != "rev-parse" {
+			t.Fatalf("unexpected git command during local changes open: %q (%v)", r.Command, r.Args)
+		}
+		revParses++
+	}
+	if revParses < 3 {
+		t.Fatalf("local changes rev-parse count = %d, want at least 3; commands=%+v", revParses, chgCmds)
+	}
+	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
+	wantWorktree := filepath.Join(root, "file.txt")
+	if got := capture.openedPaths(); len(got) != 2 || got[1] != wantWorktree {
+		t.Fatalf("local changes open = %q, want second entry %q", got, wantWorktree)
+	}
+	if got := capture.previewedPaths(); len(got) != 2 || got[1] != wantWorktree {
+		t.Fatalf("local changes preview = %q, want second entry %q", got, wantWorktree)
+	}
+	if got := capture.openWithCalls(); len(got) != 2 || got[1] != [2]string{"/Applications/Fake Editor.app", wantWorktree} {
+		t.Fatalf("local changes open -a = %q, want second entry for %q", got, wantWorktree)
+	}
+	if got := len(extSnapshotDirs(t, snapParent)); got != snapsBefore {
+		t.Fatalf("snapshot folder count after local changes opens = %d, want unchanged %d", got, snapsBefore)
+	}
+
+	after := readState()
+	if after != before {
+		t.Fatalf("repository state changed after read-only opens:\nbefore = %+v\nafter  = %+v", before, after)
 	}
 }

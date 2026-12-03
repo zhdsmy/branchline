@@ -1,38 +1,9 @@
 package app
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
-
-// assertSSHOpenedSnapshot verifies exactly one captured open, a read-only
-// snapshot of snapParent whose bytes are want, and returns nothing: the
-// checks of the two rows of the container test share their shape.
-func assertSSHOpenedSnapshot(t *testing.T, opened []string, snapParent, want, what string) {
-	t.Helper()
-	if len(opened) != 1 {
-		t.Fatalf("%s opens = %q, want exactly one", what, opened)
-	}
-	file := opened[0]
-	if !strings.HasPrefix(file, snapParent+string(os.PathSeparator)) {
-		t.Fatalf("%s open file %q is not inside the snapshot parent %q", what, file, snapParent)
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("read %s snapshot %q: %v", what, file, err)
-	}
-	if string(data) != want {
-		t.Fatalf("%s snapshot content = %q, want %q", what, string(data), want)
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatalf("stat %s snapshot %q: %v", what, file, err)
-	}
-	if info.Mode().Perm() != 0o400 {
-		t.Fatalf("%s snapshot permissions = %o, want 0400", what, info.Mode().Perm())
-	}
-}
 
 // On a configured Linux SSH container (sshlab): Open of a History file row
 // reads the commit's version into a snapshot on this Mac, and Open of a
@@ -63,7 +34,7 @@ func TestConfiguredLinuxOpenFile(t *testing.T) {
 	// The oracle is the exact content the fixture wrote and committed —
 	// srv.RunGit trims trailing newlines, so git show cannot serve as a
 	// byte-exact oracle.
-	assertSSHOpenedSnapshot(t, capture.openedPaths(), snapParent, "one\ntwo\n", "history")
+	assertSnapshotFile(t, capture.openedPaths(), snapParent, "a.txt", "one\ntwo\n", "history")
 
 	// The Local Changes row opens what the server's working tree holds now —
 	// a newer content than the commit's, proving the read did not come from
@@ -76,6 +47,6 @@ func TestConfiguredLinuxOpenFile(t *testing.T) {
 	if len(opened) != 2 {
 		t.Fatalf("changes opens = %q, want a second one", opened)
 	}
-	assertSSHOpenedSnapshot(t, opened[1:], snapParent,
+	assertSnapshotFile(t, opened[1:], snapParent, "a.txt",
 		string(srv.ReadFile(t, repo.Path, "a.txt")), "changes")
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"os"
 	"strings"
 	"testing"
 )
@@ -31,35 +30,11 @@ func TestOpenFileSSHHistoryRow(t *testing.T) {
 	chooseFileMenuItem(t, h, fileRowLabel("a.txt"), "Open")
 	h.drain()
 
-	opened := capture.openedPaths()
-	if len(opened) != 1 {
-		t.Fatalf("opens = %q, want exactly one", opened)
-	}
-	file := opened[0]
-	if !strings.HasPrefix(file, snapParent+string(os.PathSeparator)) {
-		t.Fatalf("open file %q is not inside the snapshot parent %q", file, snapParent)
-	}
 	// The oracle is the exact content the fixture wrote and committed —
 	// srv.RunGit trims trailing newlines, so git show cannot serve as a
 	// byte-exact oracle over SSH.
-	want := "one\ntwo\n"
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("read snapshot %q: %v", file, err)
-	}
-	if string(data) != want {
-		t.Fatalf("snapshot content = %q, want the committed %q", string(data), want)
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatalf("stat snapshot %q: %v", file, err)
-	}
-	if info.Mode().Perm() != 0o400 {
-		t.Fatalf("snapshot permissions = %o, want 0400", info.Mode().Perm())
-	}
-	if got := capture.previewedPaths(); len(got) != 0 {
-		t.Fatalf("previews = %q, want none beside the open", got)
-	}
+	assertSnapshotFile(t, capture.openedPaths(), snapParent, "a.txt", "one\ntwo\n", "history")
+	assertNoOpenExtras(t, capture, "open")
 }
 
 // A working-tree file of a repository on a server cannot open on this Mac:
@@ -79,27 +54,7 @@ func TestOpenFileSSHChangesRowReadsServerWorktree(t *testing.T) {
 	chooseFileMenuItem(t, h, "Unstaged a.txt", "Open")
 	h.drain()
 
-	opened := capture.openedPaths()
-	if len(opened) != 1 {
-		t.Fatalf("opens = %q, want exactly one", opened)
-	}
-	file := opened[0]
-	if !strings.HasPrefix(file, snapParent+string(os.PathSeparator)) {
-		t.Fatalf("open file %q is not a snapshot inside %q: the server's path itself cannot open on this Mac", file, snapParent)
-	}
 	want := string(srv.ReadFile(t, repo.Path, "a.txt"))
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatalf("read snapshot %q: %v", file, err)
-	}
-	if string(data) != want {
-		t.Fatalf("snapshot content = %q, want %q of the server's working tree", string(data), want)
-	}
-	info, err := os.Stat(file)
-	if err != nil {
-		t.Fatalf("stat snapshot %q: %v", file, err)
-	}
-	if info.Mode().Perm() != 0o400 {
-		t.Fatalf("snapshot permissions = %o, want 0400", info.Mode().Perm())
-	}
+	assertSnapshotFile(t, capture.openedPaths(), snapParent, "a.txt", want, "changes")
+	assertNoOpenExtras(t, capture, "open")
 }

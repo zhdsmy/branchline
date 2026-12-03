@@ -479,30 +479,26 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 	// again when an item is chosen, and must never read the mutable commit
 	// the detail pane may have moved on from.
 	commit.Parents = append([]string(nil), commit.Parents...)
-	openRev := commit.Hash
-	if f.Status == 'D' && len(commit.Parents) > 0 {
-		// The file does not exist in a commit that deleted it: its open
-		// entries read the version of the first parent, as Blame does.
-		openRev = commit.Parents[0]
-	}
-	a.openFileMenuItems(m, false, func(action openFileAction) {
-		a.openCommittedFile(action, openRev, f.Path)
-	})
-	blameRev, blameOK := commit.Hash, true
+	rev, blameOK := commit.Hash, true
 	if f.Status == 'D' {
+		// The file does not exist in a commit that deleted it: opening
+		// and blaming both read the version of the first parent instead.
 		if len(commit.Parents) > 0 {
-			blameRev = commit.Parents[0]
+			rev = commit.Parents[0]
 		} else {
 			blameOK = false
 		}
 	}
 	path := f.Path
+	a.openFileMenuItems(m, false, func(action openFileAction) {
+		a.openCommittedFile(action, rev, path)
+	})
 	a.historyExternalDiffMenuItem(m, commit, f)
 	if m.Item("File History…").ID("file-history").Chosen() {
-		a.openFileInspector(pageHistory, inspectorModeHistory, path, blameRev)
+		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
 	}
 	if m.Item("Blame…").ID("file-blame").Disabled(!blameOK).Chosen() {
-		a.openFileInspector(pageHistory, inspectorModeBlame, path, blameRev)
+		a.openFileInspector(pageHistory, inspectorModeBlame, path, rev)
 	}
 	a.historyFileResetMenuItems(m, commit, f)
 }
