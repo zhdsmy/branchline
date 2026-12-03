@@ -32,6 +32,7 @@ const (
 	menuIDNewWorktree        = "menu.repository.new-worktree"
 	menuIDApplyPatch         = "menu.repository.apply-patch"
 	menuIDUpdateSubmodules   = "menu.repository.update-submodules"
+	menuIDAddSubmodule       = "menu.repository.add-submodule"
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
@@ -195,6 +196,11 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 					a.startSubmoduleUpdate(nil, true)
 				}
 			})},
+			{ID: menuIDAddSubmodule, Label: "Add Submodule…", Click: click(func(a *app) {
+				if a.menuAddSubmoduleEnabled() {
+					a.openSubmoduleAddDialog()
+				}
+			})},
 			mygo.Separator(),
 			{ID: menuIDShowInFinder, Label: "Show in Finder", Accelerator: "Ctrl+CmdOrCtrl+O", Click: click(func(a *app) {
 				a.showActiveInFinder()
@@ -319,6 +325,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDNewWorktree:        createOK,
 		menuIDApplyPatch:         hasRepo,
 		menuIDUpdateSubmodules:   a.menuUpdateSubmodulesEnabled(),
+		menuIDAddSubmodule:       a.menuAddSubmoduleEnabled(),
 		menuIDShowInFinder:       hasRepo,
 		menuIDOpenInTerminal:     hasRepo,
 		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
