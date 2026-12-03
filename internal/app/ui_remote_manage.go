@@ -136,8 +136,9 @@ func (a *app) remoteRow(c *ui.Context, remote string) {
 }
 
 // remoteMenuItems is the context menu of one remote row: Edit and Delete,
-// then a New Remote entry opening the same dialog the sidebar row does.
-// Everything disables while a write is in flight.
+// the automatic fetch's per-remote toggle below the fetch entry, then a New
+// Remote entry opening the same dialog the sidebar row does. Everything
+// disables while a write is in flight.
 func (a *app) remoteMenuItems(m *ui.Menu, remote string) {
 	a.remoteFetchMenuItem(m, remote)
 	busy := a.session.Busy()
@@ -147,6 +148,7 @@ func (a *app) remoteMenuItems(m *ui.Menu, remote string) {
 	if m.Item("Delete '" + remote + "'…").Disabled(busy).Chosen() {
 		a.openDeleteRemoteDialog(remote)
 	}
+	a.remoteAutoFetchMenuItem(m, remote)
 	m.Separator()
 	if m.Item("New Remote…").Disabled(busy).Chosen() {
 		a.openAddRemoteDialog()

@@ -54,20 +54,27 @@ func (a *app) tagsSectionContextMenu(m *ui.Menu) {
 	a.tagsSortMenuItems(m)
 }
 
-// remoteFetchMenuItem is the head of a remote row's context menu: fetching
-// only that remote, downloading its new branches and pruning the ones deleted
-// there, never the other remotes the repository knows — and beneath it the
-// automatic fetch's per-remote toggle, a checked item while the remote is
-// included in automatic fetching. The separator behind them is emitted here
-// as well, so the menu's head stays one call in the row.
+// remoteFetchMenuItem is the first entry of a remote row's context menu:
+// fetching only that remote, downloading its new branches and pruning the
+// ones deleted there, never the other remotes the repository knows. The
+// separator behind it is emitted here as well, so the menu's head stays one
+// call in the row.
 func (a *app) remoteFetchMenuItem(m *ui.Menu, remote string) {
 	if m.Item("Fetch '" + remote + "'").Disabled(a.session.Busy()).Chosen() {
 		a.fetchRemote(remote)
 	}
+	m.Separator()
+}
+
+// remoteAutoFetchMenuItem is the automatic fetch's per-remote toggle of a
+// remote row's context menu: a checked item while the remote is included in
+// automatic fetching. It sits below the fetch entry among the manage entries,
+// never ahead of them, so the menu's leading entries keep the order they
+// always had.
+func (a *app) remoteAutoFetchMenuItem(m *ui.Menu, remote string) {
 	if m.Item("Fetch '" + remote + "' Automatically").Checked(repoLocalSettings(a).AutoFetches(remote)).Disabled(a.store == nil).Chosen() {
 		a.toggleRemoteAutoFetch(remote)
 	}
-	m.Separator()
 }
 
 // toggleRemoteAutoFetch flips the remote's inclusion in automatic fetching
