@@ -2,7 +2,6 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -33,7 +32,11 @@ func splitBranchUpstream(upstream string, remotes []string) (remote, remoteBranc
 //   - Push to appears whenever the repository has at least one remote: a single
 //     item naming the upstream when tracked, a single item naming the lone
 //     remote when untracked with one remote, or a Push to submenu listing each
-//     remote when untracked with several remotes.
+//     remote when untracked with several remotes. Every one of them opens the
+//     Push dialog preselected for the row instead of pushing directly: the
+//     upstream's remote and remote branch name without tracking when tracked,
+//     the chosen remote with the branch's own name and upstream tracking
+//     otherwise.
 func (a *app) branchSyncMenuItems(m *ui.Menu, br git.Branch) {
 	snap := a.session.Snapshot()
 	busy := a.session.Busy()
@@ -81,19 +84,19 @@ func (a *app) branchSyncMenuItems(m *ui.Menu, br git.Branch) {
 	switch {
 	case hasUpstream:
 		if m.Item("Push to '" + br.Upstream + "'…").Disabled(busy).Chosen() {
-			a.branchSyncPush(br.Name, br.Hash, remote, remoteBranch, false, br.Upstream)
+			a.openSidebarPushDialog(snap, br, remote, remoteBranch, false)
 		}
 	case len(snap.Refs.Remotes) == 1:
 		targetRemote := snap.Refs.Remotes[0]
 		if m.Item("Push to '" + targetRemote + "'…").Disabled(busy).Chosen() {
-			a.branchSyncPush(br.Name, br.Hash, targetRemote, br.Name, true, "")
+			a.openSidebarPushDialog(snap, br, targetRemote, br.Name, true)
 		}
 	default:
 		m.Submenu("Push to", func(sub *ui.Menu) {
 			for _, r := range snap.Refs.Remotes {
 				targetRemote := r
 				if sub.Item(targetRemote + "…").Disabled(busy).Chosen() {
-					a.branchSyncPush(br.Name, br.Hash, targetRemote, br.Name, true, "")
+					a.openSidebarPushDialog(snap, br, targetRemote, br.Name, true)
 				}
 			}
 		})
@@ -192,38 +195,6 @@ func (a *app) branchSyncPull(expectedBranch, expectedHead, expectedUpstream stri
 	}
 }
 
-// branchSyncPush runs a guarded push of branch (current or non-current) to
-// remote/destBranch through the shared sync worker and askpass channel.
-func (a *app) branchSyncPush(branch, expectedHash, remote, destBranch string, setUpstream bool, expectedUpstream string) {
-	if a.session.Busy() {
-		return
-	}
-	st := syncStateFor(a)
-	repo, gen := a.syncRepo()
-	if repo == nil {
-		return
-	}
-	st.syncErr = ""
-	a.session.ClearActionErr()
-	st.syncWorkerStarted()
-	if !a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
-		defer st.syncWorkerDone()
-		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		note, err := branchPushWithGuard(repo, branch, expectedHash, remote, destBranch, setUpstream, expectedUpstream)
-		return noted(note, err)
-	}, func(err error) {
-		if dropIfStale(a, gen) {
-			return
-		}
-		if note := syncNote(err); note != "" {
-			a.session.ClearActionErr()
-			a.toast = note
-		}
-	}) {
-		st.syncWorkerDone()
-	}
-}
-
 // branchPullWithGuard re-validates the repository state and live branch refs
 // against what the menu captured before pulling: status and refs must both be
 // readable, no Git operation may be in progress, HEAD must still sit on the
@@ -258,35 +229,6 @@ func branchPullWithGuard(repo *git.Repo, expectedBranch, expectedHead, expectedU
 		return "", fmt.Errorf("cannot pull %s: upstream changed after the menu opened; review the repository and try again", expectedBranch)
 	}
 	return repo.PullNote(git.PullOptions{Rebase: false})
-}
-
-// branchPushWithGuard re-validates live references before pushing: refs must
-// be readable, the target remote must still exist, the local branch must still
-// point to the commit captured when the menu item was chosen, and any tracked
-// upstream captured for the push must still match and remain live. Pushes are
-// never forced.
-func branchPushWithGuard(repo *git.Repo, branch, expectedHash, remote, destBranch string, setUpstream bool, expectedUpstream string) (string, error) {
-	if branch == "" || expectedHash == "" || remote == "" || destBranch == "" {
-		return "", fmt.Errorf("cannot push: branch target is incomplete")
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return "", fmt.Errorf("cannot push %s: reading repository references failed: %w", branch, err)
-	}
-	if !slices.Contains(refs.Remotes, remote) {
-		return "", fmt.Errorf("cannot push %s: remote %q no longer exists", branch, remote)
-	}
-	local := findLocalBranch(refs, branch)
-	if local == nil {
-		return "", fmt.Errorf("cannot push %s: the branch no longer exists", branch)
-	}
-	if local.Hash != expectedHash {
-		return "", fmt.Errorf("cannot push %s: branch moved after the menu opened; review the repository and try again", branch)
-	}
-	if expectedUpstream != "" && (local.Upstream != expectedUpstream || local.Gone) {
-		return "", fmt.Errorf("cannot push %s: upstream changed after the menu opened; review the repository and try again", branch)
-	}
-	return repo.PushNote(remote, branch, destBranch, setUpstream, false, false)
 }
 
 func findLocalBranch(refs git.Refs, name string) *git.Branch {

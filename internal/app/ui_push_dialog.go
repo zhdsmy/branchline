@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repository"
 )
 
 // pushDialogUIState is the Push dialog draft inside the app's sync state:
@@ -103,15 +104,33 @@ func pushDialogDefaults(b git.Branch, remotes []string) (remote, dest string, se
 	return defaultRemoteOf(git.Refs{Remotes: remotes}), b.Name, true
 }
 
+// capturePushDialog opens the Push dialog filled from the snapshot: the
+// branch list with hashes and upstreams, the remote list, the preselected
+// branch, remote, remote branch name and tracking choice, and the current
+// branch name and HEAD hash the push must still find when it runs — the
+// background guard refuses the write when any of them has moved since.
+// Everything is captured here, on the UI thread, in the one copy the toolbar
+// and the sidebar share, so neither entry point carries its own version of
+// what the dialog starts from.
+func capturePushDialog(a *app, snap repository.Snapshot, branch, remote, dest string, setUpstream bool) {
+	dlg := pushDialogUI(a)
+	dlg.clearPushDraft()
+	dlg.open = true
+	dlg.branch = branch
+	dlg.branches = slices.Clone(snap.Refs.Branches)
+	dlg.remotes = slices.Clone(snap.Refs.Remotes)
+	dlg.remote = remote
+	dlg.dest = dest
+	dlg.setUpstream = setUpstream
+	dlg.expectHeadBranch = snap.Status.Branch
+	dlg.expectHead = snap.Status.Head
+}
+
 // openPushDialog opens the toolbar Push dialog. Every validation mirrors the
 // quick push: with no usable snapshot the real state is probed by the sync
 // worker instead of opening an empty dialog, and an unborn branch, a
 // detached HEAD, or a remoteless repository is a pre-flight error in the
-// dismissible toolbar strip rather than a dialog. Everything the dialog and
-// its worker need later is captured here, on the UI thread: the branch list
-// with hashes and upstreams, the remote list, and the current branch name
-// and HEAD hash the push must still find when it runs — the background guard
-// refuses the write when any of them has moved since.
+// dismissible toolbar strip rather than a dialog.
 func (a *app) openPushDialog() {
 	if a.session.Busy() || !a.session.HasRepo() {
 		return
@@ -149,15 +168,34 @@ func (a *app) openPushDialog() {
 		st.syncErr = errMsgPushNoBranch
 		return
 	}
-	dlg := pushDialogUI(a)
-	dlg.clearPushDraft()
-	dlg.open = true
-	dlg.branch = cur.Name
-	dlg.branches = slices.Clone(snap.Refs.Branches)
-	dlg.remotes = slices.Clone(snap.Refs.Remotes)
-	dlg.expectHeadBranch = snap.Status.Branch
-	dlg.expectHead = snap.Status.Head
-	dlg.remote, dlg.dest, dlg.setUpstream = pushDialogDefaults(*cur, dlg.remotes)
+	remote, dest, setUpstream := pushDialogDefaults(*cur, snap.Refs.Remotes)
+	capturePushDialog(a, snap, cur.Name, remote, dest, setUpstream)
+}
+
+// openSidebarPushDialog opens the same Push dialog from a sidebar branch
+// row's Push to menu item, preselected for the menu item rather than for the
+// current branch: the row's branch, the remote the item names, and the
+// remote branch name and tracking choice the item means. Because pushing
+// another branch never touches HEAD, a detached or unborn HEAD is no
+// pre-flight error here as it is in the toolbar: it is captured as the state
+// the worker guards, exactly like a born one. With no usable snapshot the
+// row and its menu cannot have been rendered, so the call is inert rather
+// than a fallback to the quick push — that one pushes the current branch,
+// not the row's.
+func (a *app) openSidebarPushDialog(snap repository.Snapshot, br git.Branch, remote, remoteBranch string, setUpstream bool) {
+	if a.session.Busy() || !a.session.HasRepo() {
+		return
+	}
+	if !a.session.Loaded() || a.session.LoadErr() != nil {
+		return
+	}
+	if findLocalBranch(snap.Refs, br.Name) == nil {
+		return
+	}
+	st := syncStateFor(a)
+	st.syncErr = ""
+	a.session.ClearActionErr()
+	capturePushDialog(a, snap, br.Name, remote, remoteBranch, setUpstream)
 }
 
 // closePushDialog closes the Push dialog and clears its draft. Canceling,
@@ -371,18 +409,25 @@ func (a *app) submitPushDialog() {
 // be safe names, status and refs must both be readable, HEAD and the
 // checked-out branch must still be exactly where the dialog saw them, the
 // target remote must still exist, and the pushed branch must still point at
-// the commit the dialog captured. Any check failing returns the error
-// without running git push, so a repository that moved behind the dialog's
-// back is never written. Only then does the push run — forced exclusively
-// through --force-with-lease. Every error is redacted before returning so
-// credentials embedded in a remote URL never reach any error display.
+// the commit the dialog captured. The captured HEAD state is compared as it
+// is: a sidebar dialog opened with HEAD detached at a commit or unborn on an
+// orphan branch pushes exactly while the repository still sits in that same
+// state. Any check failing returns the error without running git push, so a
+// repository that moved behind the dialog's back is never written. Only then
+// does the push run — forced exclusively through --force-with-lease. Every
+// error is redacted before returning so credentials embedded in a remote URL
+// never reach any error display.
 func pushDialogWithGuard(repo *git.Repo, req pushDialogRequest) (note string, err error) {
 	defer func() {
 		if err != nil {
 			err = errors.New(git.RedactText(err.Error()))
 		}
 	}()
-	if req.branch == "" || req.dest == "" || req.remote == "" || req.expectedHeadBranch == "" || req.expectedHead == "" || req.expectedBranchHash == "" {
+	// The captured HEAD state is a branch name, a hash, or both — a born
+	// branch carries both, a detached HEAD only the hash, an unborn branch
+	// only the name. Both empty captures nothing at all: no readable HEAD
+	// state ever looks like that, so the request itself is incomplete.
+	if req.branch == "" || req.dest == "" || req.remote == "" || req.expectedBranchHash == "" || (req.expectedHeadBranch == "" && req.expectedHead == "") {
 		return "", fmt.Errorf("cannot push: the push request is incomplete")
 	}
 	if strings.HasPrefix(req.remote, "-") || strings.ContainsAny(req.remote, " \t\r\n\x00") {
@@ -415,7 +460,17 @@ func pushDialogWithGuard(repo *git.Repo, req pushDialogRequest) (note string, er
 	if local.Hash != req.expectedBranchHash {
 		return "", fmt.Errorf("cannot push %s: the branch moved after the dialog opened; review the repository and try again", req.branch)
 	}
-	if cur := currentBranchOf(refs); cur == nil || cur.Name != req.expectedHeadBranch || cur.Hash != req.expectedHead {
+	// The refs half of the HEAD check shares the torn-read refusal the status
+	// half already enforces: a born branch must still be the current one at
+	// the captured commit, while a detached or unborn HEAD must still find
+	// no current branch at all — one checked out now, at any commit, means
+	// the repository left the state the push was confirmed against.
+	cur := currentBranchOf(refs)
+	if req.expectedHeadBranch != "" && req.expectedHead != "" {
+		if cur == nil || cur.Name != req.expectedHeadBranch || cur.Hash != req.expectedHead {
+			return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.branch)
+		}
+	} else if cur != nil {
 		return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.branch)
 	}
 	note, err2 = repo.PushNote(req.remote, req.branch, req.dest, req.setUpstream, req.force, req.tags)
