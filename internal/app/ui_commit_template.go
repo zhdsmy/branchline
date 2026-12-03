@@ -27,6 +27,7 @@ func (a *app) onRepoFirstLoaded() {
 		a.resetChangesForRepo()
 	}
 	a.readCommitBoxDefaults()
+	a.readIssueLinkRules()
 }
 
 // readCommitBoxDefaults loads the commit template and the repository's

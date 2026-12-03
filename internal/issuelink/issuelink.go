@@ -60,6 +60,17 @@ func Compile(rules []git.TrackerRule) Rules {
 // Empty reports whether no usable rule was compiled.
 func (rs Rules) Empty() bool { return len(rs.rules) == 0 }
 
+// Concat joins compiled rule sets in order: a match at one position links
+// by the rule of the earlier set first. Compile each source on its own so
+// each one's cap applies, then Concat them.
+func Concat(sets ...Rules) Rules {
+	var out Rules
+	for _, s := range sets {
+		out.rules = append(out.rules, s.rules...)
+	}
+	return out
+}
+
 // Segment is one piece of split text: plain text when URL is empty, or a
 // link to URL showing Text.
 type Segment struct {

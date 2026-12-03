@@ -871,6 +871,27 @@ func saveDiffWrapPref(a *app, v bool) error {
 	return nil
 }
 
+// DiffTabWidth is the diff viewer's tab width of this repository: its own
+// choice when one of 2, 4 or 8 is set, the global width otherwise. A stored
+// value outside 2, 4 and 8 reads as unset, and a global 0 passes through as
+// 0 — the framework default of 4 — exactly as before. Every diff of the
+// repository reads the width here, so the repository setting is the one
+// override a global preference never contradicts.
+func (s *repoSession) DiffTabWidth() int {
+	if w := s.meta.Local.TabWidth; w == 2 || w == 4 || w == 8 {
+		return w
+	}
+	return s.Settings().DiffTabWidth
+}
+
+// setMetaTabWidth records the repository's own tab width in the session's
+// meta copy, mirroring the store write the caller made, as SetHistoryFilters
+// mirrors the history filters: the width a view reads from the session must
+// never contradict what was just saved.
+func (s *repoSession) setMetaTabWidth(width int) {
+	s.meta.Local.TabWidth = width
+}
+
 func (s *repoSession) HasRepo() bool                 { return s.hasRepo }
 func (s *repoSession) Meta() store.Repo              { return s.meta }
 func (s *repoSession) Repo() *git.Repo               { return s.repo }

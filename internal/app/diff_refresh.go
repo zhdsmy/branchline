@@ -104,7 +104,7 @@ func (d *diffPanel) applyRefreshResult(s *repoSession, res diffLoadResult) {
 			KeepScrollbars: true,
 		}
 		st.SetPatch(res.patch)
-		applyDiffDisplayPrefs(st, s.Settings(), s.DiffWrap())
+		applyDiffDisplayPrefs(st, s.Settings(), s.DiffTabWidth(), s.DiffWrap())
 		d.patch = res.patch
 		d.state = st
 		d.added, d.deleted = st.Stats()

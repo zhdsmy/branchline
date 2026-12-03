@@ -513,16 +513,18 @@ func hasBinaryDiffMarker(raw string) bool {
 // changed lines are marked with + and - instead of bars, and whether long
 // lines wrap rather than scroll sideways. The wrap choice lives on the
 // session rather than in the persisted settings the other preferences read
-// from, so callers pass it beside them. The state is updated where it is
-// built and again where it renders, so a changed preference shows in an
-// already open diff on the next frame.
-func applyDiffDisplayPrefs(st *editor.DiffState, prefs store.Settings, wrap bool) {
+// from, so callers pass it beside them, as they pass the repository's
+// effective tab width — the repository's own choice or the global one, as
+// the session answers it. The state is updated where it is built and again
+// where it renders, so a changed preference shows in an already open diff
+// on the next frame.
+func applyDiffDisplayPrefs(st *editor.DiffState, prefs store.Settings, tabWidth int, wrap bool) {
 	if sz := normalizedDiffFontSize(prefs); sz > 0 {
 		st.Font = ui.Font{Family: "monospace", Size: sz}
 	} else {
 		st.Font = ui.Font{}
 	}
-	st.TabSize = prefs.DiffTabWidth
+	st.TabSize = tabWidth
 	if prefs.ChangeMarks {
 		st.Indicators = editor.DiffClassic
 	} else {
@@ -871,7 +873,7 @@ func (d *diffPanel) body(c *ui.Context, s *repoSession, scope string, p palette)
 	case d.state != nil:
 		d.state.Layout = d.layout
 		if s != nil {
-			applyDiffDisplayPrefs(d.state, s.Settings(), s.DiffWrap())
+			applyDiffDisplayPrefs(d.state, s.Settings(), s.DiffTabWidth(), s.DiffWrap())
 		}
 		d.syncLineActions(s, scope, p)
 		editor.DiffView(c.Key("diff-view"), d.state).Grow(1).FillWidth().MinHeight(0)
