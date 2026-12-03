@@ -202,6 +202,7 @@ func (a *app) worktreeSidebarServices(c *ui.Context) {
 	}
 	a.removeWorktreeDialog(c)
 	a.worktreeNewDialog(c)
+	a.sshBrowseModalFor(c, sshTargetWorktree)
 }
 
 // removeWorktreeDialog is the confirmation of the only path deleting a

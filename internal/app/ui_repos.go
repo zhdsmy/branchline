@@ -219,7 +219,7 @@ func (a *app) repoSwitcher(c *ui.Context) {
 	a.repoRenameModal(c, st)
 	// The server folder browser renders last: it floats over whichever
 	// dialog it opened from, and only its own Escape and clicks close it.
-	a.sshBrowseModal(c)
+	a.sshBrowseModalExcept(c, sshTargetWorktree)
 }
 
 // repoRow is one repository of the switcher popup: a switch button labeled

@@ -731,6 +731,28 @@ func (a *app) sshBrowseClose() {
 // components.
 var fallbackParentIcon = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 11V5.5M5.8 7.7L8 5.5l2.2 2.2"/></svg>`)
 
+// sshBrowseModalFor renders the server folder browser only when it belongs
+// to target, letting a dialog mounted outside the repository switcher keep
+// the browser floating above itself.
+func (a *app) sshBrowseModalFor(c *ui.Context, target sshBrowseTarget) {
+	st := a.sshBrowseUI()
+	if !st.open || st.target != target {
+		return
+	}
+	a.sshBrowseModal(c)
+}
+
+// sshBrowseModalExcept renders the server folder browser for every target
+// other than excluded, leaving excluded to mount the browser after its own
+// dialog so the browser stays topmost and framedDialogs counts it once.
+func (a *app) sshBrowseModalExcept(c *ui.Context, excluded sshBrowseTarget) {
+	st := a.sshBrowseUI()
+	if !st.open || st.target == excluded {
+		return
+	}
+	a.sshBrowseModal(c)
+}
+
 // sshBrowseModal is the server folder browser: a modal over the dialog it
 // opened from, listing the subfolders of one folder of the server. The
 // parent button and ⌫ go up, ↩ or a double click enters a folder, ⌘↩ or

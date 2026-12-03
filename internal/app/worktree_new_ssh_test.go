@@ -192,11 +192,13 @@ func TestWorktreeNewSSHFolderTildeRefused(t *testing.T) {
 	h.ui.Frame()
 }
 
-// Browse… of an SSH repository opens the server folder browser at the
-// folder's parent directory with the repository's own connection — host,
-// user, port and identity — and choosing a folder writes back only the
-// path: the Folder input becomes the chosen directory joined with the
-// folder's last segment, and no other field of the dialog changes.
+// Browse… of an SSH repository opens the server folder browser floating over
+// the visible New Worktree dialog at the folder's parent directory with the
+// repository's own connection — host, user, port and identity. While open,
+// the browser owns Enter, Cmd+Enter and Escape (never submitting or closing
+// the dialog underneath), Escape leaves the dialog and its draft intact, and
+// choosing a folder writes back only the path joined with the folder's last
+// segment.
 func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 	repo, srv := loopbackSSHRepo(t)
 	parent := path.Dir(repo.Path)
@@ -214,7 +216,8 @@ func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 	openSSHWorktreeDialog(t, h, rig)
 	h.ui.Type("browse-me")
 	h.ui.Frame()
-	baseName := path.Base(worktreeNewUI(h.app).folder)
+	beforeFolder := worktreeNewUI(h.app).folder
+	baseName := path.Base(beforeFolder)
 
 	if err := h.ui.Click("Browse…"); err != nil {
 		t.Fatalf("click Browse…: %v\ntexts=%q", err, h.ui.Texts())
@@ -222,6 +225,22 @@ func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 	sshBrowseAssertListed(t, h)
+
+	// The browser floats over the visible dialog: both modals render and
+	// count once each against the menu gate.
+	if !hasExactText(h.ui, "New Worktree") {
+		t.Fatalf("New Worktree dialog title missing while browser is open; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.Find("Folder"); !ok {
+		t.Fatalf("Folder input missing while browser is open; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Choose Folder") {
+		t.Fatalf("browser title missing; texts=%q", h.ui.Texts())
+	}
+	if !h.app.dialogOpen || framedDialogs != 2 {
+		t.Fatalf("with browser over New Worktree: dialogOpen=%v framedDialogs=%d, want true and 2", h.app.dialogOpen, framedDialogs)
+	}
+	assertMenuGateDisabled(t, rig)
 
 	st := sshBrowseStateOf(h)
 	if st.host != repo.Host || st.user != repo.User || st.port != repo.Port {
@@ -235,8 +254,8 @@ func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 		t.Fatalf("browser opened at %q, want the folder's parent %q", st.current, parent)
 	}
 
-	// Enter the chosen subfolder — alphabetically before the repository's
-	// own directory — and answer the browser.
+	// Highlight and Enter the chosen subfolder: Enter belongs to the browser,
+	// not to the New Worktree dialog underneath.
 	h.ui.Key(0, ui.KeyDown)
 	h.ui.Frame()
 	if st := sshBrowseStateOf(h); st.highlight < 0 || st.folders[st.highlight] != "chosen" {
@@ -245,13 +264,56 @@ func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
 	h.drain()
+	if !worktreeNewUI(h.app).open {
+		t.Fatal("Enter in the browser submitted or closed the New Worktree dialog underneath")
+	}
+	if st := sshBrowseStateOf(h); !st.open || st.current != chosen {
+		t.Fatalf("browser after Enter: open=%v current=%q, want open at %q", st.open, st.current, chosen)
+	}
+
+	// Escape closes only the browser; the New Worktree dialog and its draft
+	// remain untouched.
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if sshBrowseStateOf(h).open {
+		t.Fatal("Escape did not close the folder browser")
+	}
+	if !worktreeNewUI(h.app).open {
+		t.Fatal("Escape closed the New Worktree dialog along with the browser")
+	}
+	if got := worktreeNewUI(h.app).name; got != "browse-me" {
+		t.Fatalf("branch name after browser Escape = %q, want browse-me unchanged", got)
+	}
+	if got := worktreeNewUI(h.app).folder; got != beforeFolder {
+		t.Fatalf("folder after browser Escape = %q, want %q unchanged", got, beforeFolder)
+	}
+	if !h.app.dialogOpen || framedDialogs != 1 {
+		t.Fatalf("after closing browser over New Worktree: dialogOpen=%v framedDialogs=%d, want true and 1", h.app.dialogOpen, framedDialogs)
+	}
+
+	// Reopen the browser, enter chosen, and confirm with Cmd+Enter: only the
+	// folder updates, preserving its last segment.
+	if err := h.ui.Click("Browse…"); err != nil {
+		t.Fatalf("reopen Browse…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	sshBrowseAssertListed(t, h)
+	h.ui.Key(0, ui.KeyDown)
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	h.drain()
 	if st := sshBrowseStateOf(h); st.current != chosen {
-		t.Fatalf("browser path after Enter = %q, want %q", st.current, chosen)
+		t.Fatalf("browser path on reopen after Enter = %q, want %q", st.current, chosen)
 	}
 	h.ui.Key(ui.Cmd, ui.KeyEnter)
 	h.ui.Frame()
 	if sshBrowseStateOf(h).open {
 		t.Fatal("browser stayed open after the answer")
+	}
+	if !worktreeNewUI(h.app).open {
+		t.Fatal("New Worktree dialog closed when the browser answered")
 	}
 
 	want := chosen + "/" + baseName
@@ -261,6 +323,14 @@ func TestWorktreeNewSSHBrowseWritesFolder(t *testing.T) {
 	// The branch draft is exactly as typed: only the folder moved.
 	if got := worktreeNewUI(h.app).name; got != "browse-me" {
 		t.Fatalf("branch name after choosing = %q, want browse-me unchanged", got)
+	}
+	// Choosing a parent folder counts as editing the folder, so further
+	// branch typing leaves the chosen folder alone.
+	focusField(t, h, "Branch name")
+	h.ui.Type("-more")
+	h.ui.Frame()
+	if got := worktreeNewUI(h.app).folder; got != want {
+		t.Fatalf("folder changed after typing more branch name: got %q, want %q", got, want)
 	}
 	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()

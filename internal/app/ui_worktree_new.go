@@ -120,8 +120,10 @@ func worktreeNewDefaultFolder(a *app, branch string) string {
 	main := worktreeNewMainPath(a)
 	flat := strings.ReplaceAll(branch, "/", "-")
 	if a.session.Meta().Kind == store.SSH {
+		main = path.Clean(main)
 		return path.Join(path.Dir(main), path.Base(main)+"-"+flat)
 	}
+	main = filepath.Clean(main)
 	return filepath.Join(filepath.Dir(main), filepath.Base(main)+"-"+flat)
 }
 
@@ -389,15 +391,6 @@ func (a *app) worktreeNewDialog(c *ui.Context) {
 	p := a.pal
 	st := worktreeNewUI(a)
 	if !st.open {
-		return
-	}
-	// While the server folder browser is open it is the window's only
-	// modal: the browser mounts with the repository switcher, ahead of the
-	// sidebar's dialogs, so a dialog built here would paint over it and
-	// take its keys. Every value of the draft lives in the dialog's state
-	// rather than its elements, so stepping aside loses nothing — the
-	// dialog returns exactly as it was when the browser closes.
-	if browse := a.sshBrowseUI(); browse.open && browse.target == sshTargetWorktree {
 		return
 	}
 	ssh := a.session.Meta().Kind == store.SSH

@@ -263,19 +263,20 @@ func (a *app) menuOpenInEditorEnabled() bool {
 // menuBarEnabledStates computes the enabled state of every menu item the
 // menu bar manages. The state follows the repository first: the six sync
 // items share the toolbar's condition, New Branch…, New Tag… and New
-// Worktree… share the create condition of the reference context menus, Quick
-// Stash shares its
-// own working-tree condition, Open in Editor needs a repository on this
-// Mac, and the page, Finder, Terminal, Save Stash… and Repository Settings…
-// items need only an open repository. Refresh joins them: with no repository
-// open a reload answers nothing, so the item is disabled rather than
-// clickable for no effect. The File menu's entries alone have no repository
-// side at all. Over that the dialog gate of the main window sits: a frame that drew a dialog disables every managed item, so nothing
-// a menu click would do — opening a second dialog over the first, starting
-// a git operation, moving the page under the dialog — runs while one is
-// open. Settings… and Activity are no entries of the table on purpose:
-// their windows are not part of the main window the gate watches, and
-// opening either never conflicts with a dialog.
+// Worktree… share the create condition of the reference context menus,
+// Quick Stash shares its own working-tree condition, Open in Editor needs
+// a repository on this Mac, and the page, Finder, Terminal, Save Stash…,
+// Apply Patch… and Repository Settings… items need only an open
+// repository. Refresh joins them: with no repository open a reload answers
+// nothing, so the item is disabled rather than clickable for no effect.
+// The File menu's entries alone have no repository side at all. Over that
+// the dialog gate of the main window sits: a frame that drew a dialog
+// disables every managed item, so nothing a menu click would do — opening
+// a second dialog over the first, starting a git operation, moving the
+// page under the dialog — runs while one is open. Settings… and Activity
+// are no entries of the table on purpose: their windows are not part of
+// the main window the gate watches, and opening either never conflicts
+// with a dialog.
 func (a *app) menuBarEnabledStates() map[string]bool {
 	syncOK := a.syncActionsEnabled()
 	createOK := a.menuCreateEnabled()

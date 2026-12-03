@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // openNewWorktreeFromMenu clicks the Repository menu's New Worktree… item
@@ -1106,4 +1107,90 @@ func TestWorktreeNewDialogGatesMenuBar(t *testing.T) {
 	assertMenuGateDisabled(t, rig)
 
 	escapeCloses(t, h, func() bool { return !worktreeNewUI(h.app).open })
+}
+
+// When the open repository is a linked worktree of a bare main repository,
+// the default folder still lands beside the bare main worktree (e.g.
+// app.git-feature-bare), not beside the currently open linked checkout.
+func TestWorktreeNewBareMainWorktreeDefaultFolder(t *testing.T) {
+	src := newGitRepo(t, "wtnew-bare-src")
+	src.CommitFile("a.txt", "one\n", "initial commit")
+
+	root := t.TempDir()
+	bareDir := filepath.Join(root, "app.git")
+	runGitCommand(t, root, "clone", "--bare", src.Path(), bareDir)
+	barePath := realPath(t, bareDir)
+
+	linkedDir := filepath.Join(root, "sub", "linked")
+	if err := os.MkdirAll(filepath.Dir(linkedDir), 0o755); err != nil {
+		t.Fatalf("mkdir linked parent: %v", err)
+	}
+	runGitCommand(t, bareDir, "worktree", "add", "--", linkedDir, "main")
+	linkedPath := realPath(t, linkedDir)
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.openRepo(store.Repo{Kind: store.Local, Path: linkedPath, Name: "linked"})
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("loading linked checkout of bare repo failed: %v", err)
+	}
+
+	openNewWorktreeFromMenu(t, h, rig)
+	h.ui.Type("feature/bare")
+	h.ui.Frame()
+
+	want := filepath.Join(filepath.Dir(barePath), filepath.Base(barePath)+"-feature-bare")
+	if got := worktreeNewUI(h.app).folder; got != want {
+		t.Fatalf("default folder for bare main worktree = %q, want %q", got, want)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+}
+
+// Switching repositories while a worktree create with Open ticked is still
+// in flight discards the late completion: the session stays on the newly
+// opened repository and the new worktree is neither opened nor added to the
+// repository list.
+func TestWorktreeNewLateCreateCompletionIgnoredAfterSwitch(t *testing.T) {
+	repo := newGitRepo(t, "wtnew-late-src")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	other := newGitRepo(t, "wtnew-late-other")
+	other.CommitFile("o.txt", "other\n", "other commit")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	otherMeta := other.StoreRepo()
+	savedOther, err := h.store.Add(otherMeta)
+	if err != nil {
+		t.Fatalf("add other repo: %v", err)
+	}
+	before := len(h.store.Repos())
+
+	openNewWorktreeFromMenu(t, h, rig)
+	h.ui.Type("late-open")
+	h.ui.Frame()
+
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Confirm New Worktree"); err != nil {
+		t.Fatalf("click Confirm New Worktree: %v", err)
+	}
+	createWorker := h.queue.WaitWorker(t)
+
+	// Switch to other while the create worker is still running, then let
+	// the worker finish.
+	h.queue.ResumeWorkers()
+	h.openRepo(savedOther)
+	h.queue.ReleaseWorker(createWorker)
+	h.drain()
+
+	wantOther := realPath(t, other.Path())
+	if got := realPath(t, h.app.session.Meta().Path); got != wantOther {
+		t.Fatalf("active repository after late create = %q, want %q", got, wantOther)
+	}
+	if len(h.store.Repos()) != before {
+		t.Fatalf("store entries after late create = %d, want %d unchanged", len(h.store.Repos()), before)
+	}
 }
