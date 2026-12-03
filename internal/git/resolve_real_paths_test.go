@@ -64,7 +64,7 @@ func TestResolveRealPathsLocal(t *testing.T) {
 		filepath.Join(link, "alpha"):     filepath.Join(real, "alpha"),
 		filepath.Join(link, "space dir"): filepath.Join(real, "space dir"),
 		filepath.Join(link, "café"):      filepath.Join(real, "café"),
-		filepath.Join(link, "trail\n"): filepath.Join(real, "trail\n"),
+		filepath.Join(link, "trail\n"):   filepath.Join(real, "trail\n"),
 		filepath.Join(link, "-leading"):  filepath.Join(real, "-leading"),
 		plain:                            plain,
 	}

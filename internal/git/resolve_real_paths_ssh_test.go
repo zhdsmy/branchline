@@ -89,7 +89,7 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 		link + "/alpha":     real + "/alpha",
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
-		link + "/trail\n": real + "/trail\n",
+		link + "/trail\n":   real + "/trail\n",
 		real + "/alpha":     real + "/alpha",
 	}
 	if len(got) != len(want) {
@@ -193,7 +193,7 @@ func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 		link + "/alpha":     real + "/alpha",
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
-		link + "/trail\n": real + "/trail\n",
+		link + "/trail\n":   real + "/trail\n",
 		real + "/alpha":     real + "/alpha",
 	}
 	if len(got) != len(want) {
