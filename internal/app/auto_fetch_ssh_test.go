@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -20,23 +19,6 @@ func primeSSHAutoFetch(t *testing.T, h *testHarness, rig *autoRefreshRig, repo s
 		t.Fatalf("initial SSH load failed: %v", err)
 	}
 	primeAutoFetch(t, h, rig)
-}
-
-// peerPushServerMain clones the server's bare repository in a server-side
-// scratch directory, commits on top of main and pushes — the outside world
-// advancing the remote behind the open SSH repository's back. The bare
-// repository's HEAD names main, so the clone lands on it. It returns the
-// head the server now reads for the bare main.
-func peerPushServerMain(t *testing.T, srv *sshtest.Target, bareDir, message string) string {
-	t.Helper()
-	peerDir := srv.TempDir(t, "peer")
-	srv.RunShell(t, "set -eu\nexport GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1\n"+
-		"git clone -q "+shellQ(bareDir)+" "+shellQ(peerDir)+"\n"+
-		"cd "+shellQ(peerDir)+"\n"+
-		"git config user.name Peer\ngit config user.email peer@branchline.invalid\n"+
-		"printf 'peer\\n' > peer.txt\ngit add -- peer.txt\ngit commit -q -m "+shellQ(message)+"\n"+
-		"git push -q origin main\n")
-	return srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main")
 }
 
 // Over a loopback SSH connection the automatic fetch runs on the same
@@ -55,7 +37,7 @@ func TestAutoFetchLoopbackSSHInterval(t *testing.T) {
 	closeSync(t, h)
 	primeSSHAutoFetch(t, h, rig, repo)
 
-	peerHead := peerPushServerMain(t, srv, bareDir, "server peer commit")
+	peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "peer.txt", "server peer commit")
 	headBefore := srv.RunGit(t, repoDir, "rev-parse", "HEAD")
 
 	rig.clock.advance(10*time.Minute - time.Second)
@@ -98,8 +80,8 @@ func TestAutoFetchLoopbackSSHExcludedRemote(t *testing.T) {
 	closeSync(t, h)
 	primeSSHAutoFetch(t, h, rig, repo)
 
-	originPeer := peerPushServerMain(t, srv, originBare, "origin peer commit")
-	upstreamPeer := peerPushServerMain(t, srv, upstreamBare, "upstream peer commit")
+	originPeer := remoteBranchLinuxPushPeer(t, srv, originBare, "main", "origin-peer.txt", "origin peer commit")
+	upstreamPeer := remoteBranchLinuxPushPeer(t, srv, upstreamBare, "main", "upstream-peer.txt", "upstream peer commit")
 	originBefore := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main")
 
 	excludeRemote(t, h, "origin")
@@ -172,7 +154,7 @@ func TestAutoFetchNeverPromptsLoopbackSSH(t *testing.T) {
 	// A manual Fetch meets the same gate through the same dialog the user
 	// has always seen: the question arrives, and the correct password lets
 	// the fetch through.
-	peerHead := peerPushServerMain(t, srv, bareDir, "manual proof commit")
+	peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "manual-peer.txt", "manual proof commit")
 	clickFetch(t, h)
 	h.ui.Frame()
 	waitAskPass(t, h)
@@ -191,5 +173,85 @@ func TestAutoFetchNeverPromptsLoopbackSSH(t *testing.T) {
 	}
 	if got := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main"); got != peerHead {
 		t.Fatalf("tracking ref after the manual fetch = %q, want %q", got, peerHead)
+	}
+}
+
+// Automatic fetch's non-interactive askpass is isolated from the interactive
+// passDialog: even while an automatic fetch worker of repo A is actively in
+// flight, switching to a password-gated SSH repo B and starting a manual Fetch
+// opens the password dialog and completes once answered, instead of having its
+// question silently cancelled.
+func TestAutoFetchSilenceDoesNotAffectConcurrentPromptLoopbackSSH(t *testing.T) {
+	const password = "hunter2t0ps3cret"
+	repoA := newGitRepo(t, "af-concurrent-a")
+	repoA.CommitFile("a.txt", "a\n", "commit a")
+	repoA.AddBareRemote("origin")
+
+	repoB, srv := loopbackSSHRepo(t)
+	bareB := srv.InitBareRepo(t, "origin")
+	srv.RunGit(t, repoB.Path, "remote", "add", "origin", bareB)
+	srv.RunGit(t, repoB.Path, "push", "-u", "origin", "main")
+	peerHead := remoteBranchLinuxPushPeer(t, srv, bareB, "main", "peer.txt", "concurrent peer commit")
+
+	h := newTestApp(t, repoA.StoreRepo(), repoB)
+	rig := installAutoRefresh(t, h)
+	openAutoFetchRepo(t, h, rig, repoA.StoreRepo())
+
+	// Install the password gate before starting repo A's worker so no
+	// background goroutine races on process environment.
+	gateDir := passwordGateWrapper(t, srv.SSHProgram(), password)
+	t.Setenv("PATH", gateDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	// Hold repo A's automatic fetch worker deterministically inside its git
+	// execution while we switch to repo B and trigger a manual Fetch.
+	gating := newGatingExecutor(nil)
+	t.Cleanup(gating.unblock)
+	curRepo := h.app.session.Repo()
+	realExec := curRepo.Exec
+	gating.arm(realExec)
+	curRepo.Exec = gating
+
+	rig.clock.advance(11 * time.Minute)
+	autoRefreshTick(h.app)
+	select {
+	case <-gating.entered:
+	case <-time.After(queueTimeout):
+		t.Fatal("repo A's automatic fetch worker did not enter git execution")
+	}
+
+	// Switch to repo B while repo A's automatic fetch is still in flight; its
+	// initial promptless load fails immediately at the password gate.
+	clickSwitch(t, h, repoB.Name)
+	h.queue.RunNext(t)
+	h.ui.Frame()
+	if h.app.session.LoadErr() == nil {
+		t.Fatal("fixture: repo B initial promptless load succeeded behind the password gate")
+	}
+
+	// Start a manual Fetch on repo B while repo A's automatic fetch is still
+	// held inside its worker: the interactive password dialog must open.
+	clickFetch(t, h)
+	h.ui.Frame()
+	waitAskPass(t, h)
+	if !h.ui.HasText("The remote host requires password") {
+		t.Fatalf("password dialog title missing during concurrent automatic fetch; texts=%q", h.ui.Texts())
+	}
+	h.ui.Type(password)
+	h.ui.Frame()
+	if err := h.ui.Click("OK"); err != nil {
+		t.Fatalf("click OK in password dialog: %v", err)
+	}
+	h.ui.Frame()
+
+	// Release repo A's automatic fetch and drain everything cleanly.
+	gating.unblock()
+	h.drain()
+	curRepo.Exec = realExec
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("manual fetch during concurrent automatic fetch failed: %v", err)
+	}
+	if got := srv.RunGit(t, repoB.Path, "rev-parse", "refs/remotes/origin/main"); got != peerHead {
+		t.Fatalf("repo B tracking ref = %q, want %q", got, peerHead)
 	}
 }

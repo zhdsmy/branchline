@@ -25,6 +25,7 @@ var fallbackXmark = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="curren
 type syncUIState struct {
 	pass        passDialog
 	ask         *git.AskPass
+	silentAsk   *git.AskPass
 	syncErr     string
 	lastRepoGen uint64
 	fetchDlg    fetchDialogState
@@ -61,8 +62,8 @@ func (st *syncUIState) syncWorkerDone() {
 		st.askClosed = true
 	}
 	st.mu.Unlock()
-	if closeAsk && st.ask != nil {
-		st.ask.Close()
+	if closeAsk {
+		st.closeAskPass()
 	}
 }
 
@@ -78,8 +79,20 @@ func (st *syncUIState) finishSyncClose() {
 		st.askClosed = true
 	}
 	st.mu.Unlock()
-	if closeAsk && st.ask != nil {
+	if closeAsk {
+		st.closeAskPass()
+	}
+}
+
+// closeAskPass removes the script directories of both the interactive and the
+// silent askpass instances. Callers ensure no sync worker can still be running
+// lazily inside AskPass.Env.
+func (st *syncUIState) closeAskPass() {
+	if st.ask != nil {
 		st.ask.Close()
+	}
+	if st.silentAsk != nil {
+		st.silentAsk.Close()
 	}
 }
 
@@ -121,6 +134,7 @@ func syncStateFor(a *app) *syncUIState {
 	if !ok {
 		st = &syncUIState{}
 		st.ask = git.NewAskPass(st.pass.prompter(a))
+		st.silentAsk = git.NewAskPass(cancelAllPrompts)
 		syncUIStates.m[a] = st
 	}
 	if st == nil {
@@ -174,8 +188,8 @@ func (a *app) closeSyncUIDialog() *syncUIState {
 // field AskPass.Close reads without a lock, and the script file must exist
 // for as long as a command can still start with it.
 func closeSyncUIAskPass(st *syncUIState) {
-	if st != nil && st.ask != nil {
-		st.ask.Close()
+	if st != nil {
+		st.closeAskPass()
 	}
 }
 
@@ -319,6 +333,13 @@ func (a *app) syncToolbar(c *ui.Context) {
 	st.pass.view(c, p)
 }
 
+// cancelAllPrompts is the prompter of silentAsk: every interactive question
+// arriving from an unattended operation cancels immediately without touching
+// the interactive passDialog queue.
+func cancelAllPrompts(string) (string, bool) {
+	return "", false
+}
+
 // syncRepo returns a repository copy whose executor asks through the in-memory
 // askpass dialog, and captures the repository generation on the UI thread so
 // completions of an older repository can be dropped.
@@ -329,6 +350,20 @@ func (a *app) syncRepo() (*git.Repo, uint64) {
 		return nil, a.session.Generation()
 	}
 	return repoWithAskPass(repo, st.ask), a.session.Generation()
+}
+
+// silentSyncRepo returns a repository copy whose executor uses the
+// non-interactive askpass instance: bound hosting-account credentials still
+// answer, while any user question cancels at once without affecting the
+// interactive passDialog queue used by concurrent operations such as Clone or
+// a manual sync on another repository.
+func (a *app) silentSyncRepo() (*git.Repo, uint64) {
+	st := syncStateFor(a)
+	repo := a.session.Repo()
+	if repo == nil || st.silentAsk == nil {
+		return nil, a.session.Generation()
+	}
+	return repoWithAskPass(repo, st.silentAsk), a.session.Generation()
 }
 
 // dropIfStale reports whether the completion arriving from a sync operation

@@ -27,7 +27,7 @@ func TestConfiguredLinuxAutoFetch(t *testing.T) {
 		closeSync(t, h)
 		primeSSHAutoFetch(t, h, rig, repo)
 
-		peerHead := peerPushServerMain(t, srv, bareDir, "linux peer commit")
+		peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "peer.txt", "linux peer commit")
 		headBefore := srv.RunGit(t, repoDir, "rev-parse", "HEAD")
 
 		rig.clock.advance(10*time.Minute - time.Second)
@@ -70,8 +70,8 @@ func TestConfiguredLinuxAutoFetch(t *testing.T) {
 		closeSync(t, h)
 		primeSSHAutoFetch(t, h, rig, repo)
 
-		originPeer := peerPushServerMain(t, srv, originBare, "origin peer commit")
-		upstreamPeer := peerPushServerMain(t, srv, upstreamBare, "upstream peer commit")
+		originPeer := remoteBranchLinuxPushPeer(t, srv, originBare, "main", "origin-peer.txt", "origin peer commit")
+		upstreamPeer := remoteBranchLinuxPushPeer(t, srv, upstreamBare, "main", "upstream-peer.txt", "upstream peer commit")
 		originBefore := srv.RunGit(t, repoDir, "rev-parse", "refs/remotes/origin/main")
 
 		excludeRemote(t, h, "origin")

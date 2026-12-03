@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"slices"
 	"time"
 
@@ -51,13 +52,13 @@ func noteRepoFetched(a *app) {
 // fetch, only when every condition holds:
 //
 //   - automatic fetching is on in the settings;
-//   - a repository is open and its snapshot loaded, with the session idle and
-//     no sync operation in flight;
+//   - a full fetch interval passed since the repository opened or the last
+//     fetch of it ended;
+//   - a repository is open and its snapshot loaded, with the session idle,
+//     no un-dismissed manual action error, and no sync operation in flight;
 //   - the last frame drew no dialog — a fetch starting beneath one the user
 //     is answering would redraw under it;
-//   - at least one remote is not excluded in the repository's settings;
-//   - a full fetch interval passed since the repository opened or the last
-//     fetch of it ended.
+//   - at least one remote is not excluded in the repository's settings.
 //
 // The refresh's own gates — the foreground and the status-update switch —
 // do not apply: the automatic fetch serves the repository whether or not
@@ -76,11 +77,22 @@ func autoFetchTick(a *app) {
 		st.lastFetch = now
 		return
 	}
+	if a.store == nil {
+		return
+	}
 	prefs := a.store.Settings()
 	if !prefs.AutoFetch {
 		return
 	}
-	if !a.session.Loaded() || a.session.Loading() || a.session.Busy() || syncInFlight(a) {
+	minutes := prefs.FetchMinutes
+	if minutes < 1 {
+		minutes = 10
+	}
+	interval := time.Duration(minutes) * time.Minute
+	if now.Sub(st.lastFetch) < interval {
+		return
+	}
+	if !a.session.Loaded() || a.session.Loading() || a.session.Busy() || a.session.ActionErr() != nil || syncInFlight(a) {
 		return
 	}
 	if framedDialogs != 0 {
@@ -95,14 +107,6 @@ func autoFetchTick(a *app) {
 		}
 	}
 	if len(included) == 0 {
-		return
-	}
-	minutes := prefs.FetchMinutes
-	if minutes < 1 {
-		minutes = 10
-	}
-	interval := time.Duration(minutes) * time.Minute
-	if now.Sub(st.lastFetch) < interval {
 		return
 	}
 	startAutoFetch(a, included, prefs.FetchTags)
@@ -128,9 +132,9 @@ func repoLocalSettings(a *app) store.RepoSettings {
 // the write reloads the snapshot. The differences are the three things an
 // unattended operation owes the user:
 //
-//   - a question never opens: the askpass dialog is silenced for the
-//     duration of the git commands, so a password, passphrase or host key
-//     question cancels the fetch instead of surfacing;
+//   - a question never opens: the fetch uses its own non-interactive askpass
+//     instance whose prompter cancels every question at once, without ever
+//     silencing the interactive dialog for concurrent operations;
 //   - a failure never surfaces: the completion clears the action error the
 //     write path would otherwise show, and the manual sync error is never
 //     touched — the Activity entry is the only record of the failure;
@@ -139,14 +143,15 @@ func repoLocalSettings(a *app) store.RepoSettings {
 //
 // A fetch covering every remote is the toolbar fetch's shape — all remotes
 // at once, pruning, tags as the preference says; one covering only some
-// fetches each remote on its own, and a remote deleted between the tick and
-// the worker reaching it is skipped rather than reported.
+// fetches each remote on its own, skipping any remote deleted between the
+// tick and the worker reaching it, and continuing past a single remote's
+// failure so one unreachable remote never starves the healthy ones.
 func startAutoFetch(a *app, remotes []string, fetchTags bool) {
 	if a.session.Busy() {
 		return
 	}
 	syncSt := syncStateFor(a)
-	repo, gen := a.syncRepo()
+	repo, gen := a.silentSyncRepo()
 	if repo == nil {
 		return
 	}
@@ -155,19 +160,16 @@ func startAutoFetch(a *app, remotes []string, fetchTags bool) {
 	syncSt.syncWorkerStarted()
 	if !a.session.doThen("Auto-fetching", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
-		// Questions arriving while these commands run cancel at once: the
-		// silence ends with the worker, so a manual operation before or
-		// after it asks as it always did.
-		syncSt.pass.silence()
-		defer syncSt.pass.unsilence()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		if all {
 			return repo.FetchOpts(git.FetchOptions{All: true, Prune: true, Tags: fetchTags})
 		}
+		var fetchErrs []error
 		for _, remote := range included {
 			refs, err := repo.Refs()
 			if err != nil {
-				return err
+				fetchErrs = append(fetchErrs, err)
+				break
 			}
 			if !slices.Contains(refs.Remotes, remote) {
 				// Deleted between the scheduling tick and here: nothing to
@@ -175,10 +177,10 @@ func startAutoFetch(a *app, remotes []string, fetchTags bool) {
 				continue
 			}
 			if err := repo.FetchOpts(git.FetchOptions{Remote: remote, Prune: true, Tags: fetchTags}); err != nil {
-				return err
+				fetchErrs = append(fetchErrs, err)
 			}
 		}
-		return nil
+		return errors.Join(fetchErrs...)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return

@@ -53,11 +53,13 @@ func autoFetchCount(h *testHarness) int {
 	return n
 }
 
-// openAutoFetchRepo opens the repository in a rigged harness and primes the
-// automatic fetch's timer: the first tick after opening stamps the opening
-// time, and no automatic fetch may run inside the first interval.
+// openAutoFetchRepo opens the repository in a rigged harness, registers
+// sync/askpass teardown, and primes the automatic fetch's timer: the first
+// tick after opening stamps the opening time, and no automatic fetch may run
+// inside the first interval.
 func openAutoFetchRepo(t *testing.T, h *testHarness, rig *autoRefreshRig, meta store.Repo) {
 	t.Helper()
+	closeSync(t, h)
 	h.openRepo(meta)
 	h.drain()
 	primeAutoFetch(t, h, rig)
@@ -75,25 +77,6 @@ func primeAutoFetch(t *testing.T, h *testHarness, rig *autoRefreshRig) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("snapshot load failed: %v", err)
 	}
-}
-
-// peerPushMain clones the bare repository, commits file on top of main and
-// pushes, returning the new head the bare repository's main points to. It is
-// the outside world advancing the remote behind the open repository's back.
-func peerPushMain(t *testing.T, bareDir, file, content, message string) string {
-	t.Helper()
-	peerDir := filepath.Join(t.TempDir(), "peer")
-	runGitCommand(t, "", "clone", "-q", bareDir, peerDir)
-	runGitCommand(t, peerDir, "config", "user.name", "Peer")
-	runGitCommand(t, peerDir, "config", "user.email", "peer@branchline.local")
-	runGitCommand(t, peerDir, "checkout", "-q", "main")
-	if err := os.WriteFile(filepath.Join(peerDir, file), []byte(content), 0o644); err != nil {
-		t.Fatalf("write peer file: %v", err)
-	}
-	runGitCommand(t, peerDir, "add", "--", file)
-	runGitCommand(t, peerDir, "commit", "-q", "-m", message)
-	runGitCommand(t, peerDir, "push", "-q", "origin", "main")
-	return strings.TrimSpace(runGitCommand(t, peerDir, "rev-parse", "HEAD"))
 }
 
 // trackingRef reads a remote-tracking reference of the fixture repository.
@@ -130,7 +113,7 @@ func TestAutoFetchInterval(t *testing.T) {
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
 
 	// A peer advances the remote behind the repository's back.
-	peerHead := peerPushMain(t, bareDir, "peer.txt", "peer\n", "peer commit")
+	peerHead := pushPeerCommit(t, bareDir, "main", "peer.txt", "peer\n", "peer commit")
 	before := trackingRef(t, repo, "origin", "main")
 	if before == peerHead {
 		t.Fatal("fixture: the tracking ref already carries the peer commit")
@@ -178,7 +161,6 @@ func TestAutoFetchManualFetchRestartsTimer(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
-	closeSync(t, h)
 
 	// Five minutes in, a manual fetch runs; its completion restarts the clock.
 	rig.clock.advance(5 * time.Minute)
@@ -274,7 +256,6 @@ func TestAutoFetchBusyAndDialogGate(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
-	closeSync(t, h)
 
 	// A manual fetch in flight makes the session busy; the due tick starts
 	// nothing of its own.
@@ -331,8 +312,8 @@ func TestAutoFetchExcludedRemotes(t *testing.T) {
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
 
-	originPeer := peerPushMain(t, originBare, "o.txt", "o\n", "origin peer commit")
-	upstreamPeer := peerPushMain(t, upstreamBare, "u.txt", "u\n", "upstream peer commit")
+	originPeer := pushPeerCommit(t, originBare, "main", "o.txt", "o\n", "origin peer commit")
+	upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer commit")
 	originBefore := trackingRef(t, repo, "origin", "main")
 	upstreamBefore := trackingRef(t, repo, "upstream", "main")
 
@@ -390,7 +371,6 @@ func TestAutoFetchFailureSilent(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
-	closeSync(t, h)
 
 	// Seed a manual operation's validation error: detaching HEAD and clicking
 	// Push leaves its pre-flight message in the sync error the automatic
@@ -459,7 +439,6 @@ func TestAutoFetchSwitchRepoDuringFetch(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repoA.StoreRepo())
-	closeSync(t, h)
 	if _, err := h.store.Add(repoB.StoreRepo()); err != nil {
 		t.Fatalf("add repo B: %v", err)
 	}
@@ -497,7 +476,7 @@ func TestAutoFetchSwitchRepoDuringFetch(t *testing.T) {
 	// Peer-advance repo B's remote. Inside the fresh interval no automatic
 	// fetch runs for B — the dropped fetch of A must not count as B's — and
 	// past it the fetch picks the peer commit up.
-	peerHead := peerPushMain(t, bareB, "peer.txt", "peer\n", "peer commit")
+	peerHead := pushPeerCommit(t, bareB, "main", "peer.txt", "peer\n", "peer commit")
 	tickAutoRefresh(t, h) // primes repo B's timer
 	rig.clock.advance(10*time.Minute - time.Second)
 	tickAutoRefresh(t, h)
@@ -508,5 +487,323 @@ func TestAutoFetchSwitchRepoDuringFetch(t *testing.T) {
 	tickAutoRefresh(t, h)
 	if got := trackingRef(t, repoB, "origin", "main"); got != peerHead {
 		t.Fatalf("repo B tracking ref after its first automatic fetch = %q, want %q", got, peerHead)
+	}
+}
+
+// A manual operation's failure leaves its error message in the session's
+// action error, and an automatic fetch due afterward must neither clear nor
+// overwrite it: the scheduler stays idle until the user dismisses the error,
+// after which the very next due tick fetches as usual.
+func TestAutoFetchPreservesManualActionErr(t *testing.T) {
+	repo := newGitRepo(t, "af-action-err")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	originBare := repo.AddBareRemote("origin")
+	brokenBare := repo.AddBareRemote("broken")
+
+	h := newTestApp(t)
+	rig := installAutoRefresh(t, h)
+	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+	peerHead := pushPeerCommit(t, originBare, "main", "peer.txt", "peer\n", "peer commit")
+	excludeRemote(t, h, "broken")
+	if err := os.RemoveAll(brokenBare); err != nil {
+		t.Fatalf("remove broken bare remote: %v", err)
+	}
+
+	// Trigger a real manual fetch failure on the broken remote through the
+	// sidebar remote menu so a genuine ActionErr lands in the toolbar.
+	chooseRemoteFetch(t, h, "broken")
+	h.drain()
+	h.ui.Frame()
+	if h.app.session.ActionErr() == nil {
+		t.Fatal("fixture: manual fetch of the removed remote produced no ActionErr")
+	}
+	wantErr := h.app.session.ActionErr().Error()
+
+	// Past the full interval the manual error must remain untouched and no
+	// automatic fetch may run beneath it.
+	rig.clock.advance(11 * time.Minute)
+	tickAutoRefresh(t, h)
+	if got := h.app.session.ActionErr(); got == nil || got.Error() != wantErr {
+		t.Fatalf("ActionErr after the due tick = %v, want preserved %q", got, wantErr)
+	}
+	if got := autoFetchCount(h); got != 0 {
+		t.Fatalf("due tick while a manual ActionErr was showing ran %d automatic fetch command(s), want 0", got)
+	}
+	if got := trackingRef(t, repo, "origin", "main"); got == peerHead {
+		t.Fatal("origin tracking ref moved while the manual ActionErr was still showing")
+	}
+
+	// Dismissing the error clears ActionErr and lets the very next tick fetch.
+	if err := h.ui.Click("Dismiss Error"); err != nil {
+		t.Fatalf("click Dismiss Error: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("ActionErr lingered after Dismiss Error: %v", err)
+	}
+	tickAutoRefresh(t, h)
+	if got := autoFetchCount(h); got != 1 {
+		t.Fatalf("tick after Dismiss Error ran %d automatic fetch command(s), want 1", got)
+	}
+	if got := trackingRef(t, repo, "origin", "main"); got != peerHead {
+		t.Fatalf("origin tracking ref after Dismiss Error = %q, want %q", got, peerHead)
+	}
+}
+
+// Partial-remote automatic fetching continues past a single failing remote so
+// one unreachable remote never starves the healthy ones, and skips a remote
+// deleted between the scheduling tick and execution without failing.
+func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
+	t.Run("failing-remote-continues", func(t *testing.T) {
+		repo := newGitRepo(t, "af-partial-fail")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		excludedBare := repo.AddBareRemote("excluded")
+		brokenBare := repo.AddBareRemote("broken")
+		upstreamBare := repo.AddBareRemote("upstream")
+
+		h := newTestApp(t)
+		rig := installAutoRefresh(t, h)
+		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+		excludedPeer := pushPeerCommit(t, excludedBare, "main", "e.txt", "e\n", "excluded peer")
+		upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer")
+		excludedBefore := trackingRef(t, repo, "excluded", "main")
+		if excludedBefore == excludedPeer {
+			t.Fatal("fixture: excluded tracking ref already carries the peer commit")
+		}
+		if err := os.RemoveAll(brokenBare); err != nil {
+			t.Fatalf("remove broken bare remote: %v", err)
+		}
+		excludeRemote(t, h, "excluded")
+
+		rig.clock.advance(11 * time.Minute)
+		tickAutoRefresh(t, h)
+
+		entries := autoFetchEntries(h)
+		if len(entries) != 1 {
+			t.Fatalf("automatic Activity entries = %d, want 1", len(entries))
+		}
+		if status := entries[0].status(); status != activityFailed {
+			t.Fatalf("Activity status with one broken remote = %q, want %q", status, activityFailed)
+		}
+		fetches := fetchRecords(entries[0])
+		if len(fetches) != 2 {
+			t.Fatalf("fetch commands = %d, want 2 (broken and upstream)", len(fetches))
+		}
+		if got := trackingRef(t, repo, "upstream", "main"); got != upstreamPeer {
+			t.Fatalf("upstream tracking ref = %q, want %q — failing broken remote must not starve upstream", got, upstreamPeer)
+		}
+		if got := trackingRef(t, repo, "excluded", "main"); got != excludedBefore {
+			t.Fatalf("excluded tracking ref moved from %q to %q", excludedBefore, got)
+		}
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("failed partial automatic fetch surfaced in ActionErr: %v", err)
+		}
+	})
+
+	t.Run("deleted-remote-skipped", func(t *testing.T) {
+		repo := newGitRepo(t, "af-partial-deleted")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		repo.AddBareRemote("excluded")
+		repo.AddBareRemote("vanished")
+		upstreamBare := repo.AddBareRemote("upstream")
+
+		h := newTestApp(t)
+		rig := installAutoRefresh(t, h)
+		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+		upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer")
+		excludeRemote(t, h, "excluded")
+
+		// Pause the worker after the tick schedules [upstream, vanished],
+		// delete vanished from git before the worker executes, then release.
+		rig.clock.advance(11 * time.Minute)
+		h.queue.PauseWorkers()
+		autoRefreshTick(h.app)
+		w := h.queue.WaitWorker(t)
+		repo.Git("remote", "remove", "vanished")
+		h.queue.ResumeWorkers()
+		h.queue.ReleaseWorker(w)
+		h.drain()
+
+		entries := autoFetchEntries(h)
+		if len(entries) != 1 {
+			t.Fatalf("automatic Activity entries = %d, want 1", len(entries))
+		}
+		if status := entries[0].status(); status != activitySucceeded {
+			t.Fatalf("Activity status when a scheduled remote vanished = %q, want %q", status, activitySucceeded)
+		}
+		fetches := fetchRecords(entries[0])
+		if len(fetches) != 1 {
+			t.Fatalf("fetch commands = %d, want 1 (only upstream)", len(fetches))
+		}
+		if !containsString(fetches[0].Args, "upstream") || containsString(fetches[0].Args, "vanished") {
+			t.Fatalf("fetch args = %q, want only upstream", fetches[0].Args)
+		}
+		if got := trackingRef(t, repo, "upstream", "main"); got != upstreamPeer {
+			t.Fatalf("upstream tracking ref = %q, want %q", got, upstreamPeer)
+		}
+	})
+}
+
+// Pull and the sidebar's per-remote Fetch both restart the automatic fetch
+// interval from their completion, and closing and reopening the same
+// repository starts a fresh interval from the reopening time.
+func TestAutoFetchPullSidebarAndReopenTimers(t *testing.T) {
+	t.Run("pull-restarts-timer", func(t *testing.T) {
+		repo := newGitRepo(t, "af-pull-reset")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		repo.AddBareRemote("origin")
+
+		h := newTestApp(t)
+		rig := installAutoRefresh(t, h)
+		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+		rig.clock.advance(5 * time.Minute)
+		clickPull(t, h)
+		h.drain()
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("manual pull failed: %v", err)
+		}
+
+		rig.clock.advance(5*time.Minute + time.Second)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 0 {
+			t.Fatalf("tick ten minutes after opening ran %d automatic fetch command(s), want 0 — pull must restart the interval", got)
+		}
+		rig.clock.advance(5 * time.Minute)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 1 {
+			t.Fatalf("tick past the restarted interval ran %d automatic fetch command(s), want 1", got)
+		}
+	})
+
+	t.Run("sidebar-fetch-restarts-timer", func(t *testing.T) {
+		repo := newGitRepo(t, "af-sidebar-reset")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		repo.AddBareRemote("origin")
+
+		h := newTestApp(t)
+		rig := installAutoRefresh(t, h)
+		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+		rig.clock.advance(5 * time.Minute)
+		chooseRemoteFetch(t, h, "origin")
+		h.drain()
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("sidebar remote fetch failed: %v", err)
+		}
+
+		rig.clock.advance(5*time.Minute + time.Second)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 0 {
+			t.Fatalf("tick ten minutes after opening ran %d automatic fetch command(s), want 0 — sidebar remote fetch must restart the interval", got)
+		}
+		rig.clock.advance(5 * time.Minute)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 1 {
+			t.Fatalf("tick past the restarted interval ran %d automatic fetch command(s), want 1", got)
+		}
+	})
+
+	t.Run("close-and-reopen-resets-timer", func(t *testing.T) {
+		repo := newGitRepo(t, "af-reopen-reset")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		repo.AddBareRemote("origin")
+
+		h := newTestApp(t)
+		rig := installAutoRefresh(t, h)
+		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+		rig.clock.advance(8 * time.Minute)
+		h.app.session.Close()
+		tickAutoRefresh(t, h)
+
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+		primeAutoFetch(t, h, rig)
+
+		// Five minutes after reopening (thirteen after the first open):
+		// still inside the fresh interval.
+		rig.clock.advance(5 * time.Minute)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 0 {
+			t.Fatalf("tick five minutes after reopening ran %d automatic fetch command(s), want 0", got)
+		}
+		rig.clock.advance(5*time.Minute + time.Second)
+		tickAutoRefresh(t, h)
+		if got := autoFetchCount(h); got != 1 {
+			t.Fatalf("tick past the reopened interval ran %d automatic fetch command(s), want 1", got)
+		}
+	})
+}
+
+// Automatic fetch runs even when the application is in the background with
+// automatic status refresh disabled, and touches only remote-tracking refs:
+// HEAD, local branches, staged and unstaged working-tree edits, untracked
+// files and stashes stay identical.
+func TestAutoFetchBackgroundAndDataSafety(t *testing.T) {
+	repo := newGitRepo(t, "af-bg-safety")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	bareDir := repo.AddBareRemote("origin")
+	repo.CreateBranch("feature")
+
+	// Create a stash, then a staged file, an unstaged edit, and an untracked
+	// file so every working-tree surface is populated before automatic fetch.
+	if err := os.WriteFile(filepath.Join(repo.Path(), "a.txt"), []byte("stashed\n"), 0o644); err != nil {
+		t.Fatalf("write file to stash: %v", err)
+	}
+	repo.Git("stash", "push", "-m", "keep-me")
+	if err := os.WriteFile(filepath.Join(repo.Path(), "staged.txt"), []byte("staged\n"), 0o644); err != nil {
+		t.Fatalf("write staged file: %v", err)
+	}
+	repo.Git("add", "staged.txt")
+	if err := os.WriteFile(filepath.Join(repo.Path(), "a.txt"), []byte("unstaged\n"), 0o644); err != nil {
+		t.Fatalf("write unstaged edit: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(repo.Path(), "untracked.txt"), []byte("untracked\n"), 0o644); err != nil {
+		t.Fatalf("write untracked file: %v", err)
+	}
+
+	h := newTestApp(t)
+	rig := installAutoRefresh(t, h)
+	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+
+	// Put the app in the background and turn status refresh off: automatic
+	// fetch must still fire on its own interval.
+	rig.state.foreground = false
+	prefs := h.store.Settings()
+	prefs.DisableStatusUpdate = true
+	if err := h.store.SetSettings(prefs); err != nil {
+		t.Fatalf("disable status refresh: %v", err)
+	}
+
+	peerHead := pushPeerCommit(t, bareDir, "main", "peer.txt", "peer\n", "peer commit")
+	headBefore := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	headsBefore := repo.Git("for-each-ref", "refs/heads")
+	statusBefore := repo.Git("status", "--porcelain")
+	stashBefore := repo.Git("stash", "list")
+
+	rig.clock.advance(11 * time.Minute)
+	tickAutoRefresh(t, h)
+
+	if got := autoFetchCount(h); got != 1 {
+		t.Fatalf("background tick ran %d automatic fetch command(s), want 1", got)
+	}
+	if got := trackingRef(t, repo, "origin", "main"); got != peerHead {
+		t.Fatalf("origin tracking ref = %q, want %q", got, peerHead)
+	}
+	if got := strings.TrimSpace(repo.Git("rev-parse", "HEAD")); got != headBefore {
+		t.Fatalf("HEAD changed: got %q, want %q", got, headBefore)
+	}
+	if got := repo.Git("for-each-ref", "refs/heads"); got != headsBefore {
+		t.Fatalf("local branches changed:\ngot:\n%s\nwant:\n%s", got, headsBefore)
+	}
+	if got := repo.Git("status", "--porcelain"); got != statusBefore {
+		t.Fatalf("working tree/index status changed:\ngot:\n%s\nwant:\n%s", got, statusBefore)
+	}
+	if got := repo.Git("stash", "list"); got != stashBefore {
+		t.Fatalf("stash list changed:\ngot:\n%s\nwant:\n%s", got, stashBefore)
 	}
 }
