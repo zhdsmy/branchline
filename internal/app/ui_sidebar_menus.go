@@ -66,6 +66,41 @@ func (a *app) remoteFetchMenuItem(m *ui.Menu, remote string) {
 	m.Separator()
 }
 
+// remoteAutoFetchMenuItem is the automatic fetch's per-remote toggle of a
+// remote row's context menu: a checked item while the remote is included in
+// automatic fetching. It sits below the fetch entry among the manage entries,
+// never ahead of them, so the menu's leading entries keep the order they
+// always had.
+func (a *app) remoteAutoFetchMenuItem(m *ui.Menu, remote string) {
+	if m.Item("Fetch '" + remote + "' Automatically").Checked(repoLocalSettings(a).AutoFetches(remote)).Disabled(a.store == nil).Chosen() {
+		a.toggleRemoteAutoFetch(remote)
+	}
+}
+
+// toggleRemoteAutoFetch flips the remote's inclusion in automatic fetching
+// and saves it in the repository's settings: the check mark is nothing but
+// the saved preference, so it toggles the same whether the global master
+// switch is on or off — excluding a remote fetches nothing. The settings
+// write preserves every other per-repository setting, and a failed write
+// surfaces as the settings toast, as the other per-repository choices' do.
+func (a *app) toggleRemoteAutoFetch(remote string) {
+	if a.store == nil {
+		return
+	}
+	id := a.session.Meta().ID
+	if id == "" {
+		return
+	}
+	meta, ok := a.store.Get(id)
+	if !ok {
+		return
+	}
+	included := meta.Local.AutoFetches(remote)
+	if err := a.store.UpdateLocal(id, meta.Local.WithAutoFetch(remote, !included)); err != nil {
+		a.toast = "Cannot save settings: " + err.Error()
+	}
+}
+
 // fetchRemote fetches one remote through the sync worker and its askpass
 // dialog, as the toolbar Fetch does for every remote. The remote's name, its
 // verified URL and the Fetch Tags preference are captured on the UI thread,
@@ -106,6 +141,9 @@ func (a *app) fetchRemote(remote string) {
 		if dropIfStale(a, gen) {
 			return
 		}
+		// This fetch is one of the open repository's as much as the toolbar's:
+		// its end restarts the automatic fetch's interval.
+		noteRepoFetched(a)
 	}) {
 		st.syncWorkerDone()
 	}

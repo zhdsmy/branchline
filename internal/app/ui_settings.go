@@ -92,10 +92,14 @@ type settingsState struct {
 	// The automatic refresh controls live with the General choices; the
 	// interval keeps both its saved text and the last text validated, so a
 	// draft that fails validation survives for further editing instead of
-	// reverting on the first keystroke.
+	// reverting on the first keystroke. The automatic fetch controls follow
+	// the same triple.
 	refreshAuto, refreshAutoApplied         bool
 	refreshInterval, refreshIntervalApplied string
 	refreshIntervalChecked                  string
+	fetchAuto, fetchAutoApplied             bool
+	fetchInterval, fetchIntervalApplied     string
+	fetchIntervalChecked                    string
 
 	fontSize, fontSizeApplied       float64
 	tabWidth, tabWidthApplied       int
@@ -269,8 +273,12 @@ func (a *app) openGeneralSettings() {
 	s.refreshInterval = ""
 	s.refreshIntervalApplied = ""
 	s.refreshIntervalChecked = ""
+	s.fetchInterval = ""
+	s.fetchIntervalApplied = ""
+	s.fetchIntervalChecked = ""
 	if s.errs != nil {
 		delete(s.errs, "refreshInterval")
+		delete(s.errs, "fetchInterval")
 	}
 	a.scanGeneralEditors()
 	a.syncGeneralSettings()
@@ -299,6 +307,13 @@ func (a *app) syncGeneralSettings() {
 		s.refreshIntervalApplied = live
 		s.refreshIntervalChecked = live
 	}
+	syncSettingsChoice(&s.fetchAuto, &s.fetchAutoApplied, prefs.AutoFetch)
+	if s.fetchInterval == s.fetchIntervalApplied {
+		live := fetchIntervalText(prefs)
+		s.fetchInterval = live
+		s.fetchIntervalApplied = live
+		s.fetchIntervalChecked = live
+	}
 }
 
 // refreshIntervalText is the interval input's text for a saved value: the
@@ -306,6 +321,18 @@ func (a *app) syncGeneralSettings() {
 // chosen — reads as the default of 60.
 func refreshIntervalText(prefs store.Settings) string {
 	return strconv.Itoa(refreshIntervalSeconds(prefs))
+}
+
+// fetchIntervalText is the fetch interval input's text for a saved value:
+// the effective minutes the automatic fetch counts down. The store fills
+// every non-positive value to the default of 10 before the settings read
+// returns, so the text here is always the minutes the scheduler uses.
+func fetchIntervalText(prefs store.Settings) string {
+	minutes := prefs.FetchMinutes
+	if minutes < 1 {
+		minutes = 10
+	}
+	return strconv.Itoa(minutes)
 }
 
 // settingsGeneralPage renders the General page: the appearance, the commit
@@ -355,6 +382,17 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		a.redraw()
 		return nil
 	})
+	saveSettingsChoice(s, "fetchAuto", &s.fetchAuto, &s.fetchAutoApplied, func(on bool) error {
+		cur := a.store.Settings()
+		cur.AutoFetch = on
+		if err := a.store.SetSettings(cur); err != nil {
+			return err
+		}
+		// The scheduler reads the setting at the next tick; nothing else
+		// reacts to the switch.
+		a.redraw()
+		return nil
+	})
 	saveSettingsChoice(s, "terminal", &s.terminal, &s.terminalApplied, func(choice string) error {
 		cur := a.store.Settings()
 		cur.Terminal = choice
@@ -387,6 +425,28 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 			}
 		}
 	}
+	if s.fetchInterval != s.fetchIntervalChecked {
+		s.fetchIntervalChecked = s.fetchInterval
+		n, err := parseSettingsInt(s.fetchInterval)
+		if err == nil && (n < 1 || n > 1440) {
+			err = errFetchIntervalRange
+		}
+		if err != nil {
+			s.errs["fetchInterval"] = err.Error()
+		} else {
+			cur := a.store.Settings()
+			if cur.FetchMinutes != n {
+				cur.FetchMinutes = n
+				err = a.store.SetSettings(cur)
+			}
+			if err != nil {
+				s.errs["fetchInterval"] = err.Error()
+			} else {
+				s.fetchIntervalApplied = s.fetchInterval
+				s.errs["fetchInterval"] = ""
+			}
+		}
+	}
 
 	ui.Form(c, func() {
 		ui.Field(c, "Appearance", func() {
@@ -412,6 +472,12 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		ui.Field(c, "Tags", func() {
 			ui.Checkbox(c, &s.fetchTags, "Fetch all tags").Label("Fetch all tags")
 		}).Error(s.errs["fetchTags"])
+		ui.Field(c, "Automatic Fetch", func() {
+			ui.Checkbox(c, &s.fetchAuto, "Fetch remotes automatically").Label("Fetch remotes automatically")
+		}).Error(s.errs["fetchAuto"])
+		ui.Field(c, "Fetch Interval", func() {
+			ui.TextInput(c.Key("fetch-interval"), &s.fetchInterval).Width(72).Label("Fetch interval (minutes)").Disabled(!s.fetchAuto)
+		}).Error(s.errs["fetchInterval"])
 		ui.Field(c, "Automatic Refresh", func() {
 			ui.Checkbox(c, &s.refreshAuto, "Refresh repository status automatically").Label("Refresh repository status automatically")
 		}).Error(s.errs["refreshAuto"])
@@ -444,3 +510,7 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 // errRefreshIntervalRange is what the refresh interval input reports for a
 // number outside the range it accepts.
 var errRefreshIntervalRange = errors.New("enter a number from 10 to 3600 seconds")
+
+// errFetchIntervalRange is what the fetch interval input reports for a
+// number outside the range it accepts.
+var errFetchIntervalRange = errors.New("enter a number from 1 to 1440 minutes")
