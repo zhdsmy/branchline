@@ -31,9 +31,6 @@ func (r *Repo) SubmoduleInit(path string) error {
 	return err
 }
 
-// SubmoduleSync copies the URL recorded in .gitmodules into the local
-// submodule configuration. Init runs first, because sync has nothing to
-// update until the submodule is registered. An empty path covers all of them.
 // SubmoduleAdd clones url into path and records it in .gitmodules.
 // The change is staged; it is not committed.
 func (r *Repo) SubmoduleAdd(url, path string) error {
@@ -50,9 +47,14 @@ func (r *Repo) SubmoduleAdd(url, path string) error {
 	return err
 }
 
-// SubmoduleDeinit unregisters a submodule and removes its working tree.
-// The gitlink in the index stays until the change is committed. force is
-// required when the submodule has changes that are not committed.
+// SubmoduleDeinit unregisters a submodule and empties its working tree.
+// .gitmodules and the gitlink in the index stay as they are, and the
+// submodule's objects stay in .git/modules, so SubmoduleUpdatePath checks
+// the recorded commit out again. When the submodule's work tree holds
+// changes or untracked files — including a just-staged addition — git
+// refuses without force, and that error is the answer: force discards
+// those changes and untracked files, so it is the caller's decision to
+// make, never a retry's.
 func (r *Repo) SubmoduleDeinit(path string, force bool) error {
 	path = strings.TrimSpace(path)
 	if path == "" {
@@ -63,15 +65,12 @@ func (r *Repo) SubmoduleDeinit(path string, force bool) error {
 		args = append(args, "--force")
 	}
 	_, err := r.run(slow, append(args, "--", path)...)
-	if err != nil && !force {
-		// A submodule that was just added has that addition staged.
-		// Git calls it a local modification; removing it is still safe
-		// because the recorded commit is what was cloned.
-		_, err = r.run(slow, "submodule", "deinit", "--force", "--", path)
-	}
 	return err
 }
 
+// SubmoduleSync copies the URL recorded in .gitmodules into the local
+// submodule configuration. Init runs first, because sync has nothing to
+// update until the submodule is registered. An empty path covers all of them.
 func (r *Repo) SubmoduleSync(path string) error {
 	if err := r.SubmoduleInit(path); err != nil {
 		return err
