@@ -260,6 +260,8 @@ func TestValidate(t *testing.T) {
 		{"broken pattern", "(", "https://example.com/"},
 		{"empty url", `#(\d+)`, ""},
 		{"javascript scheme", `#(\d+)`, "javascript:alert(1)"},
+		{"wrong scheme with host", `#(\d+)`, "javascript://evil.example.com/x$1"},
+		{"ftp scheme with host", `#(\d+)`, "ftp://example.com/x$1"},
 		{"file scheme", `#(\d+)`, "file:///etc/passwd"},
 		{"no host", `#(\d+)`, "https:///issues/$1"},
 		{"unparseable", `#(\d+)`, "https://exa mple.com/%zz"},
