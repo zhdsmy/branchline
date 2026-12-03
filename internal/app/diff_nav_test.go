@@ -417,6 +417,68 @@ func TestDiffNavHistoryAndCompareEntries(t *testing.T) {
 	})
 }
 
+// The counter's box is wide enough for every count the walk shows, whatever
+// the total's digits: before the first change (the dash) and as the count
+// steps up to the total the text is never cut to an ellipsis, and neither
+// the counter's box width nor the buttons' positions move as the count
+// changes. The width is measured from the widest count the total can show —
+// digits of 8 for the count's places, or the dash, whichever renders wider —
+// so measuring "N / N" cuts the dash and counts like 10 in 11, and measuring
+// the count of the moment moves the buttons. The probe's Truncated reads the
+// cut of the counter text inside it, so two frames per count read the cut
+// that count's layout made.
+func TestDiffNavCounterWidthFitsAllCounts(t *testing.T) {
+	for _, total := range []int{1, 7, 11} {
+		t.Run(fmt.Sprintf("total %d", total), func(t *testing.T) {
+			p := paletteForTheme(nil)
+			d := &diffPanel{}
+			count := 0
+			truncated := false
+			tt := ui.NewTester(func(c *ui.Context) {
+				probe := ui.Box(c.Key("probe"))
+				probe.Children(func() {
+					d.diffNavGroup(c, p, diffNavPosition{count: count, total: total, prevTarget: 0, nextTarget: 0})
+				})
+				truncated = probe.Truncated()
+			}, 400, 60)
+
+			var wantBoxW float32
+			var wantPrev, wantNext ui.Rect
+			for count = 0; count <= total; count++ {
+				k := count
+				tt.Frame()
+				tt.Frame()
+				text := diffNavCounterText(diffNavPosition{count: k, total: total})
+				if truncated {
+					t.Errorf("total %d: the count %q is cut to an ellipsis", total, text)
+				}
+				prev, okPrev := tt.AccessByRole(ui.RoleButton, "Previous Change")
+				next, okNext := tt.AccessByRole(ui.RoleButton, "Next Change")
+				if !okPrev || !okNext {
+					t.Fatalf("total %d: navigation buttons missing (previous %v, next %v); texts=%q", total, okPrev, okNext, tt.Texts())
+				}
+				if _, ok := tt.Access("Current Change"); !ok {
+					t.Fatalf("total %d: the counter is missing; texts=%q", total, tt.Texts())
+				}
+				boxW := next.Bounds.X - prev.Bounds.X - diffToolbarIconBtnWidth - 2*diffToolbarGroupGap
+				if k == 0 {
+					wantBoxW, wantPrev, wantNext = boxW, prev.Bounds, next.Bounds
+					continue
+				}
+				if boxW != wantBoxW {
+					t.Errorf("total %d: at %q the counter's box is %.4f wide, want the unchanged %.4f", total, text, boxW, wantBoxW)
+				}
+				if prev.Bounds != wantPrev {
+					t.Errorf("total %d: at %q Previous Change moved to %+v, want the unchanged %+v", total, text, prev.Bounds, wantPrev)
+				}
+				if next.Bounds != wantNext {
+					t.Errorf("total %d: at %q Next Change moved to %+v, want the unchanged %+v", total, text, next.Bounds, wantNext)
+				}
+			}
+		})
+	}
+}
+
 // At the minimum window width every diff header control, the navigation
 // group included, stays inside the header and no two controls overlap.
 func TestDiffNavHeaderControlsFitAtMinWidth(t *testing.T) {

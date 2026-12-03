@@ -2,6 +2,9 @@ package app
 
 import (
 	"fmt"
+	"math"
+	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -61,34 +64,30 @@ func diffNavCounterText(pos diffNavPosition) string {
 	return fmt.Sprintf("%d / %d", pos.count, pos.total)
 }
 
-// diffNavCounterWidthText is the counter text at its widest: the count can
-// grow up to the total but no further, so measuring the total in both
-// places keeps the counter's width — and with it the header's layout — from
-// moving as the caret walks the changes.
-func diffNavCounterWidthText(pos diffNavPosition) string {
-	return fmt.Sprintf("%d / %d", pos.total, pos.total)
+// diffNavCounterWidth is the counter's width for a total of changes: the
+// widest text the counter can show, rounded up to a whole point. The count
+// grows up to the total but no further, and 8 is the widest digit, so the
+// widest numeric count fills the count's places with 8s; before the first
+// change the count is the dash, which is wider than some digits, so the
+// width is the larger of the two. Measuring either text alone cuts the
+// other at some totals, and measuring the count of the moment moves the
+// box — and with it the buttons and the header's layout — as the caret
+// walks the changes.
+func diffNavCounterWidth(c *ui.Context, total int) float32 {
+	digits := strings.Repeat("8", len(strconv.Itoa(total)))
+	totalText := strconv.Itoa(total)
+	measure := func(text string) float64 {
+		w, _ := c.MeasureText(0, ui.Span{Text: text, Size: 11.5, Weight: 600})
+		return float64(w)
+	}
+	return float32(math.Ceil(max(measure(digits+" / "+totalText), measure("– / "+totalText))))
 }
 
 // diffNavGroupWidth is the width the navigation group takes in the header
-// for the fit measurement: the two icon buttons, the counter measured at
-// its widest text, and the gaps between them.
+// for the fit measurement: the two icon buttons, the counter at its fixed
+// width, and the gaps between them.
 func diffNavGroupWidth(c *ui.Context, total int) float32 {
-	pos := diffNavPosition{total: total}
-	counterW, _ := c.MeasureText(0, ui.Span{Text: diffNavCounterWidthText(pos), Size: 11.5, Weight: 600})
-	return 2*diffToolbarIconBtnWidth + 2*diffToolbarGroupGap + counterW
-}
-
-// diffNavCount is the number of changes the navigation would walk, or zero
-// when the group does not render at all: there is no diff state yet — the
-// diff is still reading, failed, or is a binary or image diff — or the diff
-// has no changes. Image and binary diffs never build a diff state, and a
-// textual diff without changes has no hunks, so the group neither shows nor
-// takes room in any of them.
-func (d *diffPanel) diffNavCount() int {
-	if d.state == nil {
-		return 0
-	}
-	return len(d.state.Hunks())
+	return 2*diffToolbarIconBtnWidth + 2*diffToolbarGroupGap + diffNavCounterWidth(c, total)
 }
 
 // diffNavGroup renders the change navigation: the previous and next buttons
@@ -113,9 +112,8 @@ func (d *diffPanel) diffNavGroup(c *ui.Context, p palette, pos diffNavPosition) 
 				d.state.Focus()
 			}
 
-			counterW, _ := c.MeasureText(0, ui.Span{Text: diffNavCounterWidthText(pos), Size: 11.5, Weight: 600})
 			ui.Box(c.Key("diff-nav-counter")).
-				Width(counterW).
+				Width(diffNavCounterWidth(c, pos.total)).
 				Shrink(0).
 				Center().
 				Children(func() {

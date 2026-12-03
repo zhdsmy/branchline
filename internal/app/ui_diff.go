@@ -657,12 +657,14 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 	// The change navigation joins the controls once the diff on display is
 	// a textual one with changes: it walks hunks, and there are none to
 	// walk while the diff reads, after it failed, or for an image, a
-	// binary file or a file without content changes.
-	navCount := 0
-	if tools {
-		navCount = d.diffNavCount()
+	// binary file or a file without content changes. The one reading of
+	// the hunks serves both the fit measurement and the group itself:
+	// Hunks copies the slice on every call.
+	navPos := diffNavPosition{}
+	if tools && d.state != nil {
+		navPos = diffNavPositionOf(d.state)
 	}
-	level := diffHeaderLevel(c, avail, badge, statsShown, d.added, d.deleted, tools, navCount)
+	level := diffHeaderLevel(c, avail, badge, statsShown, d.added, d.deleted, tools, navPos.total)
 
 	if level == diffHeaderCompact && tools {
 		// Two rows: the title, badge and layout choice keep the first, and
@@ -687,8 +689,8 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 				Gap(8).
 				AlignItems(ui.Center).
 				Children(func() {
-					if navCount > 0 {
-						d.diffNavGroup(c, p, diffNavPositionOf(d.state))
+					if navPos.total > 0 {
+						d.diffNavGroup(c, p, navPos)
 					}
 					d.diffOptionsGroup(c, s, scope, p)
 					d.ignoreSpaceBtn(c, s, scope, p)
@@ -708,8 +710,8 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 
 				ui.Spacer(c)
 
-				if navCount > 0 {
-					d.diffNavGroup(c, p, diffNavPositionOf(d.state))
+				if navPos.total > 0 {
+					d.diffNavGroup(c, p, navPos)
 				}
 
 				if tools {
