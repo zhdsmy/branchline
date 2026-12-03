@@ -1775,25 +1775,71 @@ func TestScanReposSaveFailureRollsBackInDialog(t *testing.T) {
 	closeDialog(t, h)
 }
 
+// scanReposSymlinkFixture builds a local directory tree with a resolved
+// physical root, a symbolic link pointing to it, and one repository per name.
+func scanReposSymlinkFixture(t *testing.T, names ...string) (real, link string) {
+	t.Helper()
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve the fixture parent: %v", err)
+	}
+	real = filepath.Join(parent, "real")
+	for _, name := range names {
+		scanReposMkRepo(t, filepath.Join(real, name))
+	}
+	link = filepath.Join(parent, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatalf("symlink the scan root: %v", err)
+	}
+	return real, link
+}
+
+// scanReposFillSSHForm switches the open scan dialog to SSH Server, enters the
+// server folder address and optional identity file, leaving the form ready to
+// click Scan.
+func scanReposFillSSHForm(t *testing.T, h *testHarness, addr, identity string) {
+	t.Helper()
+	if err := h.ui.Click("SSH Server"); err != nil {
+		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.ui.Type(addr)
+	if identity != "" {
+		h.ui.Key(0, ui.KeyTab)
+		h.ui.Frame()
+		h.ui.Type(identity)
+	}
+	h.ui.Frame()
+}
+
+// scanReposClickScanAndWait clicks Scan, drains background work, and requires
+// the dialog to land on the results step.
+func scanReposClickScanAndWait(t *testing.T, h *testHarness) *scanReposUIState {
+	t.Helper()
+	if err := h.ui.Click("Scan"); err != nil {
+		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	st := scanReposStateOf(h)
+	if st.step != scanStepResults {
+		t.Fatalf("the scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
+	}
+	return st
+}
+
 // The reverse direction of the symlink comparison: the repository list can
 // hold a path in its symbolic-link spelling — older data, a moved folder
 // with a link left behind — while the scan walks the physical tree. The row
 // of such a repository must still be marked In list: the scan resolves the
 // list's own paths on the machine it scanned and compares those spellings
-// as well. A repository the list does not hold stays checked and addable.
+// as well. A repository the list does not hold stays checked and addable,
+// and the list's existing link spelling is never rewritten.
 func TestScanReposReverseSymlinkMarksInList(t *testing.T) {
-	parent, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("resolve the fixture parent: %v", err)
-	}
-	real := filepath.Join(parent, "real")
-	scanReposMkRepo(t, filepath.Join(real, "alpha"))
-	link := filepath.Join(parent, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatalf("symlink the scan root: %v", err)
-	}
+	real, link := scanReposSymlinkFixture(t, "alpha")
+	storedAlpha := filepath.Join(link, "alpha")
 	h := newTestApp(t,
-		store.Repo{Kind: store.Local, Path: filepath.Join(link, "alpha"), Name: "alpha"},
+		store.Repo{Kind: store.Local, Path: storedAlpha, Name: "alpha"},
 	)
 	rig := installMenuBar(h)
 	h.ui.Frame()
@@ -1835,14 +1881,20 @@ func TestScanReposReverseSymlinkMarksInList(t *testing.T) {
 	if !h.ui.HasText("Added 1 repository.") {
 		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
 	}
-	found := false
+	var gotAlpha, gotBeta bool
 	for _, r := range h.store.Repos() {
+		if r.Path == storedAlpha {
+			gotAlpha = true
+		}
 		if r.Path == filepath.Join(real, "beta") {
-			found = true
+			gotBeta = true
 		}
 	}
-	if !found {
-		t.Fatalf("beta did not join the list: %+v", h.store.Repos())
+	if !gotAlpha {
+		t.Fatalf("alpha's stored link path %q was altered: %+v", storedAlpha, h.store.Repos())
+	}
+	if !gotBeta {
+		t.Fatalf("beta did not join the list at its physical path: %+v", h.store.Repos())
 	}
 }
 
@@ -1873,24 +1925,8 @@ func TestScanReposReverseSymlinkLoopbackSSH(t *testing.T) {
 	h.ui.Frame()
 
 	scanReposOpenDialogThroughMenu(t, h, rig)
-	if err := h.ui.Click("SSH Server"); err != nil {
-		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
-	}
-	h.ui.Frame()
-	h.ui.Type(srv.Address(real))
-	h.ui.Key(0, ui.KeyTab)
-	h.ui.Frame()
-	h.ui.Type(srv.Identity)
-	h.ui.Frame()
-	if err := h.ui.Click("Scan"); err != nil {
-		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
-	}
-	h.ui.Frame()
-	h.drain()
-	st := scanReposStateOf(h)
-	if st.step != scanStepResults {
-		t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
-	}
+	scanReposFillSSHForm(t, h, srv.Address(real), srv.Identity)
+	st := scanReposClickScanAndWait(t, h)
 	if len(st.rows) != 1 {
 		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
 	}
@@ -1908,9 +1944,9 @@ func TestScanReposReverseSymlinkLoopbackSSH(t *testing.T) {
 }
 
 // The resolution of the list's paths costs no extra remote command when the
-// list holds nothing of the scanned server — a repository of another server
-// among it, whose paths must never be resolved on the scanned one: scanning
-// is exactly the one ssh invocation it always was.
+// list holds nothing of the scanned server — including local repositories,
+// another host, or the same host with a different user or port: scanning is
+// exactly the one ssh invocation it always was.
 func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "ssh-count.log")
 	wrapper := "#!/bin/sh\n" +
@@ -1934,29 +1970,15 @@ func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 	h := newTestApp(t,
 		store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "elsewhere"), Name: "elsewhere"},
 		store.Repo{Kind: store.SSH, Host: "other.example.invalid", User: "ada", Port: 22, Path: "/srv/repos/theirs", Name: "theirs"},
+		store.Repo{Kind: store.SSH, Host: srv.Host, User: srv.User + "-other", Port: srv.Port, Path: root + "/alpha", Name: "other-user"},
+		store.Repo{Kind: store.SSH, Host: srv.Host, User: srv.User, Port: srv.Port + 1, Path: root + "/alpha", Name: "other-port"},
 	)
 	scanReposOpenDialog(t, h)
-	if err := h.ui.Click("SSH Server"); err != nil {
-		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
-	}
-	h.ui.Frame()
-	h.ui.Type(srv.Address(root))
-	h.ui.Key(0, ui.KeyTab)
-	h.ui.Frame()
-	h.ui.Type(srv.Identity)
-	h.ui.Frame()
+	scanReposFillSSHForm(t, h, srv.Address(root), srv.Identity)
 	if err := os.WriteFile(logFile, nil, 0o600); err != nil {
 		t.Fatalf("reset ssh count log: %v", err)
 	}
-	if err := h.ui.Click("Scan"); err != nil {
-		t.Fatalf("click Scan: %v\ntexts=%q", err, h.ui.Texts())
-	}
-	h.ui.Frame()
-	h.drain()
-	st := scanReposStateOf(h)
-	if st.step != scanStepResults {
-		t.Fatalf("the SSH scan did not reach the results: step %d err %q; texts=%q", st.step, st.err, h.ui.Texts())
-	}
+	st := scanReposClickScanAndWait(t, h)
 	if len(st.rows) != 1 {
 		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
 	}
@@ -1974,16 +1996,7 @@ func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 // exactly as before, just without the extra comparison: no error text, rows
 // checked and addable, nothing marked In list.
 func TestScanReposResolveFailureKeepsResults(t *testing.T) {
-	parent, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatalf("resolve the fixture parent: %v", err)
-	}
-	real := filepath.Join(parent, "real")
-	scanReposMkRepo(t, filepath.Join(real, "alpha"))
-	link := filepath.Join(parent, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Fatalf("symlink the scan root: %v", err)
-	}
+	real, link := scanReposSymlinkFixture(t, "alpha")
 	scanReposStubScanResolve(t, func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error) {
 		return nil, errors.New("the resolution is unavailable")
 	})
@@ -2013,4 +2026,155 @@ func TestScanReposResolveFailureKeepsResults(t *testing.T) {
 		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
 	}
 	closeDialog(t, h)
+}
+
+// The path resolution shares the scan's timeout context: when the scan
+// succeeds and the shared deadline expires during resolution, the results
+// still appear without any error or timeout message.
+func TestScanReposResolveTimeoutKeepsResults(t *testing.T) {
+	real, link := scanReposSymlinkFixture(t, "alpha")
+	scanReposStubTimeout(t, 50*time.Millisecond)
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{Root: real, RealRoot: real, Repos: []string{filepath.Join(real, "alpha")}}, nil
+	})
+	var resolveErr atomic.Pointer[error]
+	scanReposStubScanResolve(t, func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error) {
+		<-ctx.Done()
+		err := ctx.Err()
+		resolveErr.Store(&err)
+		return nil, err
+	})
+
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(link, "alpha"), Name: "alpha"},
+	)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, real)
+
+	gotErrPtr := resolveErr.Load()
+	if gotErrPtr == nil || !errors.Is(*gotErrPtr, context.DeadlineExceeded) {
+		t.Fatalf("resolve ctx error = %v, want context.DeadlineExceeded", gotErrPtr)
+	}
+	st := scanReposStateOf(h)
+	if len(st.rows) != 1 {
+		t.Fatalf("the scan found %d repositories, want 1: %+v", len(st.rows), st.rows)
+	}
+	if st.err != "" {
+		t.Fatalf("a timed-out resolution surfaced as scan error %q", st.err)
+	}
+	if h.ui.HasText("longer than 60 seconds") {
+		t.Fatalf("timeout guidance shown after a successful scan; texts=%q", h.ui.Texts())
+	}
+	box := scanReposCheck(t, h, "alpha")
+	if !box.Checked || box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	}
+	if h.ui.HasText("In list") {
+		t.Fatalf("an unresolved row is marked In list; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Add 1 Repository") {
+		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
+	}
+	closeDialog(t, h)
+}
+
+// Machine filtering for resolution: a local scan only passes local list paths
+// (never SSH), an SSH scan only passes paths whose host, user and port all
+// match (ignoring local repos and same-host entries with a different user or
+// port), and a failed scan never invokes resolution at all.
+func TestScanReposResolvePicksOnlySameMachine(t *testing.T) {
+	var mu sync.Mutex
+	var calls [][]string
+	recordResolve := func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error) {
+		cp := append([]string(nil), paths...)
+		mu.Lock()
+		calls = append(calls, cp)
+		mu.Unlock()
+		return map[string]string{}, nil
+	}
+	resetCalls := func() {
+		mu.Lock()
+		calls = nil
+		mu.Unlock()
+	}
+	getCalls := func() [][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([][]string(nil), calls...)
+	}
+
+	scanReposStubScanResolve(t, recordResolve)
+
+	// 1. Local scan with only SSH repositories in the list: never calls resolve.
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{Root: "/tmp/local", Repos: []string{"/tmp/local/alpha"}}, nil
+	})
+	h := newTestApp(t,
+		store.Repo{Kind: store.SSH, Host: "srv.example.invalid", User: "alice", Port: 2222, Path: "/tmp/local/alpha", Name: "ssh-alpha"},
+	)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+	scanReposOpenDialogThroughMenu(t, h, rig)
+	scanReposScanAndWait(t, h, "/tmp/local")
+	if got := getCalls(); len(got) != 0 {
+		t.Fatalf("local scan with only SSH repos called resolve %d times: %q", len(got), got)
+	}
+	closeDialog(t, h)
+
+	// 2. Local scan with both local and SSH repositories: passes only the local path.
+	resetCalls()
+	h2 := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: "/local/one", Name: "one"},
+		store.Repo{Kind: store.SSH, Host: "srv.example.invalid", User: "alice", Port: 2222, Path: "/remote/one", Name: "remote-one"},
+	)
+	rig2 := installMenuBar(h2)
+	h2.ui.Frame()
+	scanReposOpenDialogThroughMenu(t, h2, rig2)
+	scanReposScanAndWait(t, h2, "/tmp/local")
+	if got := getCalls(); len(got) != 1 || strings.Join(got[0], "|") != "/local/one" {
+		t.Fatalf("local scan resolved %q, want [[/local/one]]", got)
+	}
+	closeDialog(t, h2)
+
+	// 3. SSH scan with mixed hosts, users, ports and local repos: passes only
+	// the exact matching host+user+port path.
+	resetCalls()
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{Root: "/srv/repos", Repos: []string{"/srv/repos/alpha"}}, nil
+	})
+	h3 := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: "/srv/repos/alpha", Name: "local-alpha"},
+		store.Repo{Kind: store.SSH, Host: "other.example.invalid", User: "alice", Port: 2222, Path: "/srv/other-host", Name: "other-host"},
+		store.Repo{Kind: store.SSH, Host: "srv.example.invalid", User: "bob", Port: 2222, Path: "/srv/other-user", Name: "other-user"},
+		store.Repo{Kind: store.SSH, Host: "srv.example.invalid", User: "alice", Port: 2200, Path: "/srv/other-port", Name: "other-port"},
+		store.Repo{Kind: store.SSH, Host: "srv.example.invalid", User: "alice", Port: 2222, Path: "/srv/exact-match", Name: "exact-match"},
+	)
+	rig3 := installMenuBar(h3)
+	h3.ui.Frame()
+	scanReposOpenDialogThroughMenu(t, h3, rig3)
+	scanReposFillSSHForm(t, h3, "ssh://alice@srv.example.invalid:2222/srv/repos", "")
+	scanReposClickScanAndWait(t, h3)
+	if got := getCalls(); len(got) != 1 || strings.Join(got[0], "|") != "/srv/exact-match" {
+		t.Fatalf("SSH scan resolved %q, want [[/srv/exact-match]]", got)
+	}
+	closeDialog(t, h3)
+
+	// 4. Failed scan never resolves even when the list holds same-machine repos.
+	resetCalls()
+	scanReposStubScan(t, func(ctx context.Context, ex git.Executor, opts git.RepoScanOptions) (git.RepoScan, error) {
+		return git.RepoScan{}, fs.ErrNotExist
+	})
+	scanReposOpenDialogThroughMenu(t, h2, rig2)
+	scanReposScan(t, h2, "/tmp/missing")
+	h2.drain()
+	if scanReposStateOf(h2).step != scanStepChoose {
+		t.Fatalf("failed scan reached step %d, want choose", scanReposStateOf(h2).step)
+	}
+	if got := getCalls(); len(got) != 0 {
+		t.Fatalf("failed scan called resolve %d times: %q", len(got), got)
+	}
+	closeDialog(t, h2)
 }

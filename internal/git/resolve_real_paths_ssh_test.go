@@ -48,11 +48,12 @@ func resolveServerFixture(t *testing.T, srv *sshtest.Target) (real, link string)
 	t.Helper()
 	parent := srv.TempDir(t, "resolve")
 	real = parent + "/real"
-	srv.RunShell(t, "mkdir -p "+
+	srv.RunShell(t, "mkdir -p -- "+
 		git.ShellQuote(real+"/alpha")+" "+
 		git.ShellQuote(real+"/space dir")+" "+
 		git.ShellQuote(real+"/café")+" "+
-		git.ShellQuote(real+"/trail\n"))
+		git.ShellQuote(real+"/trail\n")+" "+
+		git.ShellQuote(real+"/-leading"))
 	srv.RunShell(t, "printf x > "+git.ShellQuote(real+"/plain-file"))
 	link = parent + "/link"
 	srv.RunShell(t, "ln -s "+git.ShellQuote(real)+" "+git.ShellQuote(link))
@@ -77,9 +78,11 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 		link + "/space dir",
 		link + "/café",
 		link + "/trail\n",
+		link + "/-leading",
 		real + "/alpha",
 		real + "/missing",
 		real + "/plain-file",
+		"",
 	}
 	got, err := git.ResolveRealPaths(context.Background(), srv.Executor(t, "/"), paths)
 	if err != nil {
@@ -90,6 +93,7 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
 		link + "/trail\n":   real + "/trail\n",
+		link + "/-leading":  real + "/-leading",
 		real + "/alpha":     real + "/alpha",
 	}
 	if len(got) != len(want) {
@@ -100,7 +104,7 @@ func TestResolveRealPathsLoopbackSSH(t *testing.T) {
 			t.Fatalf("real path of %q = %q, want %q", p, got[p], w)
 		}
 	}
-	for _, p := range []string{real + "/missing", real + "/plain-file"} {
+	for _, p := range []string{real + "/missing", real + "/plain-file", ""} {
 		if _, ok := got[p]; ok {
 			t.Fatalf("unresolvable path %q resolved to %q", p, got[p])
 		}
@@ -126,8 +130,12 @@ func TestResolveRealPathsLoopbackSSHEmptyRunsNothing(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Fatalf("empty input: %+v %v, want an empty result without error", got, err)
 	}
+	got, err = git.ResolveRealPaths(context.Background(), ex, []string{"", ""})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("blank-path input: %+v %v, want an empty result without error", got, err)
+	}
 	if n := resolveCountSSH(t, logFile); n != 0 {
-		t.Fatalf("an empty input ran %d remote commands, want 0", n)
+		t.Fatalf("empty/blank inputs ran %d remote commands, want 0", n)
 	}
 }
 
@@ -171,19 +179,28 @@ func TestResolveRealPathsLoopbackSSHBatches(t *testing.T) {
 }
 
 // On the configured Linux host (sshlab) the resolution follows the server's
-// symbolic links exactly as on loopback, dash and BusyBox shells alike.
+// symbolic links exactly as on loopback, dash and BusyBox shells alike,
+// including dash-led names, trailing newlines, tilde home, and blank paths.
 func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 	srv := sshtest.ConfiguredLinux(t)
 	real, link := resolveServerFixture(t, srv)
+	wantHome := strings.TrimSpace(srv.RunShell(t, "cd -P ~ && pwd -P"))
+	if !strings.HasPrefix(wantHome, "/") {
+		t.Fatalf("unexpected remote home physical path %q", wantHome)
+	}
 
 	paths := []string{
 		link + "/alpha",
 		link + "/space dir",
 		link + "/café",
 		link + "/trail\n",
+		link + "/-leading",
 		real + "/alpha",
+		"~",
+		"-no-such-dash-path",
 		real + "/missing",
 		real + "/plain-file",
+		"",
 	}
 	got, err := git.ResolveRealPaths(context.Background(), srv.Executor(t, "/"), paths)
 	if err != nil {
@@ -194,7 +211,9 @@ func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 		link + "/space dir": real + "/space dir",
 		link + "/café":      real + "/café",
 		link + "/trail\n":   real + "/trail\n",
+		link + "/-leading":  real + "/-leading",
 		real + "/alpha":     real + "/alpha",
+		"~":                 wantHome,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("resolved %d paths %+v, want %d %+v", len(got), got, len(want), want)
@@ -204,7 +223,7 @@ func TestConfiguredLinuxResolveRealPaths(t *testing.T) {
 			t.Fatalf("real path of %q = %q, want %q", p, got[p], w)
 		}
 	}
-	for _, p := range []string{real + "/missing", real + "/plain-file"} {
+	for _, p := range []string{"-no-such-dash-path", real + "/missing", real + "/plain-file", ""} {
 		if _, ok := got[p]; ok {
 			t.Fatalf("unresolvable path %q resolved to %q", p, got[p])
 		}

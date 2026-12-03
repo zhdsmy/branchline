@@ -407,11 +407,12 @@ const resolveRealPathsMaxPerCommand = 200
 // not exist, cannot be read, or is not a directory is left out without
 // error. An empty input runs nothing, locally or on the server.
 //
-// The resolution follows the same rules on this machine and on a server:
-// ~ and ~/ paths are the login's home as the scan's folder rules read them,
-// a relative path is under the home, and the answer of a server is one
-// remote command per batch of paths, never one per path. Canceling ctx ends
-// the work on either side with the context's error.
+// Locally, paths are resolved as given through os.Stat and
+// filepath.EvalSymlinks. On a server, ~ and ~/ paths expand to the login's
+// home and relative paths are under the home (matching the scan's folder
+// rules), and the server answers in one remote command per batch of paths,
+// never one per path. Canceling ctx ends the work on either side with the
+// context's error.
 func ResolveRealPaths(ctx context.Context, ex Executor, paths []string) (map[string]string, error) {
 	if len(paths) == 0 {
 		return map[string]string{}, nil
@@ -453,13 +454,27 @@ func resolveRealPathsLocal(ctx context.Context, paths []string) (map[string]stri
 
 // resolveRealPathsSSH resolves the paths on the server in one command per
 // batch of resolveRealPathsMaxPerCommand, all on the executor's connection.
+// Empty paths are skipped in Go so they never invoke cd on the server and an
+// all-empty input runs no remote command.
 func resolveRealPathsSSH(ctx context.Context, ex *SSHExecutor, paths []string) (map[string]string, error) {
-	out := make(map[string]string, len(paths))
-	for start := 0; start < len(paths); start += resolveRealPathsMaxPerCommand {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	nonEmpty := make([]string, 0, len(paths))
+	for _, p := range paths {
+		if p != "" {
+			nonEmpty = append(nonEmpty, p)
+		}
+	}
+	if len(nonEmpty) == 0 {
+		return map[string]string{}, nil
+	}
+	out := make(map[string]string, len(nonEmpty))
+	for start := 0; start < len(nonEmpty); start += resolveRealPathsMaxPerCommand {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		batch := paths[start:min(start+resolveRealPathsMaxPerCommand, len(paths))]
+		batch := nonEmpty[start:min(start+resolveRealPathsMaxPerCommand, len(nonEmpty))]
 		raw, err := runScanShell(ctx, ex, resolveRealPathsScript(batch))
 		if err != nil {
 			if ctx.Err() != nil {
@@ -501,24 +516,35 @@ func resolveRealPathInput(p string) string {
 // empty field so the fields never fall out of step with the input.
 func resolveRealPathsScript(paths []string) string {
 	var b strings.Builder
+	b.WriteString("CDPATH=; ")
 	for _, p := range paths {
+		if p == "" {
+			b.WriteString("printf '\\000'; ")
+			continue
+		}
 		q := RemotePath(resolveRealPathInput(p))
-		b.WriteString("(cd -P -- " + q + " 2>/dev/null && printf '%s\\000' \"$PWD\") || printf '\\000'; ")
+		b.WriteString("(cd -P -- " + q + " >/dev/null 2>&1 && printf '%s\\000' \"$PWD\") || printf '\\000'; ")
 	}
 	b.WriteString("exit 0")
 	return b.String()
 }
 
-// resolveRealPathsParse reads one batch's answer: exactly one field per
-// input path, in order. Anything else — a field missing or too many — is a
-// truncated stream, never a guess. A field that is not an absolute path is
+// resolveRealPathsParse reads one batch's answer: exactly one NUL-terminated
+// field per input path, in order. A non-empty batch whose output does not end
+// with a NUL terminator, or whose field count differs from the batch size, is
+// a truncated stream, never a guess. A field that is not an absolute path is
 // no resolution.
 func resolveRealPathsParse(out []byte, batch []string) (map[string]string, error) {
-	fields := bytes.Split(out, []byte{0})
-	if len(fields) == 0 || len(fields[len(fields)-1]) != 0 {
-		fields = append(fields, nil)
+	if len(batch) == 0 {
+		if len(out) != 0 {
+			return nil, fmt.Errorf("scan: the server answered the real path resolution with a truncated stream")
+		}
+		return map[string]string{}, nil
 	}
-	fields = fields[:len(fields)-1]
+	if len(out) == 0 || out[len(out)-1] != 0 {
+		return nil, fmt.Errorf("scan: the server answered the real path resolution with a truncated stream")
+	}
+	fields := bytes.Split(out[:len(out)-1], []byte{0})
 	if len(fields) != len(batch) {
 		return nil, fmt.Errorf("scan: the server answered the real path resolution with a truncated stream")
 	}

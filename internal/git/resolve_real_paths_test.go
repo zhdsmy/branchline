@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -55,6 +56,7 @@ func TestResolveRealPathsLocal(t *testing.T) {
 		plain,
 		filepath.Join(real, "missing"),
 		file,
+		"",
 	}
 	got, err := ResolveRealPaths(context.Background(), &LocalExecutor{Dir: real}, paths)
 	if err != nil {
@@ -76,7 +78,7 @@ func TestResolveRealPathsLocal(t *testing.T) {
 			t.Fatalf("real path of %q = %q, want %q", p, got[p], w)
 		}
 	}
-	for _, p := range []string{filepath.Join(real, "missing"), file} {
+	for _, p := range []string{filepath.Join(real, "missing"), file, ""} {
 		if _, ok := got[p]; ok {
 			t.Fatalf("unresolvable path %q resolved to %q", p, got[p])
 		}
@@ -99,12 +101,15 @@ func TestResolveRealPathsLocal(t *testing.T) {
 // The fake ssh runs the remote command on this machine, so the resolution's
 // tilde and relative inputs are checked against a controlled home: ~ and
 // ~/folder come out at their physical spelling under it, a relative folder
-// resolves as under the login directory the way a scan reads it, and a
-// relative name starting with a dash is never read as a cd option.
+// resolves as under the login directory the way a scan reads it, dash-led
+// names (including "-" and "-P") are never read as cd options, an empty path
+// is left unresolved instead of resolving to HOME, and CDPATH in the
+// environment never interferes with the output stream.
 func TestResolveRealPathsTildeSSH(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	for _, rel := range []string{"subdir", "-leading", "plain/inner"} {
+	t.Setenv("CDPATH", home)
+	for _, rel := range []string{"subdir", "-leading", "-P", "-", "plain/inner"} {
 		if err := os.MkdirAll(filepath.Join(home, filepath.FromSlash(rel)), 0o755); err != nil {
 			t.Fatalf("mkdir %s: %v", rel, err)
 		}
@@ -115,7 +120,7 @@ func TestResolveRealPathsTildeSSH(t *testing.T) {
 	}
 
 	ex := repoScanFakeSSH(t, "/")
-	paths := []string{"~", "~/subdir", "-leading", "plain/inner", "~/missing"}
+	paths := []string{"~", "~/subdir", "-leading", "-P", "-", "plain/inner", "~/missing", ""}
 	got, err := ResolveRealPaths(context.Background(), ex, paths)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -124,6 +129,8 @@ func TestResolveRealPathsTildeSSH(t *testing.T) {
 		"~":           wantHome,
 		"~/subdir":    filepath.Join(wantHome, "subdir"),
 		"-leading":    filepath.Join(wantHome, "-leading"),
+		"-P":          filepath.Join(wantHome, "-P"),
+		"-":           filepath.Join(wantHome, "-"),
 		"plain/inner": filepath.Join(wantHome, "plain", "inner"),
 	}
 	if len(got) != len(want) {
@@ -134,15 +141,27 @@ func TestResolveRealPathsTildeSSH(t *testing.T) {
 			t.Fatalf("real path of %q = %q, want %q", p, got[p], w)
 		}
 	}
-	if _, ok := got["~/missing"]; ok {
-		t.Fatalf("the missing folder resolved to %q", got["~/missing"])
+	for _, p := range []string{"~/missing", ""} {
+		if _, ok := got[p]; ok {
+			t.Fatalf("unresolvable path %q resolved to %q", p, got[p])
+		}
+	}
+
+	// An input containing only empty strings resolves to nothing, and the
+	// script builder itself never runs cd on an empty path.
+	onlyEmpty, err := ResolveRealPaths(context.Background(), ex, []string{"", ""})
+	if err != nil || len(onlyEmpty) != 0 {
+		t.Fatalf("all-empty SSH input = %+v, err=%v, want empty map and nil error", onlyEmpty, err)
+	}
+	if script := resolveRealPathsScript([]string{""}); strings.Contains(script, "cd ") {
+		t.Fatalf("resolveRealPathsScript([\"\"]) ran cd: %q", script)
 	}
 }
 
 // resolveRealPathsParse reads one batch's answer: NUL-terminated fields in
 // the input's order, empty fields for paths the server could not resolve.
-// An answer with more or fewer fields than the batch asked for is a
-// truncated stream, not a guess.
+// An answer with more or fewer fields than the batch asked for, or missing
+// its trailing NUL terminator, is a truncated stream, not a guess.
 func TestResolveRealPathsParse(t *testing.T) {
 	stream := func(fields ...string) []byte {
 		var b bytes.Buffer
@@ -162,6 +181,12 @@ func TestResolveRealPathsParse(t *testing.T) {
 		t.Fatalf("parsed %+v, want a and c resolved, b missing", got)
 	}
 
+	// All unresolved (all empty NUL-terminated fields) is valid and empty.
+	got, err = resolveRealPathsParse(stream("", "", ""), batch)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("all-empty NUL fields: %+v, err=%v, want empty map", got, err)
+	}
+
 	// Fields that are not absolute are not resolutions.
 	got, err = resolveRealPathsParse(stream("relative/a", "/real/b", "/real/c"), batch)
 	if err != nil {
@@ -171,10 +196,29 @@ func TestResolveRealPathsParse(t *testing.T) {
 		t.Fatalf("parsed %+v, want only b and c", got)
 	}
 
+	// Empty batch requires empty output.
+	got, err = resolveRealPathsParse(nil, nil)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("empty batch: %+v, err=%v, want empty map", got, err)
+	}
+	if _, err := resolveRealPathsParse([]byte{0}, nil); err == nil {
+		t.Fatal("empty batch with trailing NUL parsed")
+	}
+
+	if _, err := resolveRealPathsParse(nil, batch); err == nil {
+		t.Fatal("empty output for non-empty batch parsed")
+	}
 	if _, err := resolveRealPathsParse(stream("/real/a", "/real/b"), batch); err == nil {
 		t.Fatal("a short answer parsed")
 	}
 	if _, err := resolveRealPathsParse(stream("/real/a", "", "/real/c", "/extra"), batch); err == nil {
 		t.Fatal("a long answer parsed")
+	}
+	// Missing trailing NUL on the last field means the stream was cut mid-field.
+	if _, err := resolveRealPathsParse([]byte("/real/a\x00/real/b\x00/real/c"), batch); err == nil {
+		t.Fatal("a stream missing its trailing NUL parsed")
+	}
+	if _, err := resolveRealPathsParse([]byte("/real/a"), []string{"/in/a"}); err == nil {
+		t.Fatal("a single-field stream missing its trailing NUL parsed")
 	}
 }
