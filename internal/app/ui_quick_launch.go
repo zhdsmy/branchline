@@ -217,14 +217,19 @@ func (a *app) chooseQuickLaunch(id string) {
 
 // revealRefInHistory jumps the History page to the commit one of the
 // sidebar's references points at: the sidebar's selection narrows to the
-// reference's row alone, and the commit is located through the shared
-// pending reveal, which grows the loaded history page by page when the
-// commit sits past it. Nothing is checked out and no write runs.
+// reference's row alone, any History sub-view covering the commit list is
+// closed, and the commit is located through the shared pending reveal,
+// which grows the loaded history page by page when the commit sits past
+// it. Nothing is checked out and no write runs.
 func (a *app) revealRefInHistory(key sidebarPickKey, hash string) {
 	if hash == "" {
 		return
 	}
 	a.selectOnlySidebarRef(key)
+	a.closeHistorySearch()
+	if a.fileInspectorActive(pageHistory) {
+		a.closeFileInspector()
+	}
 	a.open(route{page: pageHistory})
 	a.pendingHistoryReveal(hash)
 }

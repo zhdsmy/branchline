@@ -237,6 +237,12 @@ func TestQuickLaunchRemoteBranchReveal(t *testing.T) {
 	// A branch the remote alone holds: pushed, then deleted locally.
 	repo.Git("push", "origin", first+":refs/heads/remote-only")
 	repo.Git("fetch", "origin")
+	// Ensure symbolic origin/HEAD is present regardless of Git version so
+	// the check below proves it is genuinely excluded.
+	repo.Git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	if got := strings.TrimSpace(repo.Git("symbolic-ref", "refs/remotes/origin/HEAD")); got != "refs/remotes/origin/main" {
+		t.Fatalf("fixture: origin/HEAD = %q, want refs/remotes/origin/main", got)
+	}
 	second := repo.CommitFile("b.txt", "two\n", "second commit")
 
 	h := newTestApp(t)
@@ -307,6 +313,11 @@ func TestQuickLaunchBranchRevealAcrossPages(t *testing.T) {
 	h.ui.Frame()
 	if got := len(h.app.session.Snapshot().Commits); got != 3 || !h.app.session.Snapshot().More {
 		t.Fatalf("first page = %d commits (More=%v), want 3 (More=true)", got, h.app.session.Snapshot().More)
+	}
+	for _, cm := range h.app.session.Snapshot().Commits {
+		if cm.Hash == target {
+			t.Fatal("target commit unexpectedly in the first page: the test proves nothing")
+		}
 	}
 
 	openQuickLaunchThroughMenu(t, h, rig)
@@ -540,24 +551,31 @@ func TestQuickLaunchItemsCachedPerChange(t *testing.T) {
 	h.ui.Frame()
 }
 
-// The item IDs of every cached row are nonempty and unique: the palette
-// itself panics on a violation, and this assertion names the row at fault.
+// The item IDs of every cached row are nonempty and unique even when two
+// repositories share a display name and a local branch shares its short name
+// with a remote-tracking branch: the palette itself panics on a violation,
+// and this assertion names the row at fault.
 func TestQuickLaunchItemIDsUnique(t *testing.T) {
 	repo := newGitRepo(t, "ql-ids")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
 	repo.AddBareRemote("origin")
 	repo.CreateBranch("feature/x")
-	repo.CreateBranch("feature-y")
+	repo.CreateBranch("origin/feature/x")
+	repo.CreateBranch("ql-ids")
 	repo.Git("push", "origin", "feature/x:refs/heads/feature/x")
 	repo.Git("fetch", "origin")
 
-	h := newTestApp(t)
+	dupNameRepo := newGitRepo(t, "ql-ids")
+	dupNameRepo.CommitFile("b.txt", "two\n", "other repo commit")
+
+	h := newTestApp(t, repo.StoreRepo(), dupNameRepo.StoreRepo())
 	rig := installMenuBar(h)
 	openHistoryPage(t, h, repo.StoreRepo())
 
 	openQuickLaunchThroughMenu(t, h, rig)
 	st := quickLaunchStateOf(h)
 	seen := map[string]bool{}
+	repoCount := 0
 	for _, it := range st.items {
 		if it.ID == "" {
 			t.Fatalf("item %q has an empty ID", it.Title)
@@ -566,9 +584,236 @@ func TestQuickLaunchItemIDsUnique(t *testing.T) {
 			t.Fatalf("duplicate item ID %q", it.ID)
 		}
 		seen[it.ID] = true
+		if strings.HasPrefix(it.ID, "repo:") && it.Title == "ql-ids" {
+			repoCount++
+		}
 	}
-	if len(seen) < 3 {
-		t.Fatalf("only %d items; expected repositories, branches and remote branches: %q", len(seen), quickLaunchTitles(st.items))
+	if repoCount != 2 {
+		t.Fatalf("repositories named ql-ids = %d, want 2; items=%q", repoCount, quickLaunchTitles(st.items))
+	}
+	if !seen["branch:refs/heads/origin/feature/x"] || !seen["remote:refs/remotes/origin/feature/x"] {
+		t.Fatalf("same-named local and remote branches missing from %v", seen)
+	}
+	if !seen["branch:refs/heads/ql-ids"] {
+		t.Fatalf("branch sharing repository name missing from %v", seen)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+}
+
+// Choosing a branch from Quick Launch reaches the History commit graph even
+// when starting on Local Changes or while the History Search view is open.
+func TestQuickLaunchBranchRevealFromChangesAndSearch(t *testing.T) {
+	repo := newGitRepo(t, "ql-from-views")
+	first := repo.CommitFile("a.txt", "one\n", "first commit")
+	repo.CreateBranch("older-branch")
+	second := repo.CommitFile("b.txt", "two\n", "second commit")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if h.app.route.page != pageChanges {
+		t.Fatalf("fixture: initial page = %v, want Local Changes", h.app.route.page)
+	}
+
+	// From Local Changes, choosing a branch switches to History and reveals it.
+	openQuickLaunchThroughMenu(t, h, rig)
+	chooseQuickLaunchQuery(t, h, "older-branch")
+	h.drain()
+	h.drain()
+	if h.app.route.page != pageHistory {
+		t.Fatalf("page = %v after choosing a branch from Local Changes, want History", h.app.route.page)
+	}
+	if h.app.historyView.sel != first {
+		t.Fatalf("history selection = %q, want %q", h.app.historyView.sel, first)
+	}
+
+	// Open History Search on top of the graph, then pick main from Quick
+	// Launch: Search closes and the graph reveals main's tip commit.
+	openSearchView(t, h)
+	if !h.app.isHistorySearchOpen() {
+		t.Fatal("fixture: History Search did not open")
+	}
+	openQuickLaunchThroughMenu(t, h, rig)
+	chooseQuickLaunchQuery(t, h, "main")
+	h.drain()
+	h.drain()
+	if h.app.isHistorySearchOpen() {
+		t.Fatal("History Search stayed open after choosing a branch in Quick Launch")
+	}
+	if h.app.historyView.sel != second {
+		t.Fatalf("history selection = %q after dismissing Search, want %q", h.app.historyView.sel, second)
+	}
+	pick := h.app.refsView.pick
+	if len(pick) != 1 || !pick[localBranchPickKey("main")] {
+		t.Fatalf("sidebar selection = %+v, want only main", pick)
+	}
+
+	// Open File History from the selected commit's changed file, then pick
+	// older-branch from Quick Launch: the inspector closes and the graph
+	// reveals older-branch's commit.
+	chooseFileMenuItem(t, h, fileRowLabel("b.txt"), "File History…")
+	h.drain()
+	if !h.app.fileInspectorActive(pageHistory) {
+		t.Fatal("fixture: History File Inspector did not open")
+	}
+	openQuickLaunchThroughMenu(t, h, rig)
+	chooseQuickLaunchQuery(t, h, "older-branch")
+	h.drain()
+	h.drain()
+	if h.app.fileInspectorActive(pageHistory) {
+		t.Fatal("History File Inspector stayed open after choosing a branch in Quick Launch")
+	}
+	if h.app.historyView.sel != first {
+		t.Fatalf("history selection = %q after dismissing File Inspector, want %q", h.app.historyView.sel, first)
+	}
+}
+
+// The cache does not build while closed, and rebuilds on every input change
+// that affects the palette: branch deletion, sidebar local/remote sort order
+// changes, remote list updates, and repository switches.
+func TestQuickLaunchCacheInvalidatesOnChanges(t *testing.T) {
+	alpha := newGitRepo(t, "ql-inv-alpha")
+	alpha.CommitFile("a.txt", "one\n", "initial commit")
+	alpha.AddBareRemote("origin")
+	alpha.CreateBranch("alpha-br")
+	alpha.CreateBranch("zeta-br")
+	alpha.Git("push", "origin", "alpha-br:refs/heads/alpha-br")
+	alpha.Git("push", "origin", "zeta-br:refs/heads/zeta-br")
+	alpha.Git("fetch", "origin")
+
+	beta := newGitRepo(t, "ql-inv-beta")
+	beta.CommitFile("b.txt", "two\n", "beta commit")
+	beta.CreateBranch("beta-only")
+
+	h := newTestApp(t, alpha.StoreRepo(), beta.StoreRepo())
+	rig := installMenuBar(h)
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+
+	// Closed palette never builds items even across frames.
+	st := quickLaunchStateOf(h)
+	for i := 0; i < 3; i++ {
+		h.ui.Frame()
+	}
+	if st.builds != 0 {
+		t.Fatalf("closed palette built items %d time(s), want 0", st.builds)
+	}
+
+	branchTitles := func(prefix string) []string {
+		var out []string
+		for _, it := range st.items {
+			if strings.HasPrefix(it.ID, prefix) {
+				out = append(out, it.Title)
+			}
+		}
+		return out
+	}
+
+	// Open once to seed cache.
+	openQuickLaunchThroughMenu(t, h, rig)
+	builds := st.builds
+	if builds != 1 {
+		t.Fatalf("initial open builds = %d, want 1", builds)
+	}
+
+	// Deleting a local branch and refreshing rebuilds once and drops it.
+	alpha.Git("branch", "-D", "zeta-br")
+	h.app.session.Reload()
+	h.drain()
+	h.ui.Frame()
+	if st.builds != builds+1 {
+		t.Fatalf("deleting a branch rebuilt %d time(s), want 1", st.builds-builds)
+	}
+	builds = st.builds
+	for _, it := range st.items {
+		if it.ID == "branch:refs/heads/zeta-br" {
+			t.Fatal("deleted branch zeta-br still present in palette")
+		}
+	}
+
+	// Close palette: changing sidebar sort while closed must not build until
+	// reopened, and reopening must reflect the new local and remote orders.
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	alpha.CreateBranch("zeta-br")
+	h.app.session.Reload()
+	h.drain()
+	openSectionMenu(t, h, "Branches")
+	chooseSortOption(t, h, "Alphabetically")
+	openSectionMenu(t, h, "Remotes")
+	chooseSortOption(t, h, "Alphabetically backward, folders on top")
+	h.ui.Frame()
+	if st.builds != builds {
+		t.Fatalf("changes while palette closed built %d time(s), want 0", st.builds-builds)
+	}
+
+	openQuickLaunchThroughMenu(t, h, rig)
+	if st.builds != builds+1 {
+		t.Fatalf("reopening after sort change rebuilt %d time(s), want 1", st.builds-builds)
+	}
+	builds = st.builds
+	gotLocal := branchTitles("branch:")
+	wantLocal := []string{"alpha-br", "main", "zeta-br"}
+	if strings.Join(gotLocal, ",") != strings.Join(wantLocal, ",") {
+		t.Fatalf("local branch order = %q, want %q", gotLocal, wantLocal)
+	}
+	gotRemote := branchTitles("remote:")
+	wantRemote := []string{"origin/zeta-br", "origin/main", "origin/alpha-br"}
+	if strings.Join(gotRemote, ",") != strings.Join(wantRemote, ",") {
+		t.Fatalf("remote branch order = %q, want %q", gotRemote, wantRemote)
+	}
+
+	// Adding a second remote and fetching rebuilds once and lists its branch.
+	alpha.AddBareRemote("upstream")
+	alpha.Git("push", "upstream", "alpha-br:refs/heads/up-only")
+	alpha.Git("fetch", "upstream")
+	h.app.session.Reload()
+	h.drain()
+	h.ui.Frame()
+	if st.builds != builds+1 {
+		t.Fatalf("adding a remote rebuilt %d time(s), want 1", st.builds-builds)
+	}
+	builds = st.builds
+	foundUp := false
+	for _, it := range st.items {
+		if it.ID == "remote:refs/remotes/upstream/up-only" {
+			foundUp = true
+		}
+	}
+	if !foundUp {
+		t.Fatalf("upstream/up-only missing after remote list change; items=%q", quickLaunchTitles(st.items))
+	}
+
+	// Switching repository via Quick Launch rebuilds on next open with the
+	// new repository disabled and its own branches listed.
+	chooseQuickLaunchQuery(t, h, "ql-inv-beta")
+	h.drain()
+	if st.builds != builds {
+		t.Fatalf("switching repo while closed rebuilt %d time(s), want 0", st.builds-builds)
+	}
+	openQuickLaunchThroughMenu(t, h, rig)
+	if st.builds != builds+1 {
+		t.Fatalf("opening after repo switch rebuilt %d time(s), want 1", st.builds-builds)
+	}
+	foundBetaBranch := false
+	betaDisabled := false
+	alphaDisabled := false
+	for _, it := range st.items {
+		if it.ID == "branch:refs/heads/beta-only" {
+			foundBetaBranch = true
+		}
+		if strings.HasPrefix(it.ID, "repo:") && it.Title == "ql-inv-beta" {
+			betaDisabled = it.Disabled
+		}
+		if strings.HasPrefix(it.ID, "repo:") && it.Title == "ql-inv-alpha" {
+			alphaDisabled = it.Disabled
+		}
+	}
+	if !foundBetaBranch || !betaDisabled || alphaDisabled {
+		t.Fatalf("after repo switch: betaBranch=%v betaDisabled=%v alphaDisabled=%v; items=%q",
+			foundBetaBranch, betaDisabled, alphaDisabled, quickLaunchTitles(st.items))
 	}
 	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()
