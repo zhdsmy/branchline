@@ -27,6 +27,8 @@ type fakeSecretStore struct {
 	deletes   []string
 	saveErr   error
 	deleteErr error
+	onFind    func()
+	onSave    func()
 }
 
 func newFakeSecretStore() *fakeSecretStore {
@@ -35,12 +37,22 @@ func newFakeSecretStore() *fakeSecretStore {
 
 func (f *fakeSecretStore) Find(account string) (string, bool) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	v, ok := f.items[account]
+	hook := f.onFind
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	return v, ok
 }
 
 func (f *fakeSecretStore) Save(account, secret string) error {
+	f.mu.Lock()
+	hook := f.onSave
+	f.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.saveErr != nil {
@@ -76,8 +88,7 @@ func (f *fakeSecretStore) deleted() []string {
 
 // installToken arms the app with the fake keychain, the host the credential
 // binds, and — when token is not empty — the keychain item and the saved
-// marker, then runs the startup load and drains it. An empty token leaves
-// the keychain empty: the startup load then clears the marker.
+// marker, then runs the startup load and drains it.
 func installToken(t *testing.T, h *testHarness, fake *fakeSecretStore, hostURL, token string) {
 	t.Helper()
 	h.app.secrets = fake
@@ -245,7 +256,7 @@ func TestGitHubTokenKeychainErrors(t *testing.T) {
 	t.Run("save", func(t *testing.T) {
 		h := newTestApp(t)
 		fake := newFakeSecretStore()
-		fake.saveErr = errors.New("keychain: the item cannot go in")
+		fake.saveErr = errors.New("keychain: the item cannot go in (" + githubTestToken + ")")
 		h.app.secrets = fake
 		h.app.githubHostURL = "https://github.com"
 		h.app.loadGitHubToken()
@@ -278,7 +289,7 @@ func TestGitHubTokenKeychainErrors(t *testing.T) {
 		h := newTestApp(t)
 		fake := newFakeSecretStore()
 		installToken(t, h, fake, "https://github.com", githubTestToken)
-		fake.deleteErr = errors.New("keychain: the item cannot go out")
+		fake.deleteErr = errors.New("keychain: the item cannot go out (" + githubTestToken + ")")
 
 		tt := openGitTokenSection(t, h)
 		if err := tt.Click("Remove Token"); err != nil {
@@ -288,6 +299,11 @@ func TestGitHubTokenKeychainErrors(t *testing.T) {
 
 		if !tt.HasText("Could not remove the token from the keychain:") {
 			t.Fatalf("no remove error on the page; texts=%q", tt.Texts())
+		}
+		for _, text := range tt.Texts() {
+			if strings.Contains(text, githubTestToken) || strings.Contains(text, "ghp_0000") {
+				t.Fatalf("the remove error text carries token bytes: %q", text)
+			}
 		}
 		if !h.store.Settings().GitHubToken {
 			t.Fatal("the marker flipped although the keychain delete failed")
@@ -320,8 +336,9 @@ func TestGitHubTokenKeychainUnavailable(t *testing.T) {
 
 // At startup the token comes back from the keychain when the marker says it
 // was saved: the first sync operation of a local repository binds it. When
-// the keychain no longer holds it — the user deleted it in Keychain Access —
-// the marker clears instead.
+// the keychain read fails — for example while locked or after the user
+// cancelled a keychain prompt — the marker stays on, this run binds no
+// token, and a subsequent startup load binds it once readable.
 func TestGitHubTokenStartupLoad(t *testing.T) {
 	t.Run("found", func(t *testing.T) {
 		repo := newGitRepo(t, "token-startup")
@@ -353,10 +370,14 @@ func TestGitHubTokenStartupLoad(t *testing.T) {
 		}
 	})
 
-	t.Run("missing clears the marker", func(t *testing.T) {
+	t.Run("read failure keeps the marker and retries next load", func(t *testing.T) {
+		repo := newGitRepo(t, "token-retry")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
 		h := newTestApp(t)
+		closeSync(t, h)
 		fake := newFakeSecretStore()
-		// The marker says a token was saved, but the keychain lost it.
+		// The marker says a token was saved, but Find fails on the first read
+		// (for example, the login keychain was locked).
 		h.app.secrets = fake
 		h.app.githubHostURL = "https://github.com"
 		s := h.store.Settings()
@@ -367,13 +388,111 @@ func TestGitHubTokenStartupLoad(t *testing.T) {
 		h.app.loadGitHubToken()
 		h.drain()
 
-		if h.store.Settings().GitHubToken {
-			t.Fatal("the marker survived although the keychain lost the token")
+		if !h.store.Settings().GitHubToken {
+			t.Fatal("the marker cleared on a failed startup keychain read")
 		}
 		if got := h.app.githubToken; got != "" {
-			t.Fatalf("token in memory = %q, want empty", got)
+			t.Fatalf("token in memory after failed read = %q, want empty", got)
+		}
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+		unbound, _ := h.app.syncRepo()
+		if got := unbound.Exec.(*git.LocalExecutor).Credentials; len(got) != 0 {
+			t.Fatalf("credentials after failed read = %+v, want empty", got)
+		}
+
+		// Once the keychain becomes readable, the next load picks up the token
+		// and binds it for sync operations.
+		if err := fake.Save(githubTokenAccount, githubTestToken); err != nil {
+			t.Fatalf("seed fake keychain for retry: %v", err)
+		}
+		h.app.loadGitHubToken()
+		h.drain()
+
+		if got := h.app.githubToken; got != githubTestToken {
+			t.Fatalf("token in memory after retry = %q, want the keychain token", got)
+		}
+		bound, _ := h.app.syncRepo()
+		ex := bound.Exec.(*git.LocalExecutor)
+		if len(ex.Credentials) != 1 || ex.Credentials[0].Password != githubTestToken {
+			t.Fatalf("credentials after retry = %+v, want the host binding", ex.Credentials)
 		}
 	})
+}
+
+// A stale startup read that finishes after the user saved a newer token
+// through Settings → Git is discarded by githubTokenGen and never overwrites
+// the newly saved token. While the save is in flight, Save Token stays disabled.
+func TestGitHubTokenGenerationProtection(t *testing.T) {
+	oldToken := "ghp_" + strings.Repeat("1", 36)
+	newToken := "ghp_" + strings.Repeat("2", 36)
+
+	h := newTestApp(t)
+	fake := newFakeSecretStore()
+	if err := fake.Save(githubTokenAccount, oldToken); err != nil {
+		t.Fatalf("seed old token: %v", err)
+	}
+	fake.mu.Lock()
+	fake.saves = nil
+	fake.mu.Unlock()
+	s := h.store.Settings()
+	s.GitHubToken = true
+	if err := h.store.SetSettings(s); err != nil {
+		t.Fatalf("seed token marker: %v", err)
+	}
+	h.app.secrets = fake
+	h.app.githubHostURL = "https://github.com"
+
+	tt := openGitTokenSection(t, h)
+
+	// Start the startup read and pause it inside Find, before Save runs.
+	findStarted := make(chan struct{})
+	findRelease := make(chan struct{})
+	saveStarted := make(chan struct{})
+	saveRelease := make(chan struct{})
+	fake.mu.Lock()
+	fake.onFind = func() {
+		close(findStarted)
+		<-findRelease
+	}
+	fake.onSave = func() {
+		close(saveStarted)
+		<-saveRelease
+	}
+	fake.mu.Unlock()
+
+	h.app.loadGitHubToken()
+	<-findStarted
+
+	// While Find is still blocked, save a newer token through the Git page.
+	typeInSettingsField(t, tt, "GitHub personal access token", newToken)
+	if err := tt.Click("Save Token"); err != nil {
+		t.Fatalf("click Save Token: %v; texts=%q", err, tt.Texts())
+	}
+	<-saveStarted
+	tt.Frame()
+	if btn, ok := tt.AccessByRole(ui.RoleButton, "Save Token"); !ok || !btn.Disabled {
+		t.Fatalf("Save Token button disabled=%v ok=%v while save is in flight, want disabled", btn.Disabled, ok)
+	}
+
+	// Complete Save first and apply its UI callback so githubToken holds newToken.
+	close(saveRelease)
+	h.queue.RunNext(t)
+	tt.Frame()
+	if got := h.app.githubToken; got != newToken {
+		t.Fatalf("token after save = %q, want %q", got, newToken)
+	}
+
+	// Now let the earlier startup Find return oldToken and drain its stale post.
+	close(findRelease)
+	drainSettings(t, h, tt)
+
+	if got := h.app.githubToken; got != newToken {
+		t.Fatalf("stale startup load overwrote token with %q, want %q", got, newToken)
+	}
+	if !tt.HasText("A token is saved.") {
+		t.Fatalf("saved section lost after stale load; texts=%q", tt.Texts())
+	}
 }
 
 // The credential binds only where it belongs: a local repository's sync
@@ -447,6 +566,41 @@ func TestGitHubTokenCredentialAttachment(t *testing.T) {
 	if got := plain.Exec.(*git.LocalExecutor).Credentials; len(got) != 0 {
 		t.Fatalf("credentials without a token = %+v", got)
 	}
+
+	// Without a keychain (secrets == nil), nothing binds even if githubToken
+	// is somehow populated.
+	h.app.githubToken = token
+	h.app.secrets = nil
+	if got := h.app.tokenCredentials(); len(got) != 0 {
+		t.Fatalf("credentials with nil secrets = %+v, want empty", got)
+	}
+
+	// An opened SSH repository never receives credentials through syncRepo or
+	// silentSyncRepo even while a token is loaded in memory.
+	hSSH := newTestApp(t)
+	closeSync(t, hSSH)
+	installToken(t, hSSH, newFakeSecretStore(), "https://github.com", token)
+	hSSH.app.openRepoFn = func(store.Repo) *git.Repo {
+		return git.New(&git.SSHExecutor{Host: "devbox", Dir: "/srv/repo", SSH: "/usr/bin/false"})
+	}
+	hSSH.openRepo(store.Repo{Kind: store.SSH, Host: "devbox", Path: "/srv/repo", Name: "sshrepo"})
+	hSSH.drain()
+	for _, tc := range []struct {
+		name string
+		pick func() (*git.Repo, uint64)
+	}{
+		{"syncRepo", hSSH.app.syncRepo},
+		{"silentSyncRepo", hSSH.app.silentSyncRepo},
+	} {
+		bound, _ := tc.pick()
+		ex, ok := bound.Exec.(*git.SSHExecutor)
+		if !ok {
+			t.Fatalf("SSH %s executor is %T", tc.name, bound.Exec)
+		}
+		if len(ex.Credentials) != 0 {
+			t.Fatalf("SSH %s credentials = %+v, want empty", tc.name, ex.Credentials)
+		}
+	}
 }
 
 // A fetch through the toolbar of a repository whose HTTPS remote needs Basic
@@ -492,6 +646,19 @@ func TestGitHubTokenFetchEndToEndHTTP(t *testing.T) {
 		}
 		if h.ui.HasText("The remote host requires") {
 			t.Fatalf("an askpass dialog appeared although the token answers; texts=%q", h.ui.Texts())
+		}
+		for _, entry := range h.app.session.activity.entries {
+			if strings.Contains(entry.label, githubTestToken) || strings.Contains(entry.err, githubTestToken) {
+				t.Fatalf("activity entry leaked token: label=%q err=%q", entry.label, entry.err)
+			}
+			recs, _ := entry.commands()
+			for _, rec := range recs {
+				for _, field := range []string{rec.Command, strings.Join(rec.Args, " "), rec.Stdout, rec.Stderr} {
+					if strings.Contains(field, githubTestToken) || strings.Contains(field, "ghp_0000") {
+						t.Fatalf("activity command log leaked token in %q", field)
+					}
+				}
+			}
 		}
 	})
 

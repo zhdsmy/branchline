@@ -45,7 +45,7 @@ func githubTokenStateOf(a *app) *githubTokenUIState {
 // or the removal went through. It is read on the UI thread where
 // a.githubToken lives; the operations capture the slice before spawning.
 func (a *app) tokenCredentials() []git.Credential {
-	if a.githubToken == "" {
+	if a.secrets == nil || a.githubToken == "" {
 		return nil
 	}
 	return []git.Credential{{
@@ -58,9 +58,10 @@ func (a *app) tokenCredentials() []git.Credential {
 // loadGitHubToken is the startup read of the token: when the settings say
 // one was saved and the keychain is there, the read runs in the background —
 // the keychain must never answer on the UI thread — and the token lands in
-// memory through the UI queue. A keychain that no longer holds it clears the
-// marker instead: the user deleted it in Keychain Access. The generation
-// drops a completion a save or a remove overtook.
+// memory through the UI queue. SecretStore.Find does not separate a locked
+// or cancelled keychain from a deleted item, so a failed read leaves the
+// marker untouched and this run unbound, letting the next launch try again.
+// The generation drops a completion a save or a remove overtook.
 func (a *app) loadGitHubToken() {
 	if a.secrets == nil || a.store == nil || !a.store.Settings().GitHubToken {
 		return
@@ -76,13 +77,11 @@ func (a *app) loadGitHubToken() {
 			}
 			if ok && token != "" {
 				a.githubToken = token
-				return
+			} else {
+				a.githubToken = ""
 			}
-			a.githubToken = ""
-			s := a.store.Settings()
-			if s.GitHubToken {
-				s.GitHubToken = false
-				_ = a.store.SetSettings(s)
+			if a.settingsWin != nil {
+				a.settingsWin.Invalidate()
 			}
 		})
 	})
@@ -140,6 +139,9 @@ func (a *app) saveGitHubToken() {
 				return
 			}
 			st.busy = false
+			if a.settingsWin != nil {
+				defer a.settingsWin.Invalidate()
+			}
 			if err != nil {
 				st.err = "Could not save the token to the keychain: " + git.RedactText(err.Error())
 				return
@@ -174,6 +176,9 @@ func (a *app) removeGitHubToken() {
 				return
 			}
 			st.busy = false
+			if a.settingsWin != nil {
+				defer a.settingsWin.Invalidate()
+			}
 			if err != nil {
 				st.err = "Could not remove the token from the keychain: " + git.RedactText(err.Error())
 				return

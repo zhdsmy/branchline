@@ -29,7 +29,7 @@ func (c Credential) remoteURL() *url.URL {
 		return nil
 	}
 	u.User = nil
-	if u.Path == "/" {
+	if strings.Trim(u.Path, "/") == "" {
 		u.Path = ""
 	}
 	return u

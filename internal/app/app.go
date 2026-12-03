@@ -338,7 +338,6 @@ func Run() error {
 		s, notice := openUserStore()
 		a := newApp(s)
 		a.secrets = &git.Keychain{}
-		a.loadGitHubToken()
 		if notice != "" {
 			a.toast = notice
 		}
@@ -361,6 +360,7 @@ func Run() error {
 		mainApp = a
 		a.dockMenuSink = mygo.App.Dock.SetMenu
 		mygo.App.OnQuit(a.closeSyncUI)
+		a.loadGitHubToken()
 		startAutoRefresh(a)
 		a.openStartupRepo()
 	})
