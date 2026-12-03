@@ -248,7 +248,7 @@ func TestRepoSettingsPartialSaveKeepsWrittenParts(t *testing.T) {
 	repo.CommitFile("a.txt", "one\n", "initial commit")
 	repo.Git("config", "--unset", "user.email")
 
-	h := openChangesHarness(t, repo)
+	h, cmdLog := openLoggedRepoSettingsHarness(t, repo)
 	openRepoSettingsThroughMenu(t, h)
 	h.drain()
 
@@ -273,21 +273,30 @@ func TestRepoSettingsPartialSaveKeepsWrittenParts(t *testing.T) {
 	if !h.ui.HasText("Issue tracker") || !h.ui.HasText("changed since they were read") {
 		t.Fatalf("the issue tracker error is missing; texts=%q", h.ui.Texts())
 	}
-	// The identity part succeeded and stays written.
+	// The identity part succeeded and stays written — exactly once.
 	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.email")); got != "partial@example.com" {
 		t.Fatalf("user.email = %q, want the written partial@example.com", got)
 	}
+	// The count includes the filter lookups the load miscounts as writes;
+	// what matters is that it does not move on the second save.
+	writesAfterFirst := countConfigWrites(cmdLog)
 
 	// Saving again: the identity must not fail as changed — it counts as
-	// applied since it was written.
+	// applied since it was written — and it is not written a second time.
 	mustClick(t, h, "Save Repository Settings")
 	h.drain()
 	if !repoSettingsUI(h.app).open {
 		t.Fatal("the dialog closed although the rules write still fails")
 	}
 	texts := strings.Join(h.ui.Texts(), "\n")
-	if strings.Contains(texts, "Commit identity") {
+	if strings.Contains(texts, "Commit identity") || strings.Contains(texts, "identity changed since it was read") {
 		t.Fatalf("the second save reported the identity again; texts=%q", h.ui.Texts())
+	}
+	if !strings.Contains(texts, "Issue tracker") {
+		t.Fatalf("the second save lost the issue tracker error; texts=%q", h.ui.Texts())
+	}
+	if got := countConfigWrites(cmdLog); got != writesAfterFirst {
+		t.Fatalf("the second save rewrote the identity: %d writes, want the unchanged %d", got, writesAfterFirst)
 	}
 }
 
