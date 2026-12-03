@@ -29,6 +29,11 @@ const (
 
 const fileHistoryPageSize = 100
 
+// fileHistoryListNearEnd is how many rows before the end of the file's
+// commit list count as near it for automatic loading: the page is 100 rows,
+// so the read starts as the user enters the last pageful.
+const fileHistoryListNearEnd = 100
+
 // fileBlameBatchWindow is the longest the streaming blame read collects
 // hunks before another batch goes to the UI: attribution fills in steps of
 // at most one batch per window instead of one post per hunk.
@@ -627,6 +632,19 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 		return "File Commit " + cm.Short() + " " + cm.Subject
 	}
 	st.histList.Selected = &st.histSel
+	// The user scrolling near the end of the loaded commits grows the walk
+	// by one page, under the same conditions the Load More row shows and
+	// enables its button: the list holds every commit the walk allowed, and
+	// no read is in flight. A miss queues nothing; reaching the end again
+	// once the read landed fires again. As with the History page's list,
+	// EndReached answers the user's scrolling only.
+	st.histList.NearEnd = fileHistoryListNearEnd
+	st.histList.EndReached = func(int) {
+		if len(st.histCommits) >= st.histLimit && !st.histLoading {
+			st.histLimit += fileHistoryPageSize
+			a.startFileHistoryLogLoad()
+		}
+	}
 
 	ui.Column(c.Key("file-history-list")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		listTheme := *c.Theme()
