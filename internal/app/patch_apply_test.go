@@ -828,7 +828,7 @@ func TestPatchApplyDialogGatesMenuBar(t *testing.T) {
 
 	escapeCloses(t, h, func() bool { return !patchApplyUI(h.app).open })
 	after := menuGateStates(rig)
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		if after[id] != baseline[id] {
 			t.Errorf("item %q enabled = %v after the dialog closed, want the pre-dialog state %v", id, after[id], baseline[id])
 		}

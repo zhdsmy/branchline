@@ -15,16 +15,21 @@ import (
 // directly: MenuItem.SetEnabled would post a native menu update into an
 // event loop a headless test never runs, while the item's own template field
 // is exactly what production ends up changing, so IsEnabled stays honest.
+// managedIDs is the managed set read out of the app's enabled-state table
+// once: the table's keys do not depend on the repository or dialog state,
+// so the rig can hand every test the exact set the product code manages.
 type menuBarRig struct {
-	menu    *mygo.Menu
-	applied map[string]int
-	states  map[string]bool
+	menu       *mygo.Menu
+	managedIDs []string
+	applied    map[string]int
+	states     map[string]bool
 }
 
 func installMenuBar(h *testHarness) *menuBarRig {
 	rig := &menuBarRig{
-		applied: map[string]int{},
-		states:  map[string]bool{},
+		managedIDs: managedMenuIDs(h.app),
+		applied:    map[string]int{},
+		states:     map[string]bool{},
 	}
 	rig.menu = appMenuBar(func() *app { return h.app })
 	h.app.menubar = rig.menu
