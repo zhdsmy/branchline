@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -391,4 +392,143 @@ func scanScript(dir string, maxDepth, maxRepos, maxFolders int) string {
 		"if [ \"$scan_stop\" = 1 ]; then printf '1\\000'; else printf '0\\000'; fi; " +
 		"exit 0")
 	return b.String()
+}
+
+// resolveRealPathsMaxPerCommand is how many paths one remote resolution
+// command carries. The paths travel in the command itself, so a batch stays
+// small enough for every server's command length limit, and a longer list
+// resolves over several commands on the one connection.
+const resolveRealPathsMaxPerCommand = 200
+
+// ResolveRealPaths resolves the physical spelling of every path it can: the
+// directory the path names with every symbolic link resolved, the same
+// spelling a scan's real root and git rev-parse answer with. The result
+// maps each input path that resolved to its physical path; a path that does
+// not exist, cannot be read, or is not a directory is left out without
+// error. An empty input runs nothing, locally or on the server.
+//
+// The resolution follows the same rules on this machine and on a server:
+// ~ and ~/ paths are the login's home as the scan's folder rules read them,
+// a relative path is under the home, and the answer of a server is one
+// remote command per batch of paths, never one per path. Canceling ctx ends
+// the work on either side with the context's error.
+func ResolveRealPaths(ctx context.Context, ex Executor, paths []string) (map[string]string, error) {
+	if len(paths) == 0 {
+		return map[string]string{}, nil
+	}
+	switch e := ex.(type) {
+	case *LocalExecutor:
+		return resolveRealPathsLocal(ctx, paths)
+	case *SSHExecutor:
+		return resolveRealPathsSSH(ctx, e, paths)
+	}
+	return nil, fmt.Errorf("scan: cannot resolve paths with executor %T", ex)
+}
+
+// resolveRealPathsLocal resolves the paths on this machine one by one:
+// EvalSymlinks of an existing directory. The links are followed wherever
+// they lead, which is the resolution's whole point — unlike the scan, which
+// never follows links below its root.
+func resolveRealPathsLocal(ctx context.Context, paths []string) (map[string]string, error) {
+	out := make(map[string]string, len(paths))
+	for _, p := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if p == "" {
+			continue
+		}
+		info, err := os.Stat(p)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(p)
+		if err != nil || real == "" {
+			continue
+		}
+		out[p] = real
+	}
+	return out, nil
+}
+
+// resolveRealPathsSSH resolves the paths on the server in one command per
+// batch of resolveRealPathsMaxPerCommand, all on the executor's connection.
+func resolveRealPathsSSH(ctx context.Context, ex *SSHExecutor, paths []string) (map[string]string, error) {
+	out := make(map[string]string, len(paths))
+	for start := 0; start < len(paths); start += resolveRealPathsMaxPerCommand {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		batch := paths[start:min(start+resolveRealPathsMaxPerCommand, len(paths))]
+		raw, err := runScanShell(ctx, ex, resolveRealPathsScript(batch))
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, err
+		}
+		resolved, err := resolveRealPathsParse(raw, batch)
+		if err != nil {
+			return nil, err
+		}
+		for p, real := range resolved {
+			out[p] = real
+		}
+	}
+	return out, nil
+}
+
+// resolveRealPathInput rewrites a path for the server's shell the way the
+// scan's folder prologue reads its starting folder: ~ and ~/ stay for the
+// shell to expand into the login's home, and a path that is neither
+// absolute nor tilde-led is under the home, as the relative folder of an
+// scp-style address is. An empty path stays empty and resolves to nothing.
+func resolveRealPathInput(p string) string {
+	if p == "" || strings.HasPrefix(p, "/") || p == "~" || strings.HasPrefix(p, "~/") {
+		return p
+	}
+	return "~/" + p
+}
+
+// resolveRealPathsScript is the POSIX sh program that resolves one batch on
+// the server. It is written on a single line without "!" like the scan
+// script, and answers one NUL-terminated field per input path in the
+// input's order: the physical working directory after cd -P, or the empty
+// field for a path the server could not resolve. cd -P canonicalizes $PWD
+// in a subshell so a path whose last name is a newline survives (no command
+// substitution to eat it), a shell too old for cd -P answers empty fields
+// instead of failing the batch, and a failed resolution still prints its
+// empty field so the fields never fall out of step with the input.
+func resolveRealPathsScript(paths []string) string {
+	var b strings.Builder
+	for _, p := range paths {
+		q := RemotePath(resolveRealPathInput(p))
+		b.WriteString("(cd -P -- " + q + " 2>/dev/null && printf '%s\\000' \"$PWD\") || printf '\\000'; ")
+	}
+	b.WriteString("exit 0")
+	return b.String()
+}
+
+// resolveRealPathsParse reads one batch's answer: exactly one field per
+// input path, in order. Anything else — a field missing or too many — is a
+// truncated stream, never a guess. A field that is not an absolute path is
+// no resolution.
+func resolveRealPathsParse(out []byte, batch []string) (map[string]string, error) {
+	fields := bytes.Split(out, []byte{0})
+	if len(fields) == 0 || len(fields[len(fields)-1]) != 0 {
+		fields = append(fields, nil)
+	}
+	fields = fields[:len(fields)-1]
+	if len(fields) != len(batch) {
+		return nil, fmt.Errorf("scan: the server answered the real path resolution with a truncated stream")
+	}
+	resolved := make(map[string]string, len(batch))
+	for i, field := range fields {
+		real := string(field)
+		if real == "" || !strings.HasPrefix(real, "/") {
+			continue
+		}
+		resolved[batch[i]] = real
+	}
+	return resolved, nil
 }
