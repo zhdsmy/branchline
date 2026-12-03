@@ -87,18 +87,6 @@ func sidebarSectionEntry(h *testHarness, title string) (sidebarRowEntry, bool) {
 	return sidebarRowEntry{}, false
 }
 
-// sidebarRowKeysByPrefix lists the keys of the row table starting with
-// prefix, in display order.
-func sidebarRowKeysByPrefix(h *testHarness, prefix string) []string {
-	var out []string
-	for _, entry := range h.app.refsView.sidebarRows.rows {
-		if strings.HasPrefix(entry.key, prefix) {
-			out = append(out, entry.key)
-		}
-	}
-	return out
-}
-
 // rowsBacking reports whether a and b are the same row table backing array:
 // the row cache answered a frame with its cached rows instead of rebuilding.
 func rowsBacking[T any](a, b []T) bool {
