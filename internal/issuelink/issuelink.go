@@ -112,7 +112,7 @@ func checkURL(rawURL string) bool {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return false
 	}
-	return u.Host != ""
+	return u.Hostname() != ""
 }
 
 var (
@@ -145,7 +145,7 @@ func Validate(pattern, urlTemplate string) error {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return errScheme
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return errHost
 	}
 	return nil

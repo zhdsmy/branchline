@@ -161,20 +161,27 @@ func TestSplitEscapesGroupText(t *testing.T) {
 // A match whose substituted URL fails the scheme or host check is not a
 // link: its text shows as plain text.
 func TestSplitInvalidSubstitutedURLStaysPlain(t *testing.T) {
-	// The group lands in host position; an empty group leaves no host.
-	rules := compile(t, rule(`#(\d*)`, "https://$1/x"))
-	segs := Split("#", rules)
-	for _, s := range segs {
-		if s.URL != "" {
-			t.Fatalf("empty host still linked: %+v", segs)
+	for _, tc := range []struct {
+		name, regex, url, text string
+	}{
+		{"empty host", `#(\d*)`, "https://$1/x", "#"},
+		{"port-only host", `#(\d+)`, "https://:80/$1", "#42"},
+		{"javascript scheme", `#(\d+)`, "javascript:alert($1)", "#42"},
+		{"file scheme", `#(\d+)`, "file:///tmp/$1", "#42"},
+		{"substituted non-http scheme", `([a-z]+):(\d+)`, "$1://evil.example.com/$2", "ftp:42"},
+	} {
+		rules := compile(t, rule(tc.regex, tc.url))
+		segs := Split(tc.text, rules)
+		var joined strings.Builder
+		for _, s := range segs {
+			joined.WriteString(s.Text)
+			if s.URL != "" {
+				t.Fatalf("%s: invalid URL still linked: %+v", tc.name, segs)
+			}
 		}
-	}
-	var joined strings.Builder
-	for _, s := range segs {
-		joined.WriteString(s.Text)
-	}
-	if joined.String() != "#" {
-		t.Fatalf("plain text = %q, want the original #", joined.String())
+		if joined.String() != tc.text {
+			t.Fatalf("%s: plain text = %q, want %q", tc.name, joined.String(), tc.text)
+		}
 	}
 }
 
@@ -264,6 +271,7 @@ func TestValidate(t *testing.T) {
 		{"ftp scheme with host", `#(\d+)`, "ftp://example.com/x$1"},
 		{"file scheme", `#(\d+)`, "file:///etc/passwd"},
 		{"no host", `#(\d+)`, "https:///issues/$1"},
+		{"port-only host", `#(\d+)`, "https://:80/issues/$1"},
 		{"unparseable", `#(\d+)`, "https://exa mple.com/%zz"},
 		{"scheme substituted away", `#(\d+)`, "$1"},
 	} {

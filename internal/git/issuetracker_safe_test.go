@@ -121,6 +121,27 @@ func TestSharedTrackerRulesReadsAndSkipsSymlink(t *testing.T) {
 	if rules, err := r.SharedTrackerRules(); err != nil || len(rules) != 0 {
 		t.Fatalf("symlinked shared file = %+v, %v; want empty, nil", rules, err)
 	}
+
+	// A non-regular entry (directory) is treated as absent too.
+	if err := os.Remove(filepath.Join(dir, ".issuetracker")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, ".issuetracker"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := r.SharedTrackerRules(); err != nil || len(rules) != 0 {
+		t.Fatalf("directory shared file = %+v, %v; want empty, nil", rules, err)
+	}
+
+	// Includes are never followed when reading .issuetracker.
+	if err := os.Remove(filepath.Join(dir, ".issuetracker")); err != nil {
+		t.Fatal(err)
+	}
+	inc := "[include]\n\tpath = " + target + "\n"
+	writeFileBytes(t, filepath.Join(dir, ".issuetracker"), []byte(inc))
+	if rules, err := r.SharedTrackerRules(); err != nil || len(rules) != 0 {
+		t.Fatalf("included rules leaked from .issuetracker = %+v, %v; want empty, nil", rules, err)
+	}
 }
 
 // SafeSetTrackerRules writes the clone-local file in one replacement:
@@ -427,11 +448,7 @@ func TestSafeSetTrackerRulesRacingEditRefuses(t *testing.T) {
 	// The gate edits the file underneath the write the moment the move is
 	// invoked — inside the window the byte comparison covers — and then lets
 	// the command run.
-	gate := &gateExecutor{
-		inner: &LocalExecutor{Dir: r.Exec.(*LocalExecutor).Dir},
-	}
 	sabotaged := &gateExecutor{inner: &LocalExecutor{Dir: r.Exec.(*LocalExecutor).Dir}}
-	_ = gate
 	sabotaged.failOn = func(args []string) bool {
 		joined := strings.Join(args, " ")
 		if strings.Contains(joined, "mv --") && !strings.Contains(joined, "base64 -d") {
@@ -538,5 +555,235 @@ func TestSafeSetTrackerRulesMidWriteFailureKeepsOriginal(t *testing.T) {
 		if strings.Contains(e.Name(), "branchline-tmp") {
 			t.Fatalf("temporary file left behind: %s", e.Name())
 		}
+	}
+}
+
+// Escaping and section stripping round-trip through real git: backslashes
+// (including trailing ones), quotes, comment markers and leading/trailing
+// whitespace read back verbatim; deprecated [issuetracker.name] and
+// mixed-case headers are stripped; comments ending in a backslash, other
+// sections mentioning issuetracker, and multiline values looking like a
+// header survive byte for byte.
+func TestSafeSetTrackerRulesEscapingAndSectionStripping(t *testing.T) {
+	r, clone := trackerTestRepo(t)
+
+	beforeOther := "# comment mentioning [issuetracker \"fake\"] and ending in \\\n"
+	afterOther := "[other \"issuetracker\"]\n" +
+		"\tissuetracker = yes\n" +
+		"\tmulti = \"hello \\\n" +
+		"# inside quote \\\n" +
+		"[issuetracker \\\"not-a-section\\\"]\"\n"
+	seed := beforeOther +
+		"[issuetracker.legacy]\n" +
+		"\tregex = old1\n" +
+		"\turl = https://old1.example.com/$0\n" +
+		"[IssueTracker \"Mixed\"] # comment ending in \\\n" +
+		"\tregex = old2 # inline comment ending in \\\n" +
+		"\t# comment inside section ending in \\\n" +
+		"\turl = https://old2.example.com/$0\n" +
+		afterOther
+	writeFileBytes(t, clone, []byte(seed))
+
+	expected, err := r.TrackerRulesStrict()
+	if err != nil || len(expected) != 2 {
+		t.Fatalf("seed strict read = %+v, %v; want 2 legacy rules", expected, err)
+	}
+
+	next := []TrackerRule{
+		{Name: `n"a\m#e; [1]`, Regex: `  "a\b#c;d"  `, URL: `  https://x.example.com/a\b#c;d/$1  `},
+		{Name: "trail", Regex: "a\\", URL: "\thttps://y.example.com/\\$1\t"},
+	}
+	if err := r.SafeSetTrackerRules(next, expected, nil); err != nil {
+		t.Fatalf("SafeSetTrackerRules: %v", err)
+	}
+
+	got, err := r.TrackerRulesStrict()
+	if err != nil || len(got) != len(next) {
+		t.Fatalf("strict read back = %+v, %v; want %d rules", got, err, len(next))
+	}
+	for i := range next {
+		if got[i] != next[i] {
+			t.Fatalf("rule %d = %+v, want %+v", i, got[i], next[i])
+		}
+	}
+	lenient, err := r.TrackerRules(false)
+	if err != nil || len(lenient) != len(next) {
+		t.Fatalf("lenient read back = %+v, %v", lenient, err)
+	}
+	for i := range next {
+		if lenient[i] != next[i] {
+			t.Fatalf("lenient rule %d = %+v, want %+v", i, lenient[i], next[i])
+		}
+	}
+
+	// Clearing all rules leaves only the non-issuetracker bytes verbatim.
+	if err := r.SafeSetTrackerRules(nil, got, nil); err != nil {
+		t.Fatalf("clear rules: %v", err)
+	}
+	raw, err := os.ReadFile(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRemaining := beforeOther + afterOther
+	if string(raw) != wantRemaining {
+		t.Fatalf("remaining bytes after clear:\nwant:\n%q\ngot:\n%q", wantRemaining, string(raw))
+	}
+}
+
+// Racing edge cases between temporary file creation and the move: a missing
+// file appearing, an existing empty file vanishing, and a cleanup failure
+// naming the temporary file in the returned error.
+func TestSafeSetTrackerRulesRaceAppearedEmptyAndCleanErr(t *testing.T) {
+	// 1. File absent at read, appears before the move.
+	r1, clone1 := trackerTestRepo(t)
+	race1 := &gateExecutor{
+		inner: &LocalExecutor{Dir: r1.Exec.(*LocalExecutor).Dir},
+		failOn: func(args []string) bool {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "mv --") && !strings.Contains(joined, "base64 -d") {
+				writeFileBytes(t, clone1, []byte("# appeared\n"))
+			}
+			return false
+		},
+	}
+	err := New(race1).SafeSetTrackerRules([]TrackerRule{{Name: "a", Regex: "x", URL: "https://x"}}, nil, nil)
+	if !errors.Is(err, ErrTrackerRulesChanged) {
+		t.Fatalf("appeared-file race err = %v, want ErrTrackerRulesChanged", err)
+	}
+	if raw, err := os.ReadFile(clone1); err != nil || string(raw) != "# appeared\n" {
+		t.Fatalf("appeared file overwritten: %q, %v", string(raw), err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(clone1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "branchline-tmp") {
+			t.Fatalf("temporary file left behind after appeared race: %s", e.Name())
+		}
+	}
+
+	// 2. Existing 0-byte file deleted before the move.
+	r2, clone2 := trackerTestRepo(t)
+	writeFileBytes(t, clone2, nil)
+	race2 := &gateExecutor{
+		inner: &LocalExecutor{Dir: r2.Exec.(*LocalExecutor).Dir},
+		failOn: func(args []string) bool {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "mv --") && !strings.Contains(joined, "base64 -d") {
+				if rmErr := os.Remove(clone2); rmErr != nil {
+					t.Fatal(rmErr)
+				}
+			}
+			return false
+		},
+	}
+	err = New(race2).SafeSetTrackerRules([]TrackerRule{{Name: "a", Regex: "x", URL: "https://x"}}, nil, nil)
+	if !errors.Is(err, ErrTrackerRulesChanged) {
+		t.Fatalf("deleted-empty-file race err = %v, want ErrTrackerRulesChanged", err)
+	}
+	if _, statErr := os.Stat(clone2); !os.IsNotExist(statErr) {
+		t.Fatalf("deleted empty file recreated by refused move: %v", statErr)
+	}
+	entries, err = os.ReadDir(filepath.Dir(clone2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "branchline-tmp") {
+			t.Fatalf("temporary file left behind after empty-file race: %s", e.Name())
+		}
+	}
+
+	// 3. When both the move and the cleanup fail, the error says so and names
+	// the temporary file prefix.
+	r3, clone3 := trackerTestRepo(t)
+	writeFileBytes(t, clone3, []byte("# original\n"))
+	failMoveAndClean := &gateExecutor{
+		inner: &LocalExecutor{Dir: r3.Exec.(*LocalExecutor).Dir},
+		failOn: func(args []string) bool {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "mv --") && !strings.Contains(joined, "base64 -d") {
+				return true
+			}
+			return strings.Contains(joined, "rm -f --") && !strings.Contains(joined, "mktemp")
+		},
+	}
+	err = New(failMoveAndClean).SafeSetTrackerRules([]TrackerRule{{Name: "a", Regex: "x", URL: "https://x"}}, nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "branchline-tmp.") || !strings.Contains(err.Error(), "removing the temporary file") {
+		t.Fatalf("cleanup failure error = %v, want explicit mention of branchline-tmp. removal failure", err)
+	}
+	// Clean up the intentionally leaked temp file from the simulated rm failure.
+	entries, err = os.ReadDir(filepath.Dir(clone3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "branchline-tmp.") {
+			_ = os.Remove(filepath.Join(filepath.Dir(clone3), e.Name()))
+		}
+	}
+}
+
+// In a linked worktree, SafeSetTrackerRules and TrackerRulesStrict read and
+// write that worktree's own git-path issuetracker file independently from
+// the main worktree, and SharedTrackerRules reads the linked worktree's own
+// .issuetracker.
+func TestTrackerRulesLinkedWorktree(t *testing.T) {
+	isolatedGlobalConfig(t)
+	root := t.TempDir()
+	mainDir := filepath.Join(root, "main repo")
+	if err := os.MkdirAll(mainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGitCLI(t, mainDir, "init", "-q", "-b", "main")
+	runGitCLI(t, mainDir, "config", "user.name", "Test")
+	runGitCLI(t, mainDir, "config", "user.email", "test@example.com")
+	writeFileBytes(t, filepath.Join(mainDir, "a.txt"), []byte("one\n"))
+	runGitCLI(t, mainDir, "add", "a.txt")
+	runGitCLI(t, mainDir, "commit", "-q", "-m", "initial")
+
+	wtDir := filepath.Join(root, "linked café")
+	runGitCLI(t, mainDir, "worktree", "add", "-q", "-b", "wt-branch", wtDir)
+
+	mainRepo := New(&LocalExecutor{Dir: mainDir})
+	wtRepo := New(&LocalExecutor{Dir: wtDir})
+
+	mainRule := []TrackerRule{{Name: "main", Regex: `M-(\d+)`, URL: "https://main.example.com/$1"}}
+	wtRule := []TrackerRule{{Name: "wt", Regex: `W-(\d+)`, URL: "https://wt.example.com/$1"}}
+
+	if err := mainRepo.SafeSetTrackerRules(mainRule, nil, nil); err != nil {
+		t.Fatalf("main write: %v", err)
+	}
+	if err := wtRepo.SafeSetTrackerRules(wtRule, nil, nil); err != nil {
+		t.Fatalf("worktree write: %v", err)
+	}
+
+	gotMain, err := mainRepo.TrackerRulesStrict()
+	if err != nil || len(gotMain) != 1 || gotMain[0] != mainRule[0] {
+		t.Fatalf("main read = %+v, %v; want %+v", gotMain, err, mainRule)
+	}
+	gotWT, err := wtRepo.TrackerRulesStrict()
+	if err != nil || len(gotWT) != 1 || gotWT[0] != wtRule[0] {
+		t.Fatalf("worktree read = %+v, %v; want %+v", gotWT, err, wtRule)
+	}
+
+	// Verify the linked worktree wrote into its own --git-path file.
+	wtPath, err := wtRepo.trackerFile(false)
+	if err != nil {
+		t.Fatalf("wt trackerFile: %v", err)
+	}
+	if !filepath.IsAbs(wtPath) {
+		wtPath = filepath.Join(wtDir, wtPath)
+	}
+	if _, err := os.Stat(wtPath); err != nil {
+		t.Fatalf("linked worktree issuetracker file missing at %s: %v", wtPath, err)
+	}
+
+	// Shared .issuetracker is read from the linked worktree's working tree.
+	writeFileBytes(t, filepath.Join(wtDir, ".issuetracker"), []byte("[issuetracker \"s\"]\n\tregex = S-(\\\\d+)\n\turl = https://shared.example.com/$1\n"))
+	gotShared, err := wtRepo.SharedTrackerRules()
+	if err != nil || len(gotShared) != 1 || gotShared[0].Regex != `S-(\d+)` {
+		t.Fatalf("worktree shared read = %+v, %v", gotShared, err)
 	}
 }

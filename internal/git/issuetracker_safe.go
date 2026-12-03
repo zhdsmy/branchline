@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -111,42 +112,67 @@ func trackerConfigName(name string) string {
 	return `"` + n + `"`
 }
 
-// trackerSectionHeader reports the issuetracker subsection of a section
-// header line, or whether the line is a header of another section. Git
-// headers are the canonical [issuetracker "name"] and the deprecated
+// parseSectionHeader reports whether line opens a git configuration section,
+// whether that section is issuetracker, and the slice of line after the
+// closing bracket (for trailing comments or an inline entry). Git headers
+// are the canonical [issuetracker "name"] and the deprecated
 // [issuetracker.name] form; the section word is case-insensitive, the
-// subsection is not. A line inside a continued value is never a header —
-// the caller tracks continuations.
-func trackerSectionHeader(line string) (issuetracker bool, isHeader bool) {
-	s := strings.TrimSpace(line)
+// subsection is not. A closing bracket inside a quoted subsection name
+// never ends the header early.
+func parseSectionHeader(line string) (issuetracker bool, isHeader bool, rest string) {
+	s := strings.TrimLeft(line, " \t")
 	if len(s) < 2 || s[0] != '[' {
-		return false, false
+		return false, false, ""
 	}
-	end := strings.IndexByte(s, ']')
+	inQuote := false
+	end := -1
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if inQuote {
+			if c == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+			continue
+		}
+		if c == ']' {
+			end = i
+			break
+		}
+	}
 	if end < 0 {
-		return false, true // a broken header still starts a section for git
+		return false, true, "" // a broken header still starts a section for git
 	}
 	inner := s[1:end]
+	rest = s[end+1:]
 	if q := strings.IndexByte(inner, '"'); q >= 0 {
-		return strings.EqualFold(strings.TrimSpace(inner[:q]), "issuetracker"), true
+		return strings.EqualFold(strings.TrimSpace(inner[:q]), "issuetracker"), true, rest
 	}
-	dot := strings.IndexByte(inner, '.')
-	if dot >= 0 {
-		return strings.EqualFold(strings.TrimSpace(inner[:dot]), "issuetracker"), true
+	if dot := strings.IndexByte(inner, '.'); dot >= 0 {
+		return strings.EqualFold(strings.TrimSpace(inner[:dot]), "issuetracker"), true, rest
 	}
-	return strings.EqualFold(strings.TrimSpace(inner), "issuetracker"), true
+	return strings.EqualFold(strings.TrimSpace(inner), "issuetracker"), true, rest
 }
 
 // stripTrackerSections removes the issuetracker sections of git
 // configuration text: from a line that opens an issuetracker section up to
 // but not including the next section header. Everything else is copied
-// byte for byte. Continuation lines — an entry line ending in an odd number
-// of backslashes continues onto the next line — are tracked so a continued
-// value looking like a section header never opens or closes a section.
+// byte for byte. Continuation lines — an entry line ending in an unescaped
+// backslash outside comments — are tracked so a continued value looking
+// like a section header never opens or closes a section, while a comment
+// ending in a backslash never swallows the following section header.
 func stripTrackerSections(content string) string {
 	var out strings.Builder
 	inTracker := false
 	continued := false
+	inQuote := false
 	for len(content) > 0 {
 		var line string
 		if i := strings.IndexByte(content, '\n'); i >= 0 {
@@ -156,38 +182,55 @@ func stripTrackerSections(content string) string {
 		}
 		body := strings.TrimRight(line, "\n")
 		body = strings.TrimSuffix(body, "\r")
-		issuetracker, isHeader := trackerSectionHeader(line)
-		switch {
-		case continued:
-			// The second half of a continued entry: never a header, and part
+		if continued {
+			// The continuation of an earlier entry: never a header, and part
 			// of whatever section the entry started in.
 			if !inTracker {
 				out.WriteString(line)
 			}
-		case isHeader:
+			inQuote, continued = scanLineContinuation(body, inQuote)
+			continue
+		}
+		if issuetracker, isHeader, rest := parseSectionHeader(body); isHeader {
 			inTracker = issuetracker
 			if !inTracker {
 				out.WriteString(line)
 			}
-		default:
-			if !inTracker {
-				out.WriteString(line)
-			}
+			inQuote, continued = scanLineContinuation(rest, false)
+			continue
 		}
-		continued = continuationOpen(body)
+		if !inTracker {
+			out.WriteString(line)
+		}
+		inQuote, continued = scanLineContinuation(body, false)
 	}
 	return out.String()
 }
 
-// continuationOpen reports whether a git configuration line continues onto
-// the next line: an odd number of trailing backslashes escapes the line
-// ending.
-func continuationOpen(body string) bool {
-	n := 0
-	for i := len(body) - 1; i >= 0 && body[i] == '\\'; i-- {
-		n++
+// scanLineContinuation scans one line (or the remainder after a section
+// header) for git configuration line continuation: an unescaped trailing
+// backslash outside comments continues onto the next line, carrying whether
+// a double-quoted value is open across the break. Comments (# or ; outside
+// double quotes) end the line and never continue.
+func scanLineContinuation(s string, inQuote bool) (nextInQuote bool, continued bool) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' {
+			if i+1 == len(s) {
+				return inQuote, true
+			}
+			i++
+			continue
+		}
+		if c == '"' {
+			inQuote = !inQuote
+			continue
+		}
+		if !inQuote && (c == '#' || c == ';') {
+			return false, false
+		}
 	}
-	return n%2 == 1
+	return false, false
 }
 
 // renderTrackerSections renders rules as git configuration sections, one
@@ -275,7 +318,8 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 	if !trackerRulesEqual(live, expected) {
 		return fmt.Errorf("%w: read %s, now %s", ErrTrackerRulesChanged, trackerRulesSummary(expected), trackerRulesSummary(live))
 	}
-	if trackerRulesEqual(next, live) {
+	named := assignTrackerNames(next, live)
+	if trackerRulesEqual(named, live) {
 		return nil
 	}
 
@@ -288,7 +332,7 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 		kept = stripTrackerSections(content)
 	}
 	body := kept
-	if sections := renderTrackerSections(assignTrackerNames(next, live)); sections != "" {
+	if sections := renderTrackerSections(named); sections != "" {
 		if body != "" && !strings.HasSuffix(body, "\n") {
 			body += "\n"
 		}
@@ -318,16 +362,17 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 	if err != nil {
 		return fmt.Errorf("writing the issue tracker rules: %w", err)
 	}
-	tmp = strings.TrimSpace(tmp)
+	tmp = strings.TrimRight(tmp, "\r\n")
 	// The byte comparison rides the move: what the file held at the read
 	// travels base64-encoded — whitespace-free after tr strips the wrapping
-	// GNU base64 emits — and the live file must encode to exactly it. A file
-	// that did not exist must still not exist. Either refusing exits 3, and
-	// no move runs.
+	// GNU base64 emits — and the live file must still be a readable regular
+	// file encoding to exactly it. The ":OK" sentinel distinguishes a
+	// genuinely empty file from a failed base64 read. A file that did not
+	// exist must still not exist. Either refusing exits 3, and no move runs.
 	wantEnc := base64.StdEncoding.EncodeToString([]byte(content))
 	var guard string
 	if exists {
-		guard = `cur=$(base64 < "$f" 2>/dev/null | tr -d '\n'); if [ "$cur" != ` + ShellQuote(wantEnc) + ` ]; then printf '%s\n' 'the issue tracker file changed since it was read' >&2; exit 3; fi`
+		guard = `if [ ! -f "$f" ]; then printf '%s\n' 'the issue tracker file changed since it was read' >&2; exit 3; fi; cur=$({ base64 < "$f" 2>/dev/null && printf :OK; } | tr -d '\r\n'); if [ "$cur" != ` + ShellQuote(wantEnc+":OK") + ` ]; then printf '%s\n' 'the issue tracker file changed since it was read' >&2; exit 3; fi`
 	} else {
 		guard = `if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' 'the issue tracker file appeared since it was read' >&2; exit 3; fi`
 	}
@@ -341,7 +386,7 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 			err = fmt.Errorf("%w: the file changed while the write was prepared", ErrTrackerRulesChanged)
 		}
 		if cleanErr != nil {
-			return fmt.Errorf("writing the issue tracker rules: %w (and removing the temporary file failed too: %v)", err, cleanErr)
+			return fmt.Errorf("writing the issue tracker rules: %w (and removing the temporary file %s failed too: %v)", err, path.Base(tmp), cleanErr)
 		}
 		return fmt.Errorf("writing the issue tracker rules: %w", err)
 	}

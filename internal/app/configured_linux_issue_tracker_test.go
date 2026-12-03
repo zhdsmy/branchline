@@ -66,7 +66,7 @@ func TestConfiguredLinuxIssueTracker(t *testing.T) {
 		inner: srv.Executor(t, repo.Path),
 		failOn: func(args []string) bool {
 			// The move step is its own invocation carrying no payload.
-			return strings.Contains(strings.Join(args, " "), "mv --") && !strings.Contains(strings.Join(args, " "), "base64")
+			return strings.Contains(strings.Join(args, " "), "mv --") && !strings.Contains(strings.Join(args, " "), "base64 -d")
 		},
 	})
 	err = gated.SafeSetTrackerRules([]git.TrackerRule{{Name: "other", Regex: "z", URL: "https://z.example.com"}}, rules, nil)

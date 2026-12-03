@@ -464,3 +464,138 @@ func TestRepoSettingsTabWidth(t *testing.T) {
 		t.Fatalf("session DiffTabWidth after Use Global = %d, want the global 0", got)
 	}
 }
+
+// An invalid stored TabWidth reads as 0 (Use Global), an already-open diff
+// updates on the next frame after saving Tab Width, and a shared
+// .issuetracker read failure reports its error without blocking saves.
+func TestRepoSettingsTabWidthLiveUpdateAndSharedErrNonBlocking(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-tab-live")
+	repo.CommitFile("code.go", "package main\n\nfunc f() {\n\tvar x = 1\n}\n", "base")
+	repo.WriteFile("code.go", "package main\n\nfunc f() {\n\tvar x = 2\n}\n")
+	// Broken shared .issuetracker: must show an error in the shared section
+	// without blocking Tab Width or clone-local saves.
+	repo.WriteFile(".issuetracker", "[issuetracker \"broken\"\nregex = x\n")
+
+	h := openChangesHarness(t, repo)
+	// Seed an out-of-range TabWidth in the store and reload the repository.
+	meta, ok := h.store.Get(h.app.session.Meta().ID)
+	if !ok {
+		t.Fatal("repository missing from store")
+	}
+	meta.Local.TabWidth = 7
+	if err := h.store.UpdateLocal(meta.ID, meta.Local); err != nil {
+		t.Fatalf("seed invalid TabWidth: %v", err)
+	}
+	h.openRepo(meta)
+	h.drain()
+
+	if got := h.app.session.DiffTabWidth(); got != 0 {
+		t.Fatalf("DiffTabWidth with invalid stored 7 = %d, want 0 (global)", got)
+	}
+
+	// Open the diff BEFORE changing Tab Width so we verify next-frame update.
+	mustClick(t, h, "Unstaged code.go")
+	h.drain()
+	if h.app.changesView.diff.state == nil {
+		t.Fatal("no diff state opened")
+	}
+	if got := h.app.changesView.diff.state.TabSize; got != 0 {
+		t.Fatalf("initial open diff TabSize = %d, want 0", got)
+	}
+
+	openRepoSettingsThroughMenu(t, h)
+	h.drain()
+	if !h.ui.HasText("Use Global (4)") {
+		t.Fatalf("invalid stored TabWidth did not read as Use Global (4); texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Shared through .issuetracker in the repository:") || !h.ui.HasText("bad config") {
+		t.Fatalf("shared .issuetracker error missing; texts=%q", h.ui.Texts())
+	}
+
+	// Select 8 (index 3 in ["Use Global (4)", "2", "4", "8"]) and save despite sharedErr.
+	driveSelect(t, h, "Repository Diff Tab Width", 0, 3)
+	if btn := repoSettingsSaveButton(t, h); btn.Disabled {
+		t.Fatal("Save is disabled although only the shared .issuetracker failed")
+	}
+	mustClick(t, h, "Save Repository Settings")
+	h.drain()
+	if repoSettingsUI(h.app).open {
+		t.Fatalf("dialog stayed open after Tab Width save; texts=%q", h.ui.Texts())
+	}
+
+	// Next frame updates the already-open diff without reopening it.
+	h.ui.Frame()
+	if got := h.app.changesView.diff.state.TabSize; got != 8 {
+		t.Fatalf("already-open diff TabSize after save = %d, want 8", got)
+	}
+}
+
+// Initial repository load and each post-commit defaults read invoke the
+// clone-local and shared tracker rule scripts once each inside the single
+// commit-box-defaults worker.
+func TestCommitBoxDefaultsTrackerCommandCount(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "rst-cmdcount")
+	repo.CommitFile("a.txt", "one\n", "initial")
+
+	h, cmdLog := openLoggedRepoSettingsHarness(t, repo)
+	countTrackerReads := func(records []git.CommandRecord) (clone, shared int) {
+		for _, rec := range records {
+			joined := strings.Join(rec.Args, " ")
+			if strings.Contains(joined, "rev-parse --git-path issuetracker") {
+				clone++
+			}
+			if strings.Contains(joined, "f=.issuetracker;") {
+				shared++
+			}
+		}
+		return clone, shared
+	}
+
+	recsInitial, _ := cmdLog.Snapshot()
+	c0, s0 := countTrackerReads(recsInitial)
+	if c0 != 1 || s0 != 1 {
+		t.Fatalf("initial load tracker reads = (clone=%d, shared=%d), want (1, 1)", c0, s0)
+	}
+
+	// Make a commit through the real Changes UI and verify the post-commit
+	// defaults read runs each tracker read once more.
+	repo.WriteFile("a.txt", "two\n")
+	h.app.session.Reload()
+	h.drain()
+	mustClick(t, h, "Stage All")
+	h.drain()
+	typeCommitMessage(t, h, "second commit")
+	mustClick(t, h, "Commit")
+	h.drain()
+
+	recsAfterCommit, _ := cmdLog.Snapshot()
+	c1, s1 := countTrackerReads(recsAfterCommit)
+	if c1-c0 != 1 || s1-s0 != 1 {
+		t.Fatalf("post-commit tracker reads delta = (clone=%d, shared=%d), want (1, 1)", c1-c0, s1-s0)
+	}
+
+	// Count all four commit-box-defaults git invocations (commit.template,
+	// commit.gpgsign, clone tracker rules, shared tracker rules) across both
+	// the initial load and the post-commit refresh.
+	countDefaults := func(records []git.CommandRecord) int {
+		n := 0
+		for _, rec := range records {
+			joined := strings.Join(rec.Args, " ")
+			if strings.Contains(joined, "commit.template") ||
+				strings.Contains(joined, "commit.gpgsign") ||
+				strings.Contains(joined, "rev-parse --git-path issuetracker") ||
+				strings.Contains(joined, "f=.issuetracker;") {
+				n++
+			}
+		}
+		return n
+	}
+	if d0 := countDefaults(recsInitial); d0 != 4 {
+		t.Fatalf("initial commit-box-defaults git commands = %d, want 4", d0)
+	}
+	if d1 := countDefaults(recsAfterCommit) - countDefaults(recsInitial); d1 != 4 {
+		t.Fatalf("post-commit commit-box-defaults git commands = %d, want 4", d1)
+	}
+}

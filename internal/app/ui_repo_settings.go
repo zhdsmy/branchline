@@ -120,10 +120,7 @@ func tabWidthChoice(width, global int) string {
 }
 
 // tabWidthOfChoice reads back a popup option: the Use Global one is 0.
-func tabWidthOfChoice(choice string, global int) int {
-	if choice == tabWidthChoice(0, global) {
-		return 0
-	}
+func tabWidthOfChoice(choice string) int {
 	if n, err := strconv.Atoi(choice); err == nil {
 		return normalizedRepoTabWidth(n)
 	}
@@ -316,7 +313,7 @@ func rulesContentEqual(a, b []git.TrackerRule) bool {
 // tabWidthChanged reports whether the popup's choice differs from the width
 // the dialog read.
 func (st *repoSettingsUIState) tabWidthChanged() bool {
-	return tabWidthOfChoice(st.tabWidthDraft, 4) != st.tabWidth
+	return tabWidthOfChoice(st.tabWidthDraft) != st.tabWidth
 }
 
 // saveReady reports whether Save can confirm: the read finished without an
@@ -378,7 +375,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 	identityChanged := next != expected
 	rulesChanged := !rulesContentEqual(nextRules, expectedRules)
 	tabChanged := st.tabWidthChanged()
-	tabWidth := tabWidthOfChoice(st.tabWidthDraft, 4)
+	tabWidth := tabWidthOfChoice(st.tabWidthDraft)
 
 	st.saving = true
 	st.saveErr = ""
@@ -390,13 +387,13 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 		cur, ok := a.store.Get(repoID)
 		if !ok {
 			st.saving = false
-			st.saveErr = "The repository is no longer in the store."
+			st.saveErr = "Diff tab width: the repository is no longer in the store."
 			return
 		}
 		cur.Local.TabWidth = tabWidth
 		if err := a.store.UpdateLocal(repoID, cur.Local); err != nil {
 			st.saving = false
-			st.saveErr = err.Error()
+			st.saveErr = "Diff tab width: " + err.Error()
 			return
 		}
 		a.session.setMetaTabWidth(tabWidth)
@@ -439,7 +436,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 					cur.expected = next
 				}
 				if errors.Is(rulesErr, git.ErrTrackerRulesChanged) {
-					cur.saveErr = "Issue tracker: the issue tracker rules changed since they were read. Close and reopen this dialog to see them."
+					cur.saveErr = "Issue tracker: The issue tracker rules changed since they were read. Close and reopen this dialog to see them."
 				} else {
 					cur.saveErr = "Issue tracker: " + redactSessionError(rulesErr).Error()
 				}
