@@ -294,13 +294,24 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 		}
 		body += sections
 	}
+	// A transformation producing exactly the bytes already there writes
+	// nothing — clearing the rules of a file that has none, say, never
+	// creates the file.
+	if exists && body == content {
+		return nil
+	}
 
 	// The write runs in two commands so a failure of either is reported
 	// exactly where it happens: the first builds the replacement in a
 	// uniquely named temporary file of the same directory, the second moves
 	// it over the target — the only atomic replacement the same directory
-	// allows. Anything failing leaves the original file as it is, and the
-	// cleanup removes the temporary file.
+	// allows. The move first compares the live file byte for byte with what
+	// the replacement was built from: an edit touching only the comments or
+	// other sections after the re-read — invisible to the rule comparison —
+	// refuses the move instead of being silently lost, and even a racing
+	// edit inside the write itself loses to the comparison. Anything failing
+	// leaves the original file as it is, and the cleanup removes the
+	// temporary file.
 	enc := base64.StdEncoding.EncodeToString([]byte(body))
 	writeScript := `f=$(git rev-parse --git-path issuetracker) || exit 1; d=$(dirname -- "$f") || exit 1; t=$(mktemp "$d/branchline-tmp.XXXXXX") || exit 1; printf '%s' ` + ShellQuote(enc) + ` | (base64 -d 2>/dev/null || base64 -D) > "$t" || { rm -f -- "$t"; exit 1; }; printf '%s\n' "$t"`
 	tmp, err := r.Script(writeScript)
@@ -308,12 +319,28 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 		return fmt.Errorf("writing the issue tracker rules: %w", err)
 	}
 	tmp = strings.TrimSpace(tmp)
-	moveScript := `f=$(git rev-parse --git-path issuetracker) || exit 1; mv -- ` + ShellQuote(tmp) + ` "$f"`
+	// The byte comparison rides the move: what the file held at the read
+	// travels base64-encoded — whitespace-free after tr strips the wrapping
+	// GNU base64 emits — and the live file must encode to exactly it. A file
+	// that did not exist must still not exist. Either refusing exits 3, and
+	// no move runs.
+	wantEnc := base64.StdEncoding.EncodeToString([]byte(content))
+	var guard string
+	if exists {
+		guard = `cur=$(base64 < "$f" 2>/dev/null | tr -d '\n'); if [ "$cur" != ` + ShellQuote(wantEnc) + ` ]; then printf '%s\n' 'the issue tracker file changed since it was read' >&2; exit 3; fi`
+	} else {
+		guard = `if [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' 'the issue tracker file appeared since it was read' >&2; exit 3; fi`
+	}
+	moveScript := `f=$(git rev-parse --git-path issuetracker) || exit 1; ` + guard + `; mv -- ` + ShellQuote(tmp) + ` "$f"`
 	if _, err := r.Script(moveScript); err != nil {
 		// The original file is untouched: the move never happened. The
 		// temporary file must not remain.
 		cleanScript := `rm -f -- ` + ShellQuote(tmp)
-		if _, cleanErr := r.Script(cleanScript); cleanErr != nil {
+		_, cleanErr := r.Script(cleanScript)
+		if ExitCode(err) == 3 {
+			err = fmt.Errorf("%w: the file changed while the write was prepared", ErrTrackerRulesChanged)
+		}
+		if cleanErr != nil {
 			return fmt.Errorf("writing the issue tracker rules: %w (and removing the temporary file failed too: %v)", err, cleanErr)
 		}
 		return fmt.Errorf("writing the issue tracker rules: %w", err)

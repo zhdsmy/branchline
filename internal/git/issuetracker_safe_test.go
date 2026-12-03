@@ -370,6 +370,130 @@ func TestSafeSetTrackerRulesExternalChangeRefuses(t *testing.T) {
 	}
 }
 
+// An edit landing before the write — a comment, another section — is
+// carried into the replacement: the write preserves the file's content as
+// it is when the write happens, so nothing the user wrote outside the
+// issuetracker sections is ever lost to it.
+func TestSafeSetTrackerRulesPreservesContentEdits(t *testing.T) {
+	r, clone := trackerTestRepo(t)
+
+	original := "# the user's own comment\n[other]\n\tkey = value\n"
+	writeFileBytes(t, clone, []byte(original))
+
+	rules := []TrackerRule{{Name: "seed", Regex: "x", URL: "https://x"}}
+	if err := r.SafeSetTrackerRules(rules, nil, nil); err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+	current, err := os.ReadFile(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The edit lands ahead of every section: appending at the end would
+	// fall inside the trailing issuetracker section, where it belongs to
+	// the rules being replaced.
+	writeFileBytes(t, clone, append([]byte("# a comment added before the write\n"), current...))
+
+	if err := r.SafeSetTrackerRules([]TrackerRule{{Name: "seed", Regex: "y", URL: "https://y"}}, rules, nil); err != nil {
+		t.Fatalf("the write with a content edit in place failed: %v", err)
+	}
+	after, err := os.ReadFile(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(after)
+	if !strings.Contains(text, "the user's own comment") || !strings.Contains(text, "a comment added before the write") || !strings.Contains(text, "key = value") {
+		t.Fatalf("content outside the issuetracker sections lost:\n%s", text)
+	}
+	if got, err := r.TrackerRules(false); err != nil || len(got) != 1 || got[0].Regex != "y" {
+		t.Fatalf("rules after write = %+v, %v; want the new rule", got, err)
+	}
+}
+
+// An edit racing inside the write itself — between the file read the
+// replacement is built from and the move putting it in place — refuses the
+// write instead of being silently overwritten: the move compares the live
+// file byte for byte with what the replacement was built from.
+func TestSafeSetTrackerRulesRacingEditRefuses(t *testing.T) {
+	r, clone := trackerTestRepo(t)
+
+	original := "# the user's own comment\n"
+	writeFileBytes(t, clone, []byte(original))
+
+	rules := []TrackerRule{{Name: "seed", Regex: "x", URL: "https://x"}}
+	if err := r.SafeSetTrackerRules(rules, nil, nil); err != nil {
+		t.Fatalf("seed write: %v", err)
+	}
+
+	// The gate edits the file underneath the write the moment the move is
+	// invoked — inside the window the byte comparison covers — and then lets
+	// the command run.
+	gate := &gateExecutor{
+		inner: &LocalExecutor{Dir: r.Exec.(*LocalExecutor).Dir},
+	}
+	sabotaged := &gateExecutor{inner: &LocalExecutor{Dir: r.Exec.(*LocalExecutor).Dir}}
+	_ = gate
+	sabotaged.failOn = func(args []string) bool {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, "mv --") && !strings.Contains(joined, "base64 -d") {
+			current, err := os.ReadFile(clone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFileBytes(t, clone, append(current, []byte("# racing comment\n")...))
+		}
+		return false // let the move run; the byte guard must refuse it
+	}
+	gated := New(sabotaged)
+
+	err := gated.SafeSetTrackerRules([]TrackerRule{{Name: "seed", Regex: "y", URL: "https://y"}}, rules, nil)
+	if !errors.Is(err, ErrTrackerRulesChanged) {
+		t.Fatalf("err = %v, want ErrTrackerRulesChanged for the racing edit", err)
+	}
+	after, err := os.ReadFile(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(after), "# racing comment\n") {
+		t.Fatalf("the racing edit was overwritten:\n%s", after)
+	}
+	entries, err := os.ReadDir(filepath.Dir(clone))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Name(), "branchline-tmp") {
+			t.Fatalf("temporary file left behind: %s", e.Name())
+		}
+	}
+}
+
+// A transformation producing exactly the bytes already there writes nothing
+// at all: clearing the rules of a file without issuetracker sections leaves
+// it byte for byte as it is, and never creates a missing file.
+func TestSafeSetTrackerRulesIdenticalBytesWriteNothing(t *testing.T) {
+	r, clone := trackerTestRepo(t)
+
+	if err := r.SafeSetTrackerRules(nil, nil, nil); err != nil {
+		t.Fatalf("clear without a file: %v", err)
+	}
+	if _, err := os.Stat(clone); !os.IsNotExist(err) {
+		t.Fatalf("clearing nothing created the file: %v", err)
+	}
+
+	other := "# only other content\n[other]\n\tkey = value\n"
+	writeFileBytes(t, clone, []byte(other))
+	if err := r.SafeSetTrackerRules(nil, nil, nil); err != nil {
+		t.Fatalf("clear with only other content: %v", err)
+	}
+	after, err := os.ReadFile(clone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != other {
+		t.Fatalf("the byte-identical write rewrote the file")
+	}
+}
+
 // A failure in the middle of the write — here injected at the move replacing
 // the target — leaves the original file byte for byte intact and no
 // temporary file behind in the directory.
@@ -382,8 +506,10 @@ func TestSafeSetTrackerRulesMidWriteFailureKeepsOriginal(t *testing.T) {
 	gate := &gateExecutor{
 		inner: &LocalExecutor{Dir: r.Exec.(*LocalExecutor).Dir},
 		failOn: func(args []string) bool {
-			// The move step is its own invocation carrying no payload.
-			return strings.Contains(strings.Join(args, " "), "mv --") && !strings.Contains(strings.Join(args, " "), "base64")
+			// The move step is its own invocation carrying no payload: its
+			// script moves the temporary file and never pipes through
+			// base64 the way the write step does.
+			return strings.Contains(strings.Join(args, " "), "mv --") && !strings.Contains(strings.Join(args, " "), "base64 -d")
 		},
 	}
 	gated := New(gate)
