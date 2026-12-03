@@ -32,8 +32,8 @@ type commitActionsUIState struct {
 	// of it the frame-end note compared, so a frame that left them equal
 	// drew no dialog. resetHidden is the latched hidden state that keeps a
 	// run of dialog-less frames to a single hidden line. The window's active
-	// state and the primary display's scale are captured lazily on the first
-	// frame of the opening and logged when they change.
+	// state and keyboard focus and the primary display's scale are captured
+	// lazily on the first frame of the opening and logged when they change.
 	resetLive           bool
 	resetOpenedAt       time.Time
 	resetFrames         int
@@ -42,6 +42,8 @@ type commitActionsUIState struct {
 	resetGen            uint64
 	resetWinActiveKnown bool
 	resetWinActive      bool
+	resetWinFocusKnown  bool
+	resetWinFocused     bool
 	resetScaleKnown     bool
 	resetScale          float64
 }
@@ -76,6 +78,7 @@ func (st *commitActionsUIState) clearResetDraft() {
 	st.resetFramesNoted = 0
 	st.resetHidden = false
 	st.resetWinActiveKnown = false
+	st.resetWinFocusKnown = false
 	st.resetScaleKnown = false
 }
 
@@ -176,6 +179,7 @@ func (a *app) openResetModal(cm git.Commit) {
 	st.resetHidden = false
 	st.resetGen = a.session.Generation()
 	st.resetWinActiveKnown = false
+	st.resetWinFocusKnown = false
 	st.resetScaleKnown = false
 	diagLog("reset-dialog open", "detached", strconv.FormatBool(snap.Status.Branch == ""), "gen", strconv.FormatUint(st.resetGen, 10))
 }
@@ -323,11 +327,11 @@ func (a *app) resetHiddenWhy() string {
 
 // noteResetDialogFrame runs once per frame at the end of the window's view
 // and writes the diagnostics only a whole frame can answer: whether the open
-// Reset dialog drew in it at all, and how the window's active state and the
-// primary display's scale moved while the dialog was open. The dialog's
-// drawing is the frame counter of the state: resetModal increments it every
-// frame it builds, so a frame that leaves the count as the previous frame
-// noted it drew no dialog.
+// Reset dialog drew in it at all, and how the window's active state, its
+// keyboard focus and the primary display's scale moved while the dialog was
+// open. The dialog's drawing is the frame counter of the state: resetModal
+// increments it every frame it builds, so a frame that leaves the count as
+// the previous frame noted it drew no dialog.
 func (a *app) noteResetDialogFrame(c *ui.Context) {
 	st := featureState(a, func() *commitActionsUIState { return &commitActionsUIState{} })
 	if !st.resetOpen {
@@ -356,6 +360,13 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 		diagLog("reset-dialog window", "active", strconv.FormatBool(active))
 	}
 	if a.win != nil {
+		if focused := a.win.IsFocused(); !st.resetWinFocusKnown {
+			st.resetWinFocusKnown = true
+			st.resetWinFocused = focused
+		} else if focused != st.resetWinFocused {
+			st.resetWinFocused = focused
+			diagLog("reset-dialog window", "focused", strconv.FormatBool(focused))
+		}
 		if scale := mygo.Screen.PrimaryDisplay().ScaleFactor; !st.resetScaleKnown {
 			st.resetScaleKnown = true
 			st.resetScale = scale
