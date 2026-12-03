@@ -66,6 +66,7 @@ func (a *app) view(c *ui.Context) {
 	// the frame opening a dialog would leave the menu enabled one frame
 	// too long.
 	a.dialogOpen = framedDialogs > 0
+	a.noteResetDialogFrame(c)
 	a.syncMenuBarEnabled()
 }
 

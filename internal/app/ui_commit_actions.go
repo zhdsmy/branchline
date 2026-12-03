@@ -2,7 +2,10 @@ package app
 
 import (
 	"fmt"
+	"strconv"
+	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
@@ -20,6 +23,29 @@ type commitActionsUIState struct {
 	resetTarget       git.Commit
 	resetMode         string
 	resetHardAgreed   bool
+
+	// The diagnostics lifecycle of the open dialog. resetLive marks an
+	// opening whose close was not logged yet — it outlives resetOpen because
+	// a dismissal clears resetOpen before the close line can be written, and
+	// it is what keeps one closing from ever logging twice. resetFrames
+	// counts the frames the dialog drew in, and resetFramesNoted is the copy
+	// of it the frame-end note compared, so a frame that left them equal
+	// drew no dialog. resetHidden is the latched hidden state that keeps a
+	// run of dialog-less frames to a single hidden line. The window's active
+	// state and keyboard focus and the primary display's scale are captured
+	// lazily on the first frame of the opening and logged when they change.
+	resetLive           bool
+	resetOpenedAt       time.Time
+	resetFrames         int
+	resetFramesNoted    int
+	resetHidden         bool
+	resetGen            uint64
+	resetWinActiveKnown bool
+	resetWinActive      bool
+	resetWinFocusKnown  bool
+	resetWinFocused     bool
+	resetScaleKnown     bool
+	resetScale          float64
 }
 
 // commitActionsUI returns the app's commit-action state, creating it on first
@@ -29,6 +55,9 @@ type commitActionsUIState struct {
 func commitActionsUI(a *app) *commitActionsUIState {
 	st := featureState(a, func() *commitActionsUIState { return &commitActionsUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
+		if st.resetLive {
+			st.logResetClose("generation", "from", strconv.FormatUint(st.resetGen, 10), "to", strconv.FormatUint(gen, 10))
+		}
 		st.repoGen = gen
 		st.clearResetDraft()
 	}
@@ -44,6 +73,29 @@ func (st *commitActionsUIState) clearResetDraft() {
 	st.resetTarget = git.Commit{}
 	st.resetMode = ""
 	st.resetHardAgreed = false
+	st.resetOpenedAt = time.Time{}
+	st.resetFrames = 0
+	st.resetFramesNoted = 0
+	st.resetHidden = false
+	st.resetWinActiveKnown = false
+	st.resetWinFocusKnown = false
+	st.resetScaleKnown = false
+}
+
+// logResetClose writes the close line of the dialog opening whose live flag
+// is up, with how long it was open and how many frames it drew in, and latches
+// the opening closed so no second close of it can ever log again. Logging is
+// all this does: the draft clearing stays with closeResetModal and
+// clearResetDraft.
+func (st *commitActionsUIState) logResetClose(reason string, extra ...string) {
+	if !st.resetLive {
+		return
+	}
+	st.resetLive = false
+	kv := []string{"reason", reason,
+		"open_ms", strconv.FormatInt(time.Since(st.resetOpenedAt).Milliseconds(), 10),
+		"frames", strconv.Itoa(st.resetFrames)}
+	diagLog("reset-dialog close", append(kv, extra...)...)
 }
 
 // resetModeDescriptions are the four git reset modes the dialog offers, in
@@ -120,6 +172,16 @@ func (a *app) openResetModal(cm git.Commit) {
 	st.resetTarget = cm
 	st.resetMode = "mixed"
 	st.resetHardAgreed = false
+	st.resetLive = true
+	st.resetOpenedAt = time.Now()
+	st.resetFrames = 0
+	st.resetFramesNoted = 0
+	st.resetHidden = false
+	st.resetGen = a.session.Generation()
+	st.resetWinActiveKnown = false
+	st.resetWinFocusKnown = false
+	st.resetScaleKnown = false
+	diagLog("reset-dialog open", "detached", strconv.FormatBool(snap.Status.Branch == ""), "gen", strconv.FormatUint(st.resetGen, 10))
 }
 
 // commitActionModals mounts the modals of the commit context actions. It is
@@ -147,6 +209,7 @@ func (a *app) resetModal(c *ui.Context) {
 	if !st.resetOpen {
 		return
 	}
+	st.resetFrames++
 	// The second agreement belongs to Hard alone: switching to another mode
 	// puts the box back to unchecked, so a leftover tick never arms a later
 	// Hard reset by accident.
@@ -164,7 +227,7 @@ func (a *app) resetModal(c *ui.Context) {
 	}
 	confirmDisabled := a.session.Busy() || (st.resetMode == "hard" && !st.resetHardAgreed)
 
-	_, cancelled, confirmed := dialogFrame(c, p, "commit-reset-modal", &st.resetOpen, title, 460, func() {
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "commit-reset-modal", &st.resetOpen, title, 460, func() {
 		ui.Field(c, "Branch:", func() {
 			ui.Text(c, branchLabel).Font("monospace").FontSize(12).TextColor(p.text)
 		})
@@ -188,21 +251,24 @@ func (a *app) resetModal(c *ui.Context) {
 		dialogAction{key: "reset-cancel", text: "Cancel", label: "Cancel"},
 		dialogAction{key: "reset-confirm", text: "Confirm Reset", label: "Confirm Reset", disabled: confirmDisabled, destructive: true})
 	if cancelled {
-		a.closeResetModal()
+		a.closeResetModal("cancel")
 	}
 	if confirmed {
 		a.submitReset()
 	}
-	if !st.resetOpen {
-		a.closeResetModal()
+	if dismissed || !st.resetOpen {
+		// The modal itself ended the dialog — Escape or a click on the
+		// backdrop, which the frame reports as its dismissal.
+		a.closeResetModal("dismiss")
 	}
 }
 
 // closeResetModal closes the Reset dialog and clears its draft. Canceling,
 // dismissing and submitting all end here so no captured target or agreement
-// survives the dialog.
-func (a *app) closeResetModal() {
+// survives the dialog. The close of a live opening logs exactly once.
+func (a *app) closeResetModal(reason string) {
 	st := commitActionsUI(a)
+	st.logResetClose(reason)
 	st.clearResetDraft()
 }
 
@@ -225,10 +291,90 @@ func (a *app) submitReset() {
 	target := st.resetTarget.Hash
 	expectedHead := st.resetExpectedHead
 	expectedBranch := st.resetBranch
-	a.closeResetModal()
+	a.closeResetModal("confirm")
 	a.session.do("Resetting", func(repo *git.Repo) error {
 		return resetWithGuard(repo, expectedHead, expectedBranch, target, mode)
 	})
+}
+
+// diagPageName is the diagnostics name of a page: a fixed word, never
+// anything the repository or the user supplies.
+func diagPageName(page pageKind) string {
+	switch page {
+	case pageHistory:
+		return "history"
+	default:
+		return "changes"
+	}
+}
+
+// resetHiddenWhy classifies what keeps the open Reset dialog out of the
+// frame: no repository at all, the repository's missing-directory notice
+// replacing the page, or the route pointing at a page the dialog does not
+// mount on. Anything else the caller cannot classify is unknown.
+func (a *app) resetHiddenWhy() string {
+	switch {
+	case !a.session.HasRepo():
+		return "no-repo"
+	case !a.session.Loading() && isMissingRepoError(a.session.Meta().Kind, a.session.LoadErr()):
+		return "missing-repo"
+	case a.route.page != pageHistory:
+		return "page"
+	default:
+		return "unknown"
+	}
+}
+
+// noteResetDialogFrame runs once per frame at the end of the window's view
+// and writes the diagnostics only a whole frame can answer: whether the open
+// Reset dialog drew in it at all, and how the window's active state, its
+// keyboard focus and the primary display's scale moved while the dialog was
+// open. The dialog's drawing is the frame counter of the state: resetModal
+// increments it every frame it builds, so a frame that leaves the count as
+// the previous frame noted it drew no dialog.
+func (a *app) noteResetDialogFrame(c *ui.Context) {
+	st := featureState(a, func() *commitActionsUIState { return &commitActionsUIState{} })
+	if !st.resetOpen {
+		return
+	}
+	drawn := st.resetFrames != st.resetFramesNoted
+	st.resetFramesNoted = st.resetFrames
+	switch {
+	case drawn && st.resetHidden:
+		st.resetHidden = false
+		diagLog("reset-dialog shown")
+	case !drawn && !st.resetHidden:
+		st.resetHidden = true
+		diagLog("reset-dialog hidden", "page", diagPageName(a.route.page), "why", a.resetHiddenWhy())
+	}
+
+	// The window's active state reads through the frame's context on every
+	// platform; the scale of the primary display asks mygo's screen module,
+	// which needs the running application — headless tests never have one,
+	// so it is only read for a live window. Either logs on change alone.
+	if active := c.WindowActive(); !st.resetWinActiveKnown {
+		st.resetWinActiveKnown = true
+		st.resetWinActive = active
+	} else if active != st.resetWinActive {
+		st.resetWinActive = active
+		diagLog("reset-dialog window", "active", strconv.FormatBool(active))
+	}
+	if a.win != nil {
+		if focused := a.win.IsFocused(); !st.resetWinFocusKnown {
+			st.resetWinFocusKnown = true
+			st.resetWinFocused = focused
+		} else if focused != st.resetWinFocused {
+			st.resetWinFocused = focused
+			diagLog("reset-dialog window", "focused", strconv.FormatBool(focused))
+		}
+		if scale := mygo.Screen.PrimaryDisplay().ScaleFactor; !st.resetScaleKnown {
+			st.resetScaleKnown = true
+			st.resetScale = scale
+		} else if scale != st.resetScale {
+			diagLog("reset-dialog scale", "from", strconv.FormatFloat(st.resetScale, 'f', -1, 64), "to", strconv.FormatFloat(scale, 'f', -1, 64))
+			st.resetScale = scale
+		}
+	}
 }
 
 // resetWithGuard re-validates the repository against what the Reset dialog
