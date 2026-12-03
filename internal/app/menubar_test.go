@@ -15,16 +15,21 @@ import (
 // directly: MenuItem.SetEnabled would post a native menu update into an
 // event loop a headless test never runs, while the item's own template field
 // is exactly what production ends up changing, so IsEnabled stays honest.
+// managedIDs is the managed set read out of the app's enabled-state table
+// once: the table's keys do not depend on the repository or dialog state,
+// so the rig can hand every test the exact set the product code manages.
 type menuBarRig struct {
-	menu    *mygo.Menu
-	applied map[string]int
-	states  map[string]bool
+	menu       *mygo.Menu
+	managedIDs []string
+	applied    map[string]int
+	states     map[string]bool
 }
 
 func installMenuBar(h *testHarness) *menuBarRig {
 	rig := &menuBarRig{
-		applied: map[string]int{},
-		states:  map[string]bool{},
+		managedIDs: managedMenuIDs(h.app),
+		applied:    map[string]int{},
+		states:     map[string]bool{},
 	}
 	rig.menu = appMenuBar(func() *app { return h.app })
 	h.app.menubar = rig.menu
@@ -116,10 +121,94 @@ func normalizeAccelerator(acc string) string {
 	return strings.Join(append(mods, key), "+")
 }
 
+// menuSpecItem is one entry of the menu specification of
+// TestMenuBarLayoutAndAccelerators: an item of the menu bar that carries an
+// ID, with the exact label and accelerator the menu must give it.
+type menuSpecItem struct {
+	id    string
+	label string
+	accel string
+}
+
+// menuBarSpec is the specification of every menu-bar item that carries an
+// ID: one group per menu, holding the menu's ID-bearing items in the exact
+// order the menu shows them. The groups line up with the top-level menus by
+// position, an empty group standing in for a menu without ID-bearing items,
+// so the Edit and Window role menus keep their slots. A new item adds one
+// line to its own menu's group, so two menu additions on parallel branches
+// meet only when they touch the same menu. The application menu's label is
+// the running app's name, so the group names here document the position
+// instead of matching a label.
+var menuBarSpec = []struct {
+	menu  string
+	items []menuSpecItem
+}{
+	{menu: "application", items: []menuSpecItem{
+		{menuIDSettings, "Settings…", "CmdOrCtrl+,"},
+	}},
+	{menu: "File", items: []menuSpecItem{
+		{menuIDNewRepository, "New Repository…", ""},
+		{menuIDClone, "Clone…", "Shift+CmdOrCtrl+N"},
+		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
+		{menuIDAddSSHRepository, "Add SSH Repository…", ""},
+		{menuIDScanRepositories, "Scan for Repositories…", ""},
+	}},
+	{menu: "Edit", items: nil},
+	{menu: "View", items: []menuSpecItem{
+		{menuIDLocalChanges, "Local Changes", "CmdOrCtrl+1"},
+		{menuIDHistory, "History", "CmdOrCtrl+2"},
+		{menuIDRefresh, "Refresh", "CmdOrCtrl+R"},
+		{menuIDActivity, "Activity", "Alt+CmdOrCtrl+A"},
+	}},
+	{menu: "Repository", items: []menuSpecItem{
+		{menuIDFetch, "Fetch…", "Shift+CmdOrCtrl+F"},
+		{menuIDQuickFetch, "Quick Fetch", "Alt+Shift+CmdOrCtrl+F"},
+		{menuIDPull, "Pull…", "Shift+CmdOrCtrl+L"},
+		{menuIDQuickPull, "Quick Pull", "Alt+Shift+CmdOrCtrl+L"},
+		{menuIDPush, "Push…", "Shift+CmdOrCtrl+P"},
+		{menuIDQuickPush, "Quick Push", "Alt+Shift+CmdOrCtrl+P"},
+		{menuIDSaveStash, "Save Stash…", "Shift+CmdOrCtrl+H"},
+		{menuIDQuickStash, "Quick Stash", "Alt+Shift+CmdOrCtrl+H"},
+		{menuIDNewBranch, "New Branch…", "Shift+CmdOrCtrl+B"},
+		{menuIDNewTag, "New Tag…", "Shift+CmdOrCtrl+G"},
+		{menuIDNewWorktree, "New Worktree…", ""},
+		{menuIDApplyPatch, "Apply Patch…", ""},
+		{menuIDUpdateSubmodules, "Update Submodules", ""},
+		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
+		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
+		{menuIDOpenInEditor, "Open in Editor", ""},
+		{menuIDRepoSettings, "Repository Settings…", ""},
+	}},
+	{menu: "Window", items: nil},
+}
+
+// idsOfItems is the IDs of the items that carry one, in order.
+func idsOfItems(items []*mygo.MenuItem) []string {
+	var ids []string
+	for _, it := range items {
+		if it.ID != "" {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
+// idsOfSpec is the IDs of one specification group, in order.
+func idsOfSpec(items []menuSpecItem) []string {
+	ids := make([]string, 0, len(items))
+	for _, w := range items {
+		ids = append(ids, w.id)
+	}
+	return ids
+}
+
 // The menu bar has the six top-level menus in order — application, File,
-// Edit, View, Repository, Window — every custom item carries the task's ID,
-// label and accelerator, every custom item has a Click handler, and no two
-// items of the whole bar share one accelerator.
+// Edit, View, Repository, Window — and the specification covers the menu bar
+// in both directions: every ID-bearing item of every menu is in the
+// specification, every specification entry is in the menu bar, the order of
+// the ID-bearing items inside each menu matches the specification, and
+// every entry holds its exact label, accelerator and a Click handler. No
+// two items of the whole bar share one accelerator.
 func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -147,44 +236,32 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		t.Fatalf("sixth top-level menu role = %q, want windowMenu", items[5].Role)
 	}
 
-	want := []struct {
-		id    string
-		label string
-		accel string
-	}{
-		{menuIDSettings, "Settings…", "CmdOrCtrl+,"},
-		{menuIDNewRepository, "New Repository…", ""},
-		{menuIDClone, "Clone…", "Shift+CmdOrCtrl+N"},
-		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
-		{menuIDAddSSHRepository, "Add SSH Repository…", ""},
-		{menuIDScanRepositories, "Scan for Repositories…", ""},
-		{menuIDLocalChanges, "Local Changes", "CmdOrCtrl+1"},
-		{menuIDHistory, "History", "CmdOrCtrl+2"},
-		{menuIDRefresh, "Refresh", "CmdOrCtrl+R"},
-		{menuIDFetch, "Fetch…", "Shift+CmdOrCtrl+F"},
-		{menuIDQuickFetch, "Quick Fetch", "Alt+Shift+CmdOrCtrl+F"},
-		{menuIDPull, "Pull…", "Shift+CmdOrCtrl+L"},
-		{menuIDQuickPull, "Quick Pull", "Alt+Shift+CmdOrCtrl+L"},
-		{menuIDPush, "Push…", "Shift+CmdOrCtrl+P"},
-		{menuIDQuickPush, "Quick Push", "Alt+Shift+CmdOrCtrl+P"},
-		{menuIDNewBranch, "New Branch…", "Shift+CmdOrCtrl+B"},
-		{menuIDNewTag, "New Tag…", "Shift+CmdOrCtrl+G"},
-		{menuIDNewWorktree, "New Worktree…", ""},
-		{menuIDApplyPatch, "Apply Patch…", ""},
-		{menuIDUpdateSubmodules, "Update Submodules", ""},
-		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
-		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
+	if len(menuBarSpec) != len(items) {
+		t.Fatalf("the specification covers %d menu(s), the menu bar has %d; every top-level menu needs a group, empty ones included", len(menuBarSpec), len(items))
 	}
-	for _, w := range want {
-		it := menuItem(t, rig, w.id)
-		if it.Label != w.label {
-			t.Errorf("item %q label = %q, want %q", w.id, it.Label, w.label)
+	for i, group := range menuBarSpec {
+		got := idsOfItems(items[i].Submenu)
+		want := idsOfSpec(group.items)
+		if len(got) != len(want) {
+			t.Errorf("%s menu holds %d ID-bearing item(s), the specification %d: got %v, want %v", group.menu, len(got), len(want), got, want)
+			continue
 		}
-		if it.Accelerator != w.accel {
-			t.Errorf("item %q accelerator = %q, want %q", w.id, it.Accelerator, w.accel)
+		for j, id := range want {
+			if got[j] != id {
+				t.Errorf("%s menu item %d = %q, the specification wants %q: got order %v, want %v", group.menu, j, got[j], id, got, want)
+			}
 		}
-		if it.Click == nil {
-			t.Errorf("item %q has no Click handler", w.id)
+		for _, w := range group.items {
+			it := menuItem(t, rig, w.id)
+			if it.Label != w.label {
+				t.Errorf("item %q label = %q, want %q", w.id, it.Label, w.label)
+			}
+			if it.Accelerator != w.accel {
+				t.Errorf("item %q accelerator = %q, want %q", w.id, it.Accelerator, w.accel)
+			}
+			if it.Click == nil {
+				t.Errorf("item %q has no Click handler", w.id)
+			}
 		}
 	}
 	if menuItem(t, rig, menuIDFetch).Submenu != nil {

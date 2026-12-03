@@ -6,43 +6,13 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// menuGateIDs are the twenty-five menu items the dialog gate of the main
-// window manages: the File menu's five entries, the View menu's page items
-// and Refresh, and the whole Repository menu. Settings… and the platform's
-// own items are not among them.
-var menuGateIDs = []string{
-	menuIDNewRepository,
-	menuIDClone,
-	menuIDAddLocalRepository,
-	menuIDAddSSHRepository,
-	menuIDScanRepositories,
-	menuIDLocalChanges,
-	menuIDHistory,
-	menuIDRefresh,
-	menuIDFetch,
-	menuIDQuickFetch,
-	menuIDPull,
-	menuIDQuickPull,
-	menuIDPush,
-	menuIDQuickPush,
-	menuIDSaveStash,
-	menuIDQuickStash,
-	menuIDNewBranch,
-	menuIDNewTag,
-	menuIDNewWorktree,
-	menuIDApplyPatch,
-	menuIDUpdateSubmodules,
-	menuIDShowInFinder,
-	menuIDOpenInTerminal,
-	menuIDOpenInEditor,
-	menuIDRepoSettings,
-}
-
-// menuGateStates copies the last applied enabled state of every gated item,
-// so a test can compare the states of two moments exactly.
+// menuGateStates copies the last applied enabled state of every managed
+// item, so a test can compare the states of two moments exactly. The managed
+// set is the rig's copy of the enabled-state table's keys, the only place
+// the product code writes the set down.
 func menuGateStates(rig *menuBarRig) map[string]bool {
 	out := map[string]bool{}
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		out[id] = rig.states[id]
 	}
 	return out
@@ -53,7 +23,7 @@ func menuGateStates(rig *menuBarRig) map[string]bool {
 // ever synced — it is no entry of the enabled-state table at all.
 func assertMenuGateDisabled(t *testing.T, rig *menuBarRig) {
 	t.Helper()
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		state, applied := rig.states[id]
 		if !applied {
 			t.Errorf("item %q was never synced to the menu; the test proves nothing", id)
@@ -94,7 +64,7 @@ func escapeCloses(t *testing.T, h *testHarness, closed func() bool) {
 }
 
 // A dialog the window itself opens — here the toolbar's Push dialog —
-// disables the twenty-five managed menu items in the rig's applied states while
+// disables every managed menu item in the rig's applied states while
 // leaving Settings… alone, the clicks of Fetch…, New Branch… and Clone…
 // open nothing on top of it, a Quick Fetch starts no git command, and once
 // Escape closes the dialog every item returns to exactly the state it had
@@ -141,7 +111,7 @@ func TestMenuBarGateWindowDialogDisablesMenuAndClicks(t *testing.T) {
 
 	escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
 	after := menuGateStates(rig)
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		if after[id] != baseline[id] {
 			t.Errorf("item %q enabled = %v after the dialog closed, want the pre-dialog state %v", id, after[id], baseline[id])
 		}
@@ -170,7 +140,7 @@ func TestMenuBarGateMenuOpenedDialogDisablesMenu(t *testing.T) {
 
 	escapeCloses(t, h, func() bool { return !h.app.branchCreateUI().open })
 	after := menuGateStates(rig)
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		if after[id] != baseline[id] {
 			t.Errorf("item %q enabled = %v after the dialog closed, want the pre-dialog state %v", id, after[id], baseline[id])
 		}
@@ -243,7 +213,7 @@ func TestMenuBarGateSettingsWindowDialogDoesNotCount(t *testing.T) {
 		t.Fatal("the main window's dialog gate tripped on a Settings window dialog")
 	}
 	after := menuGateStates(rig)
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		if after[id] != baseline[id] {
 			t.Errorf("item %q enabled = %v with a Settings dialog open, want the state without it %v", id, after[id], baseline[id])
 		}
@@ -289,7 +259,7 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	repo.AddBareRemote("origin")
 	// A working-tree change keeps Quick Stash enabled and a recorded
 	// submodule keeps Update Submodules enabled, so every managed item is
-	// enabled at rest and each cycle flips all twenty-five.
+	// enabled at rest and each cycle flips them all.
 	repo.WriteFile("a.txt", "one\ntwo\n")
 	repo.WriteFile(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
 
@@ -297,7 +267,7 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	rig := installMenuBar(h)
 	openSyncRepo(t, h, repo.StoreRepo())
 	h.ui.Frame()
-	for _, id := range menuGateIDs {
+	for _, id := range rig.managedIDs {
 		state, applied := rig.states[id]
 		if !applied {
 			t.Fatalf("item %q was never synced to the menu; the counting below would prove nothing", id)
@@ -310,13 +280,13 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	for cycle := 1; cycle <= 3; cycle++ {
 		rig.resetCounters()
 		openPushDialogFromToolbar(t, h)
-		for _, id := range menuGateIDs {
+		for _, id := range rig.managedIDs {
 			if rig.applied[id] != 1 {
 				t.Errorf("cycle %d: opening the dialog applied item %q %d time(s), want exactly 1", cycle, id, rig.applied[id])
 			}
 		}
-		if n := len(rig.applied); n != len(menuGateIDs) {
-			t.Errorf("cycle %d: opening the dialog applied %d distinct item(s), want %d; %v", cycle, n, len(menuGateIDs), rig.applied)
+		if n := len(rig.applied); n != len(rig.managedIDs) {
+			t.Errorf("cycle %d: opening the dialog applied %d distinct item(s), want %d; %v", cycle, n, len(rig.managedIDs), rig.applied)
 		}
 
 		rig.resetCounters()
@@ -327,15 +297,15 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 
 		rig.resetCounters()
 		escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
-		for _, id := range menuGateIDs {
+		for _, id := range rig.managedIDs {
 			if rig.applied[id] != 1 {
 				t.Errorf("cycle %d: closing the dialog applied item %q %d time(s), want exactly 1", cycle, id, rig.applied[id])
 			}
 		}
-		if n := len(rig.applied); n != len(menuGateIDs) {
-			t.Errorf("cycle %d: closing the dialog applied %d distinct item(s), want %d; %v", cycle, n, len(menuGateIDs), rig.applied)
+		if n := len(rig.applied); n != len(rig.managedIDs) {
+			t.Errorf("cycle %d: closing the dialog applied %d distinct item(s), want %d; %v", cycle, n, len(rig.managedIDs), rig.applied)
 		}
-		for _, id := range menuGateIDs {
+		for _, id := range rig.managedIDs {
 			if !rig.states[id] {
 				t.Errorf("cycle %d: item %q not enabled after the dialog closed", cycle, id)
 			}
