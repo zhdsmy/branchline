@@ -1021,6 +1021,7 @@ func setupScreenshotSSHFolderBrowser(t *testing.T) *testHarness {
 	r, _ := buildRichRepo(t, "branchline")
 
 	root := "/tmp/branchline-test-screenshot-browse"
+	acquireScreenshotFixedLock(t, root)
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatalf("clear fixed browser tree: %v", err)
 	}
@@ -1208,6 +1209,7 @@ func setupScreenshotDeleteBranchModal(t *testing.T) *testHarness {
 func setupScreenshotScanRepositories(t *testing.T) *testHarness {
 	t.Helper()
 	root := "/tmp/branchline-test-screenshot-scan"
+	acquireScreenshotFixedLock(t, root)
 	if err := os.RemoveAll(root); err != nil {
 		t.Fatalf("clear fixed scan tree: %v", err)
 	}
