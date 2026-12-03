@@ -507,6 +507,7 @@ func TestDiffOptionsHeaderControlsFitAtMinWidth(t *testing.T) {
 
 	header := diffHeaderBounds(t, h)
 	for _, name := range []string{
+		"Previous Change", "Next Change",
 		"Show Entire File", "Decrease Context Lines", "Increase Context Lines", "Wrap Lines",
 		"Ignore Whitespace", "Split", "Unified",
 	} {

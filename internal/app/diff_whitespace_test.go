@@ -361,8 +361,14 @@ func TestDiffIgnoreWhitespaceHeaderFitsAtMinWidth(t *testing.T) {
 	if !ok {
 		t.Fatalf("Unified toggle missing at minimum width; texts=%q", h.ui.Texts())
 	}
-	if iwRight := iw.Bounds.X + iw.Bounds.W; iwRight > split.Bounds.X {
-		t.Fatalf("Ignore Whitespace right edge %.2f overlaps Split at %.2f: the toggle overflows into the layout control", iwRight, split.Bounds.X)
+	// The compact header splits its controls over two rows, where -w and
+	// the layout choice no longer share a row and can cross horizontally;
+	// only in the one-row layout must -w end ahead of the capsule.
+	sameRow := iw.Bounds.Y < split.Bounds.Y+split.Bounds.H && split.Bounds.Y < iw.Bounds.Y+iw.Bounds.H
+	if sameRow {
+		if iwRight := iw.Bounds.X + iw.Bounds.W; iwRight > split.Bounds.X {
+			t.Fatalf("Ignore Whitespace right edge %.2f overlaps Split at %.2f: the toggle overflows into the layout control", iwRight, split.Bounds.X)
+		}
 	}
 	for name, b := range map[string]ui.Rect{"Ignore Whitespace": iw.Bounds, "Unified": unified.Bounds} {
 		if right := b.X + b.W; right > 880+0.5 {

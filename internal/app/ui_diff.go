@@ -593,10 +593,11 @@ func diffHeaderLevelFor(avail, controls, statsExtra, badgeExtra float32) int {
 
 // diffHeaderLevel measures the header's fixed content in the fonts it
 // renders with and picks the level fitting avail. The controls' width is
-// the toolbar's icon buttons while a diff is selected, the -w button and
+// the toolbar's icon buttons while a diff is selected, the change
+// navigation while a diff with changes is on display, the -w button and
 // the Split/Unified capsule with its own padding and gap; the extras
 // include the row gap each optional item adds beside its own width.
-func diffHeaderLevel(c *ui.Context, avail float32, badge string, statsShown bool, added, deleted int, tools bool) int {
+func diffHeaderLevel(c *ui.Context, avail float32, badge string, statsShown bool, added, deleted int, tools bool, navCount int) int {
 	measure := func(text string, size float32, weight int) float32 {
 		w, _ := c.MeasureText(0, ui.Span{Text: text, Size: size, Weight: weight})
 		return w
@@ -608,6 +609,10 @@ func diffHeaderLevel(c *ui.Context, avail float32, badge string, statsShown bool
 		4 + 2 // capsule padding and inner gap
 	if tools {
 		controls += diffToolbarGroupWidth()
+		gaps += 8
+	}
+	if navCount > 0 {
+		controls += diffNavGroupWidth(c, navCount)
 		gaps += 8
 	}
 	controls += gaps
@@ -651,13 +656,24 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 	// a diff is selected: the empty header stays the quiet placeholder the
 	// pages without a selection have always shown.
 	tools := d.req.valid()
-	level := diffHeaderLevel(c, avail, badge, statsShown, d.added, d.deleted, tools)
+	// The change navigation joins the controls once the diff on display is
+	// a textual one with changes: it walks hunks, and there are none to
+	// walk while the diff reads, after it failed, or for an image, a
+	// binary file or a file without content changes. The one reading of
+	// the hunks serves both the fit measurement and the group itself:
+	// Hunks copies the slice on every call.
+	navPos := diffNavPosition{}
+	if tools && d.state != nil {
+		navPos = diffNavPositionOf(d.state)
+	}
+	level := diffHeaderLevel(c, avail, badge, statsShown, d.added, d.deleted, tools, navPos.total)
 
 	if level == diffHeaderCompact && tools {
 		// Two rows: the title, badge and layout choice keep the first, and
-		// the content choices — the toolbar buttons and -w — move to the
-		// second. At the minimum window width one row can no longer hold
-		// them all, and clipping a control is worse than a taller header.
+		// the content choices — the change navigation, the toolbar buttons
+		// and -w — move to the second. At the minimum window width one row
+		// can no longer hold them all, and clipping a control is worse than
+		// a taller header.
 		box.Height(58).Gap(2).Children(func() {
 			ui.Row(c.Key("diff-header-title")).
 				Height(28).
@@ -675,6 +691,9 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 				Gap(8).
 				AlignItems(ui.Center).
 				Children(func() {
+					if navPos.total > 0 {
+						d.diffNavGroup(c, p, navPos)
+					}
 					d.diffOptionsGroup(c, s, scope, p)
 					d.ignoreSpaceBtn(c, s, scope, p)
 				})
@@ -692,6 +711,10 @@ func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palett
 				d.headerLeading(c, level, badge, statsShown, p)
 
 				ui.Spacer(c)
+
+				if navPos.total > 0 {
+					d.diffNavGroup(c, p, navPos)
+				}
 
 				if tools {
 					d.diffOptionsGroup(c, s, scope, p)
