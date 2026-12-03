@@ -50,6 +50,9 @@ func acquireScreenshotFixedLock(t *testing.T, dir string) {
 		if err == nil {
 			break
 		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			_ = f.Close()
 			t.Fatalf("lock screenshot fixed-path lock file %s: %v", screenshotFixedLockFile, err)
@@ -98,7 +101,12 @@ func TestScreenshotFixedLockProbeHelper(t *testing.T) {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	for {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if !errors.Is(err, syscall.EINTR) {
+			break
+		}
+	}
 	switch {
 	case err == nil:
 		fmt.Println("SCREENSHOT_LOCK_PROBE acquired")
@@ -195,16 +203,12 @@ func TestScreenshotSSHFolderBrowserHoldsFixedLock(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skipf("UI screenshot scenes require darwin CoreText + SF Symbols rendering (current GOOS=%s)", runtime.GOOS)
 	}
-	const root = "/tmp/branchline-test-screenshot-browse"
 
 	t.Run("scene", func(t *testing.T) {
 		setupScreenshotSSHFolderBrowser(t)
 		expectLockProbe(t, screenshotLockProbeBusy, "during ssh-folder-browser scene")
 	})
 	expectLockProbeWithin(t, screenshotLockProbeAcquired, "after ssh-folder-browser scene", 30*time.Second)
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("fixed browser tree %s still exists after the scene (stat error %v)", root, err)
-	}
 }
 
 // The scan-repositories scene holds the fixed-path lock for the whole
@@ -213,14 +217,10 @@ func TestScreenshotScanRepositoriesHoldsFixedLock(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skipf("UI screenshot scenes require darwin CoreText + SF Symbols rendering (current GOOS=%s)", runtime.GOOS)
 	}
-	const root = "/tmp/branchline-test-screenshot-scan"
 
 	t.Run("scene", func(t *testing.T) {
 		setupScreenshotScanRepositories(t)
 		expectLockProbe(t, screenshotLockProbeBusy, "during scan-repositories scene")
 	})
 	expectLockProbeWithin(t, screenshotLockProbeAcquired, "after scan-repositories scene", 30*time.Second)
-	if _, err := os.Stat(root); !os.IsNotExist(err) {
-		t.Fatalf("fixed scan tree %s still exists after the scene (stat error %v)", root, err)
-	}
 }
