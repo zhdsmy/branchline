@@ -14,14 +14,12 @@ import (
 	"github.com/zhdsmy/branchline/internal/issuelink"
 )
 
-// issueLinkReadScope is the sessionRead scope of the rules read.
-const issueLinkReadScope = "issue-link-rules"
-
 // issueLinkUIState is the per-app state of the issue tracker links: the
 // rules of the open repository, their compiled form, and the cache of split
 // results. Every field is owned by the UI thread; the background read
-// publishes through sessionRead, which drops the result of a repository
-// already switched away from.
+// publishes through the commit box defaults read — the one worker a
+// repository opening spawns past the initial snapshot load — which drops
+// the result of a repository already switched away from.
 type issueLinkUIState struct {
 	repoGen uint64
 
@@ -46,32 +44,6 @@ func issueLinksUI(a *app) *issueLinkUIState {
 		*st = issueLinkUIState{repoGen: gen, cache: map[string][]issuelink.Segment{}}
 	}
 	return st
-}
-
-// readIssueLinkRules reads both rule sets of the open repository in the
-// background when it first loads: one command per file, run where the
-// repository's git runs. A failed read is silent — the details show no
-// links, exactly as a repository without rules does.
-func (a *app) readIssueLinkRules() {
-	type ruleSets struct {
-		clone  []git.TrackerRule
-		shared []git.TrackerRule
-	}
-	sessionRead(a.session, issueLinkReadScope, func(repo *git.Repo) (ruleSets, error) {
-		var out ruleSets
-		if rules, err := repo.TrackerRulesStrict(); err == nil {
-			out.clone = rules
-		}
-		if rules, err := repo.SharedTrackerRules(); err == nil {
-			out.shared = rules
-		}
-		return out, nil
-	}, func(res ruleSets, err error) {
-		if err != nil {
-			return
-		}
-		issueLinksUI(a).setRules(res.clone, res.shared)
-	})
 }
 
 // setRules records the rule sets and compiles them: the clone-local rules

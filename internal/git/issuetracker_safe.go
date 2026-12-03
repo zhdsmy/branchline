@@ -29,13 +29,7 @@ var ErrTrackerRulesInvalid = errors.New("the issue tracker rules hold control ch
 // script's own standard output, 2>&1 sends the command's standard error
 // into the command substitution the shell is already collecting, and 1>&3
 // then sends its standard output to the script's.
-const trackerConfigScript = `
-exec 3>&1
-err=$(git config -f "$f" -z --get-regexp '^issuetracker\.' 2>&1 1>&3); rc=$?
-exec 3>&-
-if [ -n "$err" ]; then printf '%s\n' "$err" >&2; exit 1; fi
-if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then printf 'git config exited %s reading the issue tracker file\n' "$rc" >&2; exit 1; fi
-`
+const trackerConfigScript = `exec 3>&1; err=$(git config -f "$f" -z --get-regexp '^issuetracker\.' 2>&1 1>&3); rc=$?; exec 3>&-; if [ -n "$err" ]; then printf '%s\n' "$err" >&2; exit 1; fi; if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then printf 'git config exited %s reading the issue tracker file\n' "$rc" >&2; exit 1; fi`
 
 // TrackerRulesStrict reads the clone-local issue tracker rules — the ones
 // the repository's own issuetracker file of the git directory holds — with
@@ -44,13 +38,7 @@ if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then printf 'git config exited %s reading
 // The read is a single command of two steps, so the repository on a server
 // reads it there in one round trip.
 func (r *Repo) TrackerRulesStrict() ([]TrackerRule, error) {
-	script := `f=$(git rev-parse --git-path issuetracker) || exit 1
-if [ -e "$f" ] || [ -L "$f" ]; then
-	if [ ! -f "$f" ]; then printf '%s\n' "the issue tracker file is not a regular file" >&2; exit 1; fi
-` + trackerConfigScript + `
-fi
-exit 0
-`
+	script := `f=$(git rev-parse --git-path issuetracker) || exit 1; if [ -e "$f" ] || [ -L "$f" ]; then if [ ! -f "$f" ]; then printf '%s\n' "the issue tracker file is not a regular file" >&2; exit 1; fi; ` + trackerConfigScript + `; fi; exit 0`
 	out, err := r.run(quick, "-c", "alias.branchlinescript=!"+script, "branchlinescript")
 	if err != nil {
 		return nil, err
@@ -66,14 +54,7 @@ exit 0
 // the clone-local read a damaged or inaccessible file is an error rather
 // than no rules.
 func (r *Repo) SharedTrackerRules() ([]TrackerRule, error) {
-	script := `f=.issuetracker
-if [ -L "$f" ]; then exit 0; fi
-if [ -e "$f" ]; then
-	if [ ! -f "$f" ]; then exit 0; fi
-` + trackerConfigScript + `
-fi
-exit 0
-`
+	script := `f=.issuetracker; if [ -L "$f" ]; then exit 0; fi; if [ -e "$f" ]; then if [ ! -f "$f" ]; then exit 0; fi; ` + trackerConfigScript + `; fi; exit 0`
 	out, err := r.run(quick, "-c", "alias.branchlinescript=!"+script, "branchlinescript")
 	if err != nil {
 		return nil, err
@@ -87,10 +68,7 @@ exit 0
 // what the user has. The read goes where the repository's git runs, so a
 // repository on a server reads its file there.
 func (r *Repo) readTrackerFileRaw() (content string, exists bool, err error) {
-	script := `f=$(git rev-parse --git-path issuetracker) || exit 1
-if [ -f "$f" ]; then echo yes; cat -- "$f"
-elif [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' "the issue tracker file is not a regular file" >&2; exit 1
-else echo no; fi`
+	script := `f=$(git rev-parse --git-path issuetracker) || exit 1; if [ -f "$f" ]; then echo yes; cat -- "$f"; elif [ -e "$f" ] || [ -L "$f" ]; then printf '%s\n' "the issue tracker file is not a regular file" >&2; exit 1; else echo no; fi`
 	out, err := r.Script(script)
 	if err != nil {
 		return "", false, err
@@ -324,18 +302,13 @@ func (r *Repo) SafeSetTrackerRules(next, expected []TrackerRule, readErr error) 
 	// allows. Anything failing leaves the original file as it is, and the
 	// cleanup removes the temporary file.
 	enc := base64.StdEncoding.EncodeToString([]byte(body))
-	writeScript := `f=$(git rev-parse --git-path issuetracker) || exit 1
-d=$(dirname -- "$f") || exit 1
-t=$(mktemp "$d/branchline-tmp.XXXXXX") || exit 1
-printf '%s' ` + ShellQuote(enc) + ` | (base64 -d 2>/dev/null || base64 -D) > "$t" || { rm -f -- "$t"; exit 1; }
-printf '%s\n' "$t"`
+	writeScript := `f=$(git rev-parse --git-path issuetracker) || exit 1; d=$(dirname -- "$f") || exit 1; t=$(mktemp "$d/branchline-tmp.XXXXXX") || exit 1; printf '%s' ` + ShellQuote(enc) + ` | (base64 -d 2>/dev/null || base64 -D) > "$t" || { rm -f -- "$t"; exit 1; }; printf '%s\n' "$t"`
 	tmp, err := r.Script(writeScript)
 	if err != nil {
 		return fmt.Errorf("writing the issue tracker rules: %w", err)
 	}
 	tmp = strings.TrimSpace(tmp)
-	moveScript := `f=$(git rev-parse --git-path issuetracker) || exit 1
-mv -- ` + ShellQuote(tmp) + ` "$f"`
+	moveScript := `f=$(git rev-parse --git-path issuetracker) || exit 1; mv -- ` + ShellQuote(tmp) + ` "$f"`
 	if _, err := r.Script(moveScript); err != nil {
 		// The original file is untouched: the move never happened. The
 		// temporary file must not remain.
