@@ -37,7 +37,15 @@ func (a *app) view(c *ui.Context) {
 	if c.Vibrancy() {
 		c.Root().Background(ui.Transparent)
 	}
-	ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
+	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
+	// The whole window takes folders dragged in from other apps — unless a
+	// dialog is open, which suspends the target so a drop then answers
+	// nothing. The flag reads the last frame's count: the frame the dialog
+	// opens still carries the target, and every frame after it does not.
+	if !a.dialogOpen {
+		a.repoDropTarget(root)
+	}
+	root.Children(func() {
 		side := ui.Column(c.Key("sidebar")).Width(sidebarWidth)
 		if !c.Vibrancy() {
 			side.Background(p.sidebar)
