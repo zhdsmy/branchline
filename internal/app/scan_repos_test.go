@@ -1908,8 +1908,9 @@ func TestScanReposReverseSymlinkLoopbackSSH(t *testing.T) {
 }
 
 // The resolution of the list's paths costs no extra remote command when the
-// list holds nothing of the scanned server: scanning is exactly the one ssh
-// invocation it always was.
+// list holds nothing of the scanned server — a repository of another server
+// among it, whose paths must never be resolved on the scanned one: scanning
+// is exactly the one ssh invocation it always was.
 func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "ssh-count.log")
 	wrapper := "#!/bin/sh\n" +
@@ -1930,7 +1931,10 @@ func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 	root := srv.TempDir(t, "scancount")
 	scanReposServerRepo(t, srv, root+"/alpha")
 
-	h := newTestApp(t)
+	h := newTestApp(t,
+		store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "elsewhere"), Name: "elsewhere"},
+		store.Repo{Kind: store.SSH, Host: "other.example.invalid", User: "ada", Port: 22, Path: "/srv/repos/theirs", Name: "theirs"},
+	)
 	scanReposOpenDialog(t, h)
 	if err := h.ui.Click("SSH Server"); err != nil {
 		t.Fatalf("click SSH Server segment: %v\ntexts=%q", err, h.ui.Texts())
