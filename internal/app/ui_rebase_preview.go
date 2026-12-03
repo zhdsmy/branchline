@@ -7,6 +7,12 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+const (
+	irResultRowHeight     float32 = 22
+	irResultRowGap        float32 = 2
+	irResultListMaxHeight float32 = 132
+)
+
 // interactiveRebaseResult is one commit the rebase leaves behind: the fold
 // chain it comes from, newest first across the list the preview shows. hash
 // and short are the chain head's, title its subject — or the first line of
@@ -42,9 +48,11 @@ func interactiveRebaseResults(rows []*interactiveRebaseRow, chains []interactive
 			}
 		}
 		title := parent.subject
-		if draft, ok := drafts[parent.hash]; ok {
-			first, _, _ := strings.Cut(draft, "\n")
-			title = first
+		if parent.action == "Reword" || (len(chain.squash) > 0 && parent.action != "Edit") {
+			if draft, ok := drafts[parent.hash]; ok {
+				first, _, _ := strings.Cut(draft, "\n")
+				title = strings.TrimRight(first, "\r")
+			}
 		}
 		results = append(results, interactiveRebaseResult{
 			hash:     parent.hash,
@@ -116,7 +124,9 @@ func (a *app) interactiveRebaseResultSection(c *ui.Context, p palette, st *inter
 	st.resultList.Key = func(row int) any { return results[row].hash }
 	st.resultList.Label = func(row int) string { return "Rebase result " + results[row].short + " " + results[row].title }
 	ui.List(c.Key("ir-result-scroll"), &st.resultList, len(results)).
-		MaxHeight(132).Gap(2).FillWidth().
+		Label("Rebase Result Commits").
+		Height(interactiveRebaseListHeight(len(results), irResultRowHeight, irResultRowGap, irResultListMaxHeight)).
+		Gap(irResultRowGap).FillWidth().
 		Rows(func(r ui.ListRow) {
 			a.interactiveRebaseResultRow(r.Context, p, results[r.Index])
 		})
@@ -137,7 +147,7 @@ func (a *app) interactiveRebaseResultRow(c *ui.Context, p palette, result intera
 	if result.folded > 0 {
 		marks = append(marks, fmt.Sprintf("+%d folded", result.folded))
 	}
-	ui.Row(c.Key("ir-result-row-" + result.hash)).Height(22).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
+	ui.Row(c.Key("ir-result-row-" + result.hash)).Height(irResultRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, result.short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
 		ui.Text(c, result.title).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		if len(marks) > 0 {

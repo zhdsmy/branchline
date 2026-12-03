@@ -10,6 +10,24 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
+// interactiveRebaseListHeight returns the exact height of a fixed-height
+// virtual list up to maxHeight: giving the list its real height from the
+// first frame avoids an initial layout sized from an estimated row height
+// jumping when the rows are measured, which would shift the centered dialog
+// underneath a pointer press on a draggable row.
+const (
+	irRowHeight     float32 = 30
+	irRowGap        float32 = 2
+	irRowsMaxHeight float32 = 320
+)
+
+func interactiveRebaseListHeight(count int, rowHeight, gap, maxHeight float32) float32 {
+	if count <= 0 {
+		return 0
+	}
+	return min(float32(count)*rowHeight+float32(count-1)*gap, maxHeight)
+}
+
 // irShort abbreviates a commit hash the way the commit list does, for the
 // accessibility labels of the plan rows.
 func irShort(h string) string {
@@ -459,7 +477,7 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 				// The drop cannot swap rows while the rows build for the same
 				// reason a move button cannot, so it queues into the same
 				// moves list and applies once the whole list is built.
-				if len(rows) != 1 {
+				if len(rows) != 1 || rows[0] < 0 || rows[0] >= len(st.rows) || to < 0 || to > len(st.rows) {
 					return
 				}
 				after := ""
@@ -469,7 +487,8 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 				st.moves = append(st.moves, interactiveRebaseMove{hash: st.rows[len(st.rows)-1-rows[0]].hash, after: after})
 			}
 			ui.List(c.Key("ir-rows-scroll"), &st.list, len(st.rows)).
-				MaxHeight(320).Gap(2).FillWidth().
+				Height(interactiveRebaseListHeight(len(st.rows), irRowHeight, irRowGap, irRowsMaxHeight)).
+				Gap(irRowGap).FillWidth().
 				Rows(func(r ui.ListRow) {
 					a.interactiveRebaseRowView(r.Context, p, st, st.rows, len(st.rows)-1-r.Index)
 				})
@@ -514,14 +533,7 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*interactiveRebaseRow, pos int) {
 	row := display[pos]
 	short := irShort(row.hash)
-	// The rows are exactly as tall as the height the list estimates an
-	// unmeasured row at — eight units of the theme's spacing — so its
-	// first layout measures every row in the visible range and none
-	// builds late: a row built late forgets the input its elements took
-	// that pass, and a press that is a click, as every one on the action
-	// choice is, would never land. Draggable rows widen the window of
-	// those late builds across the form's first frames.
-	ui.Row(c.Key("ir-row-" + row.hash)).Height(32).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
+	ui.Row(c.Key("ir-row-" + row.hash)).Height(irRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
 		ui.Text(c, row.subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		ui.Text(c, row.author).FontSize(11.5).TextColor(p.muted).SingleLine().Ellipsis("…").Width(96).Shrink(0)

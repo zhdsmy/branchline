@@ -139,6 +139,36 @@ func TestInteractiveRebaseResultPreview(t *testing.T) {
 			t.Fatalf("fixup fold result = %+v, want one commit folding 1", got)
 		}
 	})
+
+	t.Run("stale drafts on non-message chains never replace the subject", func(t *testing.T) {
+		rows := []*interactiveRebaseRow{
+			irPreviewRow("aaaaaaa1", "alpha", "Pick"),
+			irPreviewRow("bbbbbbb2", "beta", "Fixup"),
+			irPreviewRow("ccccccc3", "gamma", "Edit"),
+			irPreviewRow("ddddddd4", "delta", "Squash"),
+			irPreviewRow("eeeeeee5", "epsilon", "Pick"),
+			irPreviewRow("fffffff6", "zeta", "Squash"),
+		}
+		drafts := map[string]string{
+			"aaaaaaa1": "stale pick+fixup draft",
+			"ccccccc3": "stale edit+squash draft",
+			"eeeeeee5": "active squash draft\r\n\r\nbody",
+		}
+		got := results(rows, drafts)
+		if len(got) != 3 {
+			t.Fatalf("results = %+v, want three commits", got)
+		}
+		// Newest first: epsilon (active squash), gamma (edit+squash), alpha (pick+fixup).
+		if got[0].hash != "eeeeeee5" || got[0].title != "active squash draft" {
+			t.Fatalf("active squash chain = %+v, want trimmed draft title", got[0])
+		}
+		if got[1].hash != "ccccccc3" || got[1].title != "gamma" {
+			t.Fatalf("edit+squash chain = %+v, want original subject gamma", got[1])
+		}
+		if got[2].hash != "aaaaaaa1" || got[2].title != "alpha" {
+			t.Fatalf("pick+fixup chain = %+v, want original subject alpha", got[2])
+		}
+	})
 }
 
 // --- result preview UI ---
@@ -253,6 +283,9 @@ func TestRebaseInteractiveResultExpandAndMarks(t *testing.T) {
 		t.Fatalf("click Show Result: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
+	if _, ok := h.ui.AccessByRole(ui.RoleList, "Rebase Result Commits"); !ok {
+		t.Fatalf("result list accessibility node missing while expanded; texts=%q", h.ui.Texts())
+	}
 
 	// Two result rows, newest first: ir two's chain (folding three and four)
 	// above ir one's.
@@ -325,6 +358,131 @@ func irResultRowNames(h *testHarness) []string {
 		}
 	}
 	return names
+}
+
+// Changing an action, clicking a move button, dragging a row, typing in the
+// message editor and resetting the draft each update both the summary and the
+// expanded result list in the same frame; switching back to Pick hides any
+// stale draft from the preview; idle frames reuse the cached result slice
+// without recomputing.
+func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
+	repo := newGitRepo(t, "ir-preview-live")
+	repo.CommitFile("base.txt", "base\n", "base commit")
+	onto := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	hashes := irMessageFixture(t, repo, "ir one", "ir two", "ir three", "ir four")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openIRDialog(t, h, onto, "base commit")
+	drainIRPlan(t, h)
+
+	if err := h.ui.Click("Show Result"); err != nil {
+		t.Fatalf("click Show Result: %v", err)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleList, "Rebase Result Commits"); !ok {
+		t.Fatalf("result list missing on Show Result click frame; texts=%q", h.ui.Texts())
+	}
+	assertIRSummary(t, h, "After the rebase: 4 commits.")
+
+	// Action change: choosing Squash updates summary and expanded list on the
+	// KeyEnter frame itself, without an extra Frame().
+	if err := h.ui.Click("Action " + irShort(hashes[3])); err != nil {
+		t.Fatalf("open action choice of ir four: %v", err)
+	}
+	for range 3 {
+		h.ui.Key(0, ui.KeyDown)
+	}
+	h.ui.Key(0, ui.KeyEnter)
+	assertIRSummary(t, h, "After the rebase: 3 commits (1 folded).")
+	if !hasExactText(h.ui, "+1 folded") {
+		t.Fatalf("expanded list missed +1 folded on the action-change frame; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[3])+" ir four"); ok {
+		t.Fatalf("squashed row still shown in expanded list on the action-change frame; rows=%q", irResultRowNames(h))
+	}
+
+	// Arrow button: moving the squashed row down re-folds it under ir two in
+	// the same click frame.
+	if err := h.ui.Click("Move Down " + irShort(hashes[3])); err != nil {
+		t.Fatalf("click Move Down: %v", err)
+	}
+	assertIRSummary(t, h, "After the rebase: 3 commits (1 folded).")
+	threeY := irResultRowBounds(t, h, hashes[2]).Y
+	twoY := irResultRowBounds(t, h, hashes[1]).Y
+	if threeY >= twoY {
+		t.Fatalf("ir three at y=%v not above ir two at y=%v on the move-button frame", threeY, twoY)
+	}
+	drainIRMessages(t, h)
+
+	// Real drag: dragging ir four back above ir three moves it back to folding
+	// into ir three in the same release frame.
+	px, py := irSubjectPoint(t, h, hashes[3], "ir four")
+	top := irSel(t, h, hashes[2])
+	irDrag(h, px, py, px, top.Bounds.Y+2)
+	assertIRSummary(t, h, "After the rebase: 3 commits (1 folded).")
+	if !hasExactText(h.ui, "+1 folded") {
+		t.Fatalf("expanded list missed +1 folded on the drag-release frame; texts=%q", h.ui.Texts())
+	}
+	drainIRMessages(t, h)
+
+	// Draft edit and Reset Message: typing updates the expanded list title on
+	// the same Type frame, and Reset Message restores it on the click frame.
+	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
+		t.Fatalf("open message editor for ir three: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	if err := h.ui.Click("Commit message"); err != nil {
+		t.Fatalf("focus Commit message: %v", err)
+	}
+	h.ui.Command("selectAll")
+	h.ui.Type("live preview title\n\nfolded body")
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" live preview title"); !ok {
+		t.Fatalf("draft title missing in expanded list on the Type frame; rows=%q", irResultRowNames(h))
+	}
+	if err := h.ui.Click("Reset Message"); err != nil {
+		t.Fatalf("click Reset Message: %v", err)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" ir three"); !ok {
+		t.Fatalf("original subject missing in expanded list on the Reset Message frame; rows=%q", irResultRowNames(h))
+	}
+
+	// Stale draft: editing a squash draft and switching back to Pick leaves
+	// the preview showing the original subject, matching what Rebase runs.
+	if err := h.ui.Click("Commit message"); err != nil {
+		t.Fatalf("refocus Commit message: %v", err)
+	}
+	h.ui.Command("selectAll")
+	h.ui.Type("abandoned draft")
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" abandoned draft"); !ok {
+		t.Fatalf("abandoned draft did not show before revert; rows=%q", irResultRowNames(h))
+	}
+	chooseIRActionUp(t, h, hashes[3], "Squash", "Pick")
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" ir three"); !ok {
+		t.Fatalf("stale draft leaked into expanded result list after reverting Squash to Pick; rows=%q", irResultRowNames(h))
+	}
+
+	// Idle frames hit the derived cache without recomputing results: the
+	// cached slice backing pointer stays identical across frames, and an
+	// uncounted in-place action mutation keeps the cached summary and rows.
+	st := interactiveRebaseUI(h.app)
+	beforePtr := &st.derived.results[0]
+	for range 4 {
+		h.ui.Frame()
+	}
+	if &st.derived.results[0] != beforePtr {
+		t.Fatal("idle frames recomputed derived.results instead of hitting the cache")
+	}
+	irRowOf(t, h, hashes[3]).action = "Drop"
+	for range 3 {
+		h.ui.Frame()
+	}
+	if &st.derived.results[0] != beforePtr {
+		t.Fatal("in-place mutation without planVersion recomputed derived.results")
+	}
+	assertIRSummary(t, h, "After the rebase: 4 commits.")
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
 }
 
 // --- message warning ---
@@ -427,6 +585,9 @@ func TestRebaseInteractiveMessageWarning(t *testing.T) {
 
 	// Soft limit: the quiet shade, no hard-limit phrasing.
 	typeIREditorMessage(t, h, "1234567890123456789012345")
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Rebase Message Warning"); !ok {
+		t.Fatalf("warning status role missing for soft limit; texts=%q", h.ui.Texts())
+	}
 	if !hasExactText(h.ui, "Subject is 25 characters, past the soft limit of 20.") {
 		t.Fatalf("soft-limit warning missing in the editor; texts=%q", h.ui.Texts())
 	}
@@ -434,6 +595,9 @@ func TestRebaseInteractiveMessageWarning(t *testing.T) {
 
 	// Hard limit: the severe shade.
 	typeIREditorMessage(t, h, "12345678901234567890123456789012345")
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Rebase Message Warning"); !ok {
+		t.Fatalf("warning status role missing for hard limit; texts=%q", h.ui.Texts())
+	}
 	if !hasExactText(h.ui, "Subject is 35 characters, past the limit of 30.") {
 		t.Fatalf("hard-limit warning missing in the editor; texts=%q", h.ui.Texts())
 	}
