@@ -315,8 +315,6 @@ func TestWorktreeSidebarFilter(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	before := len(sidebarPlaceholderTexts(h))
-
 	// The branch name matches: the linked row stays, the main row goes.
 	typeSidebarFilter(t, h, "topic")
 	if got := worktreeRowKeys(h); len(got) != 1 {
@@ -338,24 +336,28 @@ func TestWorktreeSidebarFilter(t *testing.T) {
 		t.Fatalf("filtered by the main directory name: rows = %q, want exactly the main row", got)
 	}
 
-	// Nothing of the section matches: No matches stands in it, as in the
-	// other sections.
+	// Nothing of the section matches: No matches stands in it, exactly as it
+	// does in the Branches section — the fixture's Remotes, Tags and Stashes
+	// sections are empty, so theirs keep their empty-state placeholders.
 	typeSidebarFilter(t, h, "zzz-no-such-worktree")
 	if got := worktreeRowKeys(h); len(got) != 0 {
 		t.Fatalf("rows under a filter matching nothing: %q", got)
 	}
 	placeholders := sidebarPlaceholderTexts(h)
-	if len(placeholders) != before+4 {
-		t.Fatalf("placeholder texts under the filter = %q, want %d more than the %d before", placeholders, 4, before)
-	}
 	noMatches := 0
 	for _, text := range placeholders {
 		if text == "No matches" {
 			noMatches++
 		}
 	}
-	if noMatches != 4 {
-		t.Fatalf("%d No matches placeholders, want 4 (Branches, Remotes, Tags, Worktrees)", noMatches)
+	if noMatches != 2 {
+		t.Fatalf("%d No matches placeholders, want 2 (Branches and Worktrees); all placeholders %q", noMatches, placeholders)
+	}
+	// The Worktrees placeholder stands after the Stashes section, where the
+	// section's rows would be: it is the last placeholder of the table.
+	if placeholders[len(placeholders)-1] != "No matches" {
+		t.Fatalf("the last placeholder = %q, want the Worktrees section's No matches; all placeholders %q",
+			placeholders[len(placeholders)-1], placeholders)
 	}
 
 	// Clearing the box brings every row back.
@@ -523,13 +525,15 @@ func TestWorktreeOpenOnDoubleClick(t *testing.T) {
 
 // Opening the main checkout from inside a linked one reuses the repository
 // list entry the main checkout already has: the entry keeps its identity
-// and the name the user gave it, and no second entry appears.
+// and the name the user gave it, and no second entry appears. The entry is
+// seeded at the checkout's canonical path, the form the application's own
+// Add Local Repository flow saves — opening resolves to exactly that form.
 func TestWorktreeOpenMainReusesEntry(t *testing.T) {
 	repo, linked := worktreeFixture(t, "wt-open-reuse", "linked", "topic")
 	mainPath := realPath(t, repo.Path())
 
 	h := newTestApp(t)
-	savedMain := h.openRepo(repo.StoreRepo())
+	savedMain := h.openRepo(store.Repo{Kind: store.Local, Path: mainPath, Name: "wt-open-reuse"})
 	h.drain()
 	if err := h.store.Rename(savedMain.ID, "my main checkout"); err != nil {
 		t.Fatalf("rename the main entry: %v", err)
@@ -577,6 +581,7 @@ func TestWorktreeOpenMissingDirectoryShowsToast(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 	before := len(h.store.Repos())
+	originalPath := h.app.session.Meta().Path
 
 	if err := os.RemoveAll(linked); err != nil {
 		t.Fatalf("delete the linked checkout directory: %v", err)
@@ -593,8 +598,8 @@ func TestWorktreeOpenMissingDirectoryShowsToast(t *testing.T) {
 	if len(h.store.Repos()) != before {
 		t.Fatalf("the repository list changed from %d to %d entries although the open failed", before, len(h.store.Repos()))
 	}
-	if got := h.app.session.Meta().Path; got != realPath(t, repo.Path()) {
-		t.Fatalf("active repository = %q, want the session untouched at the main checkout", got)
+	if got := h.app.session.Meta().Path; got != originalPath {
+		t.Fatalf("active repository = %q, want the session untouched at %q", got, originalPath)
 	}
 }
 
