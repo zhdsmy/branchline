@@ -125,6 +125,7 @@ func (a *app) refsSidebar(c *ui.Context) {
 	a.remoteDialogs(c)
 	a.branchCreateModals(c)
 	a.remoteWebFrame(c)
+	a.worktreeSidebarServices(c)
 }
 
 // newBranchRow is the New Branch entry at the head of the Branches section.

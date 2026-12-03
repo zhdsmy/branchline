@@ -8,8 +8,10 @@ package app
 // outside the temporary directories is touched.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,15 +87,6 @@ func sidebarSectionEntry(h *testHarness, title string) (sidebarRowEntry, bool) {
 		}
 	}
 	return sidebarRowEntry{}, false
-}
-
-// rowsBacking reports whether a and b are the same row table backing array:
-// the row cache answered a frame with its cached rows instead of rebuilding.
-func rowsBacking[T any](a, b []T) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return len(a) == 0 && len(b) == 0
-	}
-	return &a[0] == &b[0]
 }
 
 // waitPosted blocks until at least one UI callback waits in the queue
@@ -431,7 +424,7 @@ func TestWorktreeSidebarRowCacheTracksWorktrees(t *testing.T) {
 	// Unchanged inputs answer with the cached rows: the very slice the
 	// table was built with comes back.
 	h.ui.Frame()
-	if rows := h.app.refsView.sidebarRows.rows; !rowsBacking(before, rows) {
+	if rows := h.app.refsView.sidebarRows.rows; !sameBackingSlice(before, rows) {
 		t.Fatal("an unchanged frame rebuilt the row table")
 	}
 
@@ -445,7 +438,7 @@ func TestWorktreeSidebarRowCacheTracksWorktrees(t *testing.T) {
 	h.app.session.snapshot.Worktrees = snap.Worktrees[:1]
 	h.ui.Frame()
 	rows := h.app.refsView.sidebarRows.rows
-	if rowsBacking(before, rows) {
+	if sameBackingSlice(before, rows) {
 		t.Fatal("the row table did not rebuild when the worktree list changed")
 	}
 	if _, ok := sidebarSectionEntry(h, "Worktrees"); ok {
@@ -753,6 +746,25 @@ func TestWorktreeRemoveClean(t *testing.T) {
 	if !branchExists(t, repo, "topic") {
 		t.Fatal("the branch of the removed checkout was deleted")
 	}
+	// Leaving the force checkbox unticked runs git worktree remove without --force.
+	var removeCmd *git.CommandRecord
+	for _, e := range activityEntries(h) {
+		if !strings.Contains(e.label, "Remove worktree") {
+			continue
+		}
+		cmds, _ := e.commands()
+		for i := range cmds {
+			if len(cmds[i].Args) >= 2 && cmds[i].Args[0] == "worktree" && cmds[i].Args[1] == "remove" {
+				removeCmd = &cmds[i]
+			}
+		}
+	}
+	if removeCmd == nil {
+		t.Fatal("expected a logged git worktree remove command")
+	}
+	if slices.Contains(removeCmd.Args, "--force") || slices.Contains(removeCmd.Args, "-f") {
+		t.Fatalf("git worktree remove carried force although the checkbox stayed unticked: %q", removeCmd.Args)
+	}
 }
 
 // A checkout holding uncommitted changes refuses removal without the
@@ -794,7 +806,7 @@ func TestWorktreeRemoveDirtyRequiresForce(t *testing.T) {
 	// checkout, changes and all.
 	menu = openWorktreeMenu(t, h, linked)
 	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err != nil {
-		t.Fatalf("choose Remove Worksheet… again: %v; menu=%q", err, menu)
+		t.Fatalf("choose Remove Worktree… again: %v; menu=%q", err, menu)
 	}
 	h.ui.Frame()
 	mustClick(t, h, "Also delete uncommitted changes and untracked files")
@@ -962,4 +974,412 @@ func TestWorktreePathsWithSpacesAndUnicode(t *testing.T) {
 	if _, err := os.Stat(linked); !os.IsNotExist(err) {
 		t.Fatalf("unicode checkout directory still exists: %v", err)
 	}
+}
+
+// Mounting the Worktrees services from refsSidebar keeps an open removal
+// confirmation alive and clickable when the sidebar scrolls away from the
+// section or collapses it, and Copy Path writes to the clipboard even from
+// rows scrolled down past the first viewport.
+func TestWorktreeRemoveDialogSurvivesScrollAndCollapse(t *testing.T) {
+	repo, linked := worktreeFixture(t, "wt-dialog-mount", "linked", "topic")
+	for i := 0; i < 40; i++ {
+		repo.CreateBranch(fmt.Sprintf("br-%02d", i))
+	}
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	// Scroll down to the Worktrees row and verify Copy Path writes the full path.
+	scrollSidebarRowIntoView(t, h, "wt-"+linked)
+	h.ui.SetClipboard("")
+	menu := openWorktreeMenu(t, h, linked)
+	if err := h.ui.ChooseMenuItem("Copy Path"); err != nil {
+		t.Fatalf("choose Copy Path from scrolled row: %v; menu=%q", err, menu)
+	}
+	if got := h.ui.Clipboard(); got != linked {
+		t.Fatalf("clipboard after scrolled Copy Path = %q, want %q", got, linked)
+	}
+
+	// Open the removal dialog, then scroll the sidebar all the way to the top
+	// so no worktree row is built by the virtual list.
+	menu = openWorktreeMenu(t, h, linked)
+	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err != nil {
+		t.Fatalf("choose Remove Worktree…: %v; menu=%q", err, menu)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("remove dialog did not open; texts=%q", h.ui.Texts())
+	}
+
+	h.app.refsView.sidebarList.ScrollIntoView(0)
+	h.ui.Frame()
+	h.ui.Frame()
+	if !hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("remove dialog vanished after scrolling the sidebar away; texts=%q", h.ui.Texts())
+	}
+
+	// Collapsing the Worktrees section drops every worktree row from the row
+	// table; the confirmation dialog must stay mounted and confirmable.
+	worktreeUI(h.app).collapsed = true
+	h.ui.Frame()
+	if got := worktreeRowKeys(h); len(got) != 0 {
+		t.Fatalf("worktree rows still in row table after collapsing: %q", got)
+	}
+	if !hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("remove dialog vanished after collapsing Worktrees; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Confirm Remove Worktree")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("confirming dialog after scroll and collapse failed: %v", err)
+	}
+	if _, err := os.Stat(linked); !os.IsNotExist(err) {
+		t.Fatalf("linked checkout directory still exists after confirming: %v", err)
+	}
+}
+
+// When the main worktree is a bare repository (git clone --bare plus
+// worktree add) and a linked checkout is opened, the bare row shows its
+// directory name without a branch or "detached", disables Open and
+// double-click, disables Remove Worktree…, and still allows Copy Path.
+func TestWorktreeSidebarBareMainWorktree(t *testing.T) {
+	src := newGitRepo(t, "wt-bare-src")
+	src.CommitFile("base.txt", "base\n", "initial commit")
+
+	root := t.TempDir()
+	bareDir := filepath.Join(root, "origin.git")
+	runGitCommand(t, root, "clone", "--bare", src.Path(), bareDir)
+	barePath := realPath(t, bareDir)
+
+	linkedDir := filepath.Join(root, "linked")
+	runGitCommand(t, bareDir, "worktree", "add", "--", linkedDir, "main")
+	linkedPath := realPath(t, linkedDir)
+
+	h := newTestApp(t)
+	h.openRepo(store.Repo{Kind: store.Local, Path: linkedPath, Name: "linked"})
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("loading linked checkout of a bare repo failed: %v", err)
+	}
+
+	snap := h.app.session.Snapshot()
+	if len(snap.Worktrees) != 2 {
+		t.Fatalf("snapshot worktrees = %+v, want 2 (bare main + linked)", snap.Worktrees)
+	}
+	if snap.Worktrees[0].Path != barePath || snap.Worktrees[0].Head != "" || snap.Worktrees[0].Branch != "" {
+		t.Fatalf("bare main worktree = %+v, want path=%q with empty Head and Branch", snap.Worktrees[0], barePath)
+	}
+	if !snap.Worktrees[1].Current || snap.Worktrees[1].Path != linkedPath {
+		t.Fatalf("linked worktree = %+v, want Current=true at %q", snap.Worktrees[1], linkedPath)
+	}
+
+	if _, ok := h.ui.Find("origin.git"); !ok {
+		t.Fatalf("bare repository directory name missing from sidebar; texts=%q", h.ui.Texts())
+	}
+	if hasExactText(h.ui, "detached") {
+		t.Fatalf("bare repository row must not display detached; texts=%q", h.ui.Texts())
+	}
+
+	// Double-clicking the bare row does nothing (no toast, stays on linked).
+	beforeRepos := len(h.store.Repos())
+	doubleClick(t, h.ui, barePath)
+	h.drain()
+	if got := h.app.session.Meta().Path; got != linkedPath {
+		t.Fatalf("active repository after double-clicking bare row = %q, want %q", got, linkedPath)
+	}
+	if h.ui.HasText("Cannot open worktree") {
+		t.Fatalf("double-clicking bare row attempted to open it; texts=%q", h.ui.Texts())
+	}
+	if len(h.store.Repos()) != beforeRepos {
+		t.Fatalf("store entries changed from %d to %d after double-clicking bare row", beforeRepos, len(h.store.Repos()))
+	}
+
+	// Context menu on the bare row: Open disabled, Remove Worktree… disabled, Copy Path works.
+	h.ui.SetClipboard("")
+	openWorktreeMenu(t, h, barePath)
+	if err := h.ui.ChooseMenuItem("Open"); err == nil {
+		t.Fatal("Open is enabled on the bare main worktree row")
+	}
+	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err == nil {
+		t.Fatal("Remove Worktree… is enabled on the bare main worktree row")
+	}
+	if err := h.ui.ChooseMenuItem("Copy Path"); err != nil {
+		t.Fatalf("Copy Path on bare row failed: %v", err)
+	}
+	if got := h.ui.Clipboard(); got != barePath {
+		t.Fatalf("clipboard after Copy Path on bare row = %q, want %q", got, barePath)
+	}
+}
+
+// Removing a locked linked worktree is refused by git both with and without
+// force: the write error surfaces without crashing and the directory and git
+// registration remain intact.
+func TestWorktreeRemoveLockedRefused(t *testing.T) {
+	repo, linked := worktreeFixture(t, "wt-remove-locked", "linked", "topic")
+	repo.Git("worktree", "lock", "--", linked)
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	for _, withForce := range []bool{false, true} {
+		menu := openWorktreeMenu(t, h, linked)
+		if err := h.ui.ChooseMenuItem("Remove Worktree…"); err != nil {
+			t.Fatalf("force=%v choose Remove Worktree…: %v; menu=%q", withForce, err, menu)
+		}
+		h.ui.Frame()
+		if withForce {
+			mustClick(t, h, "Also delete uncommitted changes and untracked files")
+			h.ui.Frame()
+		}
+		mustClick(t, h, "Confirm Remove Worktree")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil {
+			t.Fatalf("force=%v removing locked worktree succeeded, want git refusal", withForce)
+		}
+		if !h.ui.HasText(err.Error()) {
+			t.Fatalf("force=%v write error %q not rendered in UI; texts=%q", withForce, err.Error(), h.ui.Texts())
+		}
+		if _, statErr := os.Stat(linked); statErr != nil {
+			t.Fatalf("force=%v locked worktree directory missing after refusal: %v", withForce, statErr)
+		}
+		if out := repo.Git("worktree", "list", "--porcelain"); !strings.Contains(out, linked) {
+			t.Fatalf("force=%v git no longer lists locked worktree:\n%s", withForce, out)
+		}
+		h.app.session.ClearActionErr()
+		h.ui.Frame()
+	}
+}
+
+// Removing a prunable worktree whose directory was deleted outside git
+// never crashes: modern git cleans up the stale worktree registration
+// (keeping the branch and dropping the row), while older git refuses and
+// surfaces the write error through the normal banner.
+func TestWorktreeRemovePrunableMissingDirectory(t *testing.T) {
+	repo, linked := worktreeFixture(t, "wt-remove-missing", "linked", "topic")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if err := os.RemoveAll(linked); err != nil {
+		t.Fatalf("delete linked worktree directory: %v", err)
+	}
+	if out := repo.Git("worktree", "list", "--porcelain"); !strings.Contains(out, linked) || !strings.Contains(out, "prunable") {
+		t.Fatalf("expected prunable entry for %s:\n%s", linked, out)
+	}
+
+	menu := openWorktreeMenu(t, h, linked)
+	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err != nil {
+		t.Fatalf("choose Remove Worktree…: %v; menu=%q", err, menu)
+	}
+	h.ui.Frame()
+	mustClick(t, h, "Confirm Remove Worktree")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		if !h.ui.HasText(err.Error()) {
+			t.Fatalf("write error %q not rendered in UI; texts=%q", err.Error(), h.ui.Texts())
+		}
+		if !branchExists(t, repo, "topic") {
+			t.Fatal("the branch was deleted after git refused removing the prunable worktree")
+		}
+		return
+	}
+	if out := repo.Git("worktree", "list", "--porcelain"); strings.Contains(out, linked) {
+		t.Fatalf("git still lists the prunable checkout after removal succeeded:\n%s", out)
+	}
+	if _, ok := sidebarSectionEntry(h, "Worktrees"); ok {
+		t.Fatal("Worktrees section stayed after removing the only linked prunable checkout")
+	}
+	if !branchExists(t, repo, "topic") {
+		t.Fatal("the branch of the removed prunable checkout was deleted")
+	}
+}
+
+// When opened in a linked checkout, the main worktree row is not current:
+// Open is enabled on the main row while Remove Worktree… stays disabled,
+// and the current linked row disables both Open and Remove Worktree….
+func TestWorktreeMenuFromLinkedCheckout(t *testing.T) {
+	repo, linked := worktreeFixture(t, "wt-menu-linked", "linked", "topic")
+	mainPath := realPath(t, repo.Path())
+
+	h := newTestApp(t)
+	h.openRepo(store.Repo{Kind: store.Local, Path: linked, Name: "linked"})
+	h.drain()
+
+	// Current linked checkout: Open and Remove Worktree… both disabled.
+	openWorktreeMenu(t, h, linked)
+	if err := h.ui.ChooseMenuItem("Open"); err == nil {
+		t.Fatal("Open is enabled on the current linked checkout row")
+	}
+	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err == nil {
+		t.Fatal("Remove Worktree… is enabled on the current linked checkout row")
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	// Main worktree (not current): Remove Worktree… disabled, Open enabled.
+	openWorktreeMenu(t, h, mainPath)
+	if err := h.ui.ChooseMenuItem("Remove Worktree…"); err == nil {
+		t.Fatal("Remove Worktree… is enabled on the non-current main worktree row")
+	}
+	if err := h.ui.ChooseMenuItem("Open"); err != nil {
+		t.Fatalf("Open on the non-current main worktree row failed: %v", err)
+	}
+	h.drain()
+	if got := h.app.session.Meta().Path; got != mainPath {
+		t.Fatalf("active repository after opening main row = %q, want %q", got, mainPath)
+	}
+}
+
+// removeWorktreeWithGuard refuses the main worktree (even when not current),
+// refuses the current worktree (even when not main), and refuses when
+// reading the worktree list fails — never invoking git worktree remove in
+// any of those cases.
+func TestWorktreeRemoveGuardRefusesMainCurrentAndReadError(t *testing.T) {
+	repo, linked := worktreeFixture(t, "wt-guard-checks", "linked", "topic")
+	mainPath := realPath(t, repo.Path())
+
+	assertNoRemove := func(t *testing.T, label string, log *git.CommandLog, wantList bool) {
+		t.Helper()
+		cmds, _ := log.Snapshot()
+		ranList, ranRemove := false, false
+		for _, cmd := range cmds {
+			if len(cmd.Args) >= 2 && cmd.Args[0] == "worktree" {
+				switch cmd.Args[1] {
+				case "list":
+					ranList = true
+				case "remove":
+					ranRemove = true
+				}
+			}
+		}
+		if ranRemove {
+			t.Fatalf("%s: git worktree remove ran although guard must refuse; commands=%v", label, cmds)
+		}
+		if wantList && !ranList {
+			t.Fatalf("%s: guard did not re-read worktree list; commands=%v", label, cmds)
+		}
+	}
+
+	// From the linked checkout: list[0] is mainPath (Current=false), list[1] is linked (Current=true).
+	logMain := git.NewCommandLog()
+	linkedRepoMain := git.New(&git.LocalExecutor{Dir: linked}).WithCommandLog(logMain)
+	if err := removeWorktreeWithGuard(linkedRepoMain, mainPath, true); err == nil || !strings.Contains(err.Error(), "main worktree") {
+		t.Fatalf("guard on main worktree err = %v, want main worktree refusal", err)
+	}
+	assertNoRemove(t, "main worktree", logMain, true)
+	if _, err := os.Stat(mainPath); err != nil {
+		t.Fatalf("main worktree touched after guard refusal: %v", err)
+	}
+
+	logCurrent := git.NewCommandLog()
+	linkedRepoCur := git.New(&git.LocalExecutor{Dir: linked}).WithCommandLog(logCurrent)
+	if err := removeWorktreeWithGuard(linkedRepoCur, linked, true); err == nil || !strings.Contains(err.Error(), "current worktree") {
+		t.Fatalf("guard on current worktree err = %v, want current worktree refusal", err)
+	}
+	assertNoRemove(t, "current worktree", logCurrent, true)
+	if _, err := os.Stat(linked); err != nil {
+		t.Fatalf("current worktree touched after guard refusal: %v", err)
+	}
+
+	// Read error: non-git directory causes Worktrees() to fail before remove.
+	logErr := git.NewCommandLog()
+	notRepo := git.New(&git.LocalExecutor{Dir: t.TempDir()}).WithCommandLog(logErr)
+	if err := removeWorktreeWithGuard(notRepo, linked, true); err == nil {
+		t.Fatal("guard succeeded although reading worktree list failed")
+	}
+	assertNoRemove(t, "read error", logErr, false)
+	if _, err := os.Stat(linked); err != nil {
+		t.Fatalf("linked worktree touched after read error: %v", err)
+	}
+}
+
+// The removal confirmation omits the branch line for a detached worktree,
+// ignores Enter (destructive action), disables Confirm while a write is
+// running, and deletes nothing when Cancel or Escape closes it.
+func TestWorktreeRemoveDialogCancelEscapeReturnAndBusy(t *testing.T) {
+	repo := newGitRepo(t, "wt-dialog-safety")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	detachedDir := filepath.Join(t.TempDir(), "spot")
+	addDetachedWorktree(t, repo, detachedDir)
+	detached := realPath(t, detachedDir)
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	openDialog := func() {
+		t.Helper()
+		menu := openWorktreeMenu(t, h, detached)
+		if err := h.ui.ChooseMenuItem("Remove Worktree…"); err != nil {
+			t.Fatalf("choose Remove Worktree…: %v; menu=%q", err, menu)
+		}
+		h.ui.Frame()
+		if !hasExactText(h.ui, "Remove Worktree") {
+			t.Fatalf("remove dialog did not open; texts=%q", h.ui.Texts())
+		}
+	}
+
+	assertNoRemoveAction := func(step string) {
+		t.Helper()
+		for _, e := range activityEntries(h) {
+			if strings.Contains(e.label, "Remove worktree") {
+				t.Fatalf("%s: unexpected Remove worktree activity entry %q", step, e.label)
+			}
+		}
+		if _, err := os.Stat(detached); err != nil {
+			t.Fatalf("%s: detached worktree missing: %v", step, err)
+		}
+	}
+
+	openDialog()
+	if h.ui.HasText("will not be deleted") {
+		t.Fatalf("detached worktree dialog mentioned a branch; texts=%q", h.ui.Texts())
+	}
+
+	// Enter must not trigger the destructive confirmation.
+	h.ui.Key(0, ui.KeyEnter)
+	h.drain()
+	if !hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("Enter closed or submitted the destructive remove dialog; texts=%q", h.ui.Texts())
+	}
+	assertNoRemoveAction("after Enter")
+
+	// While a write runs, the Confirm button is disabled.
+	h.queue.PauseWorkers()
+	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	writeWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Remove Worktree"); !ok || !btn.Disabled {
+		t.Fatalf("Confirm Remove Worktree button while busy: ok=%v disabled=%v", ok, btn.Disabled)
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(writeWorker)
+	h.drain()
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Remove Worktree"); !ok || btn.Disabled {
+		t.Fatalf("Confirm Remove Worktree button after idle: ok=%v disabled=%v", ok, btn.Disabled)
+	}
+
+	// Cancel closes the dialog without deleting anything.
+	mustClick(t, h, "Cancel")
+	h.drain()
+	if hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("remove dialog stayed open after Cancel; texts=%q", h.ui.Texts())
+	}
+	assertNoRemoveAction("after Cancel")
+
+	// Escape dismisses the dialog without deleting anything.
+	openDialog()
+	h.ui.Key(0, ui.KeyEscape)
+	h.drain()
+	if hasExactText(h.ui, "Remove Worktree") {
+		t.Fatalf("remove dialog stayed open after Escape; texts=%q", h.ui.Texts())
+	}
+	assertNoRemoveAction("after Escape")
 }

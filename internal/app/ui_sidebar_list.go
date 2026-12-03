@@ -197,11 +197,6 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	stash := a.stashUI()
 	a.stashResetForRepoGen()
 	worktrees := worktreeUI(a)
-	// The services of the Worktrees section — its clipboard flush and its
-	// removal dialog — mount on the first row the frame builds, so the
-	// arming stands ahead of the cache check whose early return skips the
-	// rebuild: one mount per frame, whichever way the table answers.
-	worktrees.dialogArmed = true
 	a.tagsUI()
 	a.loadSidebarRefSettings()
 
@@ -664,18 +659,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 // paint beyond the folder indentation and the shortened reference text the
 // entries carry; the sorted slices and the pick counts they read come from
 // the cache the row table was built with, so drawing walks nothing.
-//
-// The first row a frame builds also carries the services of the Worktrees
-// section — its clipboard flush and its removal dialog — the one mounting
-// point the feature's files have: the modal draws in the window's overlay
-// root keyed by its own key, so which row carries it never decides its
-// identity, and the armed flag consumes itself so the mount happens exactly
-// once per frame.
 func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
-	if wtState := worktreeUI(a); wtState.dialogArmed {
-		wtState.dialogArmed = false
-		a.worktreeSidebarServices(c)
-	}
 	rc := &a.refsView.sidebarRows
 	switch entry.kind {
 	case sidebarRowNav:

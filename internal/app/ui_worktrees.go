@@ -14,14 +14,6 @@ package app
 // the write re-reads the worktree list before deleting: a checkout that
 // vanished, became the current one or became the main one while the dialog
 // waited is never touched.
-//
-// The section's dialogs and clipboard flush mount from the row drawing of
-// the sidebar's virtual list — the one composition point inside the list
-// files, the sidebar's own mount points being outside the files this
-// feature may touch. mygo builds a modal in the window's overlay root
-// keyed by the key it is invoked with, so the dialog keeps one identity no
-// matter which row the frame happens to mount it from; the per-frame armed
-// flag mounts it exactly once, on the first row the frame builds.
 
 import (
 	"fmt"
@@ -41,9 +33,8 @@ var fallbackWorktree = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="cur
 // worktreeUIState is the per-app state of the Worktrees section: the
 // collapsed flag the section header toggles — a view preference surviving
 // repository switches as the Stashes section's does — the removal
-// confirmation dialog's captured target and force choice, the clipboard
-// text a Copy Path menu item asked for, and the per-frame arming of the
-// services mount.
+// confirmation dialog's captured target and force choice, and the clipboard
+// text a Copy Path menu item asked for.
 type worktreeUIState struct {
 	repoGen uint64
 
@@ -56,13 +47,6 @@ type worktreeUIState struct {
 
 	clipboard    string
 	hasClipboard bool
-
-	// dialogArmed mounts the section's services — the clipboard flush and
-	// the removal dialog — on the first row the frame builds, consumed as
-	// they mount. sidebarRows arms it ahead of the row table's cache check
-	// every frame, so exactly one mount happens per frame whichever rows
-	// are cached or visible.
-	dialogArmed bool
 }
 
 // worktreeUI returns the app's state of the Worktrees section, creating it
@@ -101,12 +85,13 @@ func sidebarWorktreeMatches(wt git.Worktree, filter string) bool {
 
 // worktreeRow is one checkout of the Worktrees section: an icon, the
 // directory name with the branch dimmed after it — detached when the
-// checkout has no branch — emphasized when it is the current checkout,
+// checkout has a HEAD but no branch, and omitted when the main entry is a
+// bare repository (empty HEAD) — emphasized when it is the current checkout,
 // exactly as the current branch row is. The accessible name and the tooltip
 // carry the full path, so rows of same-named directories never collide.
-// Double-clicking opens the checkout as Open does, and the context menu
-// offers Open, Copy Path and Remove Worktree… with the disabling the
-// operations need.
+// Double-clicking opens the checkout as Open does (disabled for the current
+// checkout and bare repositories), and the context menu offers Open, Copy
+// Path and Remove Worktree… with the disabling the operations need.
 func (a *app) worktreeRow(c *ui.Context, wt git.Worktree, main bool) {
 	p := a.pal
 	iconColor := p.faint
@@ -117,6 +102,7 @@ func (a *app) worktreeRow(c *ui.Context, wt git.Worktree, main bool) {
 	}
 	busy := a.session.Busy()
 	noRepo := !a.session.HasRepo()
+	bare := wt.Head == ""
 	row := ui.Row(c.Key("wt-"+wt.Path)).
 		Height(26).
 		Padding(0, 10, 0, 10).
@@ -133,20 +119,22 @@ func (a *app) worktreeRow(c *ui.Context, wt git.Worktree, main bool) {
 	}
 	dirName := worktreeDirName(wt.Path)
 	branch := wt.Branch
-	if branch == "" {
+	if branch == "" && !bare {
 		branch = "detached"
 	}
 	row.Children(func() {
 		symbolIcon(c, "square.on.square", fallbackWorktree, 13, iconColor)
 		ui.Text(c, dirName).FontSize(12.5).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0).Ellipsis("…")
-		ui.Text(c, branch).FontSize(12).FontWeight(weight).TextColor(p.faint).SingleLine().Shrink(0)
+		if branch != "" {
+			ui.Text(c, branch).FontSize(12).FontWeight(weight).TextColor(p.faint).SingleLine().Shrink(0)
+		}
 		ui.Spacer(c)
 	})
-	if row.DoubleClicked() && !wt.Current && !busy && !noRepo {
+	if row.DoubleClicked() && !wt.Current && !bare && !busy && !noRepo {
 		a.openWorktree(wt)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item("Open").Disabled(wt.Current || busy || noRepo).Chosen() {
+		if m.Item("Open").Disabled(wt.Current || bare || busy || noRepo).Chosen() {
 			a.openWorktree(wt)
 		}
 		if m.Item("Copy Path").Chosen() {
@@ -202,10 +190,9 @@ func (a *app) openRemoveWorktreeDialog(wt git.Worktree) {
 
 // worktreeSidebarServices mounts what the Worktrees section needs a frame's
 // context for: the clipboard text a Copy Path menu item recorded — a menu
-// build receives no context — and the removal confirmation dialog. It runs
-// on the first row the frame builds: the modal draws in the window's
-// overlay root keyed by its own key, so its identity never depends on which
-// row carries the mount.
+// build receives no context — and the removal confirmation dialog. Mounted
+// from refsSidebar outside the virtual list so scrolling the sidebar or
+// collapsing the section never unmounts an open dialog or drops a copy.
 func (a *app) worktreeSidebarServices(c *ui.Context) {
 	st := worktreeUI(a)
 	if st.hasClipboard {
