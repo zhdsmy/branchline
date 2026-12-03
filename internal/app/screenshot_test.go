@@ -38,7 +38,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 9216
+	screenshotMaxSizeKiB = 10240
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -166,6 +166,15 @@ func screenshotStates() []screenshotState {
 		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
 		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
 		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner},
+		{name: "new-repo-dialog", setup: setupScreenshotBatchNewRepoDialog, crop: screenshotCropDialog},
+		{name: "diff-hunk-bar", setup: setupScreenshotBatchDiffHunkBar, crop: screenshotCropRegion, region: image.Rect(605, 130, 1200, 436)},
+		{name: "history-filter", setup: setupScreenshotBatchHistoryFilter, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 250)},
+		{name: "search-results", setup: setupScreenshotBatchSearchResults, crop: screenshotCropRegion, region: image.Rect(232, 50, 1200, 280)},
+		{name: "file-history", setup: setupScreenshotBatchFileHistory, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 206)},
+		{name: "blame-view", setup: setupScreenshotBatchBlameView, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 294)},
+		{name: "rebase-dialog", setup: setupScreenshotBatchRebaseDialog, crop: screenshotCropDialog},
+		{name: "batch-delete-branches", setup: setupScreenshotBatchBatchDeleteBranches, crop: screenshotCropDialog},
+		{name: "remote-manage-dialog", setup: setupScreenshotBatchRemoteManageDialog, crop: screenshotCropDialog},
 	}
 }
 
