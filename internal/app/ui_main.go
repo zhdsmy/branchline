@@ -77,6 +77,7 @@ func (a *app) view(c *ui.Context) {
 	a.dialogOpen = framedDialogs > 0
 	a.noteResetDialogFrame(c)
 	a.syncMenuBarEnabled()
+	a.syncDockMenu()
 }
 
 func (a *app) bindShortcuts(c *ui.Context) {
