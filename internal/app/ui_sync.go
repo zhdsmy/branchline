@@ -379,6 +379,9 @@ func (a *app) syncFetchOpts(opts git.FetchOptions) {
 		if dropIfStale(a, gen) {
 			return
 		}
+		// The fetch — success or failure — is the moment the automatic
+		// fetch's interval counts from.
+		noteRepoFetched(a)
 	}) {
 		st.syncWorkerDone()
 	}
@@ -404,6 +407,9 @@ func (a *app) syncPull() {
 		if dropIfStale(a, gen) {
 			return
 		}
+		// A pull fetches before it merges: its end restarts the automatic
+		// fetch's interval like a fetch's does.
+		noteRepoFetched(a)
 		if note := syncNote(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note

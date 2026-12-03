@@ -18,11 +18,15 @@ import (
 // Concurrency: background workers only enqueue requests (mu) and park on
 // req.reply. The dialog fields current/open/value/seq are owned by the UI
 // thread, except for the handoff inside cancelAll and answer, which deliver
-// through the buffered reply channel exactly once per request.
+// through the buffered reply channel exactly once per request. The silent
+// count, also mu-guarded, is how an unattended operation — the automatic
+// fetch — borrows the same executors without ever surfacing a question:
+// while it is held, wait answers cancel at once instead of queueing.
 type passDialog struct {
 	mu     sync.Mutex
 	queue  []*passRequest
 	closed bool
+	silent int
 
 	current *passRequest // UI thread; guarded by mu only inside cancelAll
 	open    bool         // UI thread
@@ -73,14 +77,36 @@ func (d *passDialog) prompter(a *app) git.Prompter {
 	}
 }
 
+// silence holds the dialog quiet: every question arriving until the matching
+// unsilence is answered with cancel at once, as if the user had cancelled it,
+// without the dialog ever opening. An unattended operation holds it for the
+// span of its git commands — the count, not a flag, so overlapping holds
+// never release one another early.
+func (d *passDialog) silence() {
+	d.mu.Lock()
+	d.silent++
+	d.mu.Unlock()
+}
+
+func (d *passDialog) unsilence() {
+	d.mu.Lock()
+	if d.silent > 0 {
+		d.silent--
+	}
+	d.mu.Unlock()
+}
+
 // wait enqueues the question, wakes the UI thread, and blocks until the dialog
 // answers. cancelAll answers ok=false so no worker ever stays parked. A dialog
 // already closed by close answers immediately: a worker arriving after
-// teardown must not park on a question nobody will ever render.
+// teardown must not park on a question nobody will ever render. While silence
+// is held the answer is an immediate cancel, before the question ever queues:
+// the manual operations never hold it, so their questions queue as they
+// always did.
 func (d *passDialog) wait(a *app, prompt string) (string, bool) {
 	req := &passRequest{prompt: strings.TrimSpace(prompt), reply: make(chan passReply, 1)}
 	d.mu.Lock()
-	if d.closed {
+	if d.closed || d.silent > 0 {
 		d.mu.Unlock()
 		return "", false
 	}

@@ -93,13 +93,16 @@ func refreshIntervalSeconds(s store.Settings) int {
 }
 
 // autoRefreshTick is one beat of the automatic refresh, run on the UI thread
-// once a second in production. It keeps the local working-tree watch in step
-// with the open repository and the setting, then starts at most one status
-// check: a hint refreshes as soon as it can, an interval due only counts
-// while automatic refresh is on and the application is in front. Hints
-// arriving in the background or while refresh is off keep until the next
-// activation.
+// once a second in production. The automatic fetch takes its own share of the
+// beat first: it runs on its own interval and gates, so it must come before
+// every return the refresh's own gating holds. The beat then keeps the local
+// working-tree watch in step with the open repository and the setting, and
+// starts at most one status check: a hint refreshes as soon as it can, an
+// interval due only counts while automatic refresh is on and the application
+// is in front. Hints arriving in the background or while refresh is off keep
+// until the next activation.
 func autoRefreshTick(a *app) {
+	autoFetchTick(a)
 	st := autoRefresh(a)
 	syncAutoRefreshWatch(a, st)
 	if !autoRefreshCanCheck(a, st) {
