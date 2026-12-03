@@ -51,15 +51,16 @@ func diffHeaderBounds(t *testing.T, h *testHarness) ui.Rect {
 }
 
 // assertDiffHeaderControlsFit checks the one rule the compact header
-// layout exists for: the Ignore Whitespace, Split and Unified controls lie
-// inside the diff header row, and the header row ends inside the window.
+// layout exists for: the change navigation, the Ignore Whitespace, Split
+// and Unified controls lie inside the diff header row, and the header row
+// ends inside the window.
 func assertDiffHeaderControlsFit(t *testing.T, h *testHarness, windowWidth float32) {
 	t.Helper()
 	header := diffHeaderBounds(t, h)
 	if right := header.X + header.W; right > windowWidth+0.5 {
 		t.Fatalf("diff header right edge %.2f beyond the %.0f-point window", right, windowWidth)
 	}
-	for _, name := range []string{"Ignore Whitespace", "Split", "Unified"} {
+	for _, name := range []string{"Previous Change", "Next Change", "Ignore Whitespace", "Split", "Unified"} {
 		btn, ok := h.ui.AccessByRole(ui.RoleButton, name)
 		if !ok {
 			t.Fatalf("%s control missing; texts=%q", name, h.ui.Texts())
