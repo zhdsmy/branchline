@@ -50,10 +50,11 @@ func (a *app) view(c *ui.Context) {
 		})
 	})
 
-	// The Apply Patch dialog mounts at the frame root so it lives regardless
-	// of which page or sidebar section is showing; the menu gate counts it
-	// with every other dialog the frame draws.
+	// The Apply Patch and Repository Settings dialogs mount at the frame root
+	// so they live regardless of which page or sidebar section is showing;
+	// the menu gate counts them with every other dialog the frame draws.
 	a.patchApplyDialog(c)
+	a.repoSettingsDialog(c)
 
 	if a.toast != "" {
 		c.Toast(a.toast)

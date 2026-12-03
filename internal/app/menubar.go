@@ -33,6 +33,7 @@ const (
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
+	menuIDRepoSettings       = "menu.repository.settings"
 )
 
 // appMenuBar builds the whole application menu bar: the application menu with
@@ -196,6 +197,12 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 					a.openInEditor(a.session.Meta())
 				}
 			})},
+			mygo.Separator(),
+			{ID: menuIDRepoSettings, Label: "Repository Settings…", Click: click(func(a *app) {
+				if a.session.HasRepo() {
+					a.openRepoSettingsDialog()
+				}
+			})},
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
@@ -253,8 +260,8 @@ func (a *app) menuOpenInEditorEnabled() bool {
 // items share the toolbar's condition, New Branch… and New Tag… share the
 // create condition of the reference context menus, Quick Stash shares its
 // own working-tree condition, Open in Editor needs a repository on this
-// Mac, and the page, Finder, Terminal and Save Stash… items need only an
-// open repository. Refresh joins them: with no repository open a reload
+// Mac, and the page, Finder, Terminal, Save Stash… and Repository Settings…
+// items need only an open repository. Refresh joins them: with no repository open a reload
 // answers nothing, so the item is disabled rather than clickable for no
 // effect. The File menu's four entries alone have no repository side at
 // all. Over that the dialog gate of the main window
@@ -291,6 +298,7 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDShowInFinder:       hasRepo,
 		menuIDOpenInTerminal:     hasRepo,
 		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
+		menuIDRepoSettings:       hasRepo,
 	}
 	if a.dialogOpen {
 		for id := range states {
