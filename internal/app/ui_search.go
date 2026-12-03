@@ -713,9 +713,9 @@ func (a *app) searchCommitInfo(c *ui.Context, p palette, st *searchUIState) {
 		d := st.detail
 		ui.Scroll(c.Key("search-info-scroll")).FillWidth().MaxHeight(150).Shrink(0).Children(func() {
 			ui.Column(c).Padding(12, 14).Gap(7).FillWidth().Children(func() {
-				ui.Text(c, firstLineOf(d.Message)).FontSize(12.5).FontWeight(600).TextColor(p.text)
+				a.commitMessageText(c, firstLineOf(d.Message), 12.5, 600, p.text)
 				if body := restOfMessage(d.Message); body != "" {
-					ui.Text(c, body).FontSize(11.5).TextColor(p.muted)
+					a.commitMessageText(c, body, 11.5, 0, p.muted)
 				}
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "Commit").FontSize(11).TextColor(p.faint).SingleLine().Width(52).Shrink(0)
