@@ -158,6 +158,7 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
 		{menuIDAddSSHRepository, "Add SSH Repository…", ""},
 		{menuIDScanRepositories, "Scan for Repositories…", ""},
+		{menuIDQuickLaunch, "Quick Launch…", "CmdOrCtrl+P"},
 		{menuIDLocalChanges, "Local Changes", "CmdOrCtrl+1"},
 		{menuIDHistory, "History", "CmdOrCtrl+2"},
 		{menuIDRefresh, "Refresh", "CmdOrCtrl+R"},

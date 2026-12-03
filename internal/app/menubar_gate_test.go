@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// menuGateIDs are the twenty-five menu items the dialog gate of the main
-// window manages: the File menu's five entries, the View menu's page items
+// menuGateIDs are the twenty-six menu items the dialog gate of the main
+// window manages: the File menu's six entries, the View menu's page items
 // and Refresh, and the whole Repository menu. Settings… and the platform's
 // own items are not among them.
 var menuGateIDs = []string{
@@ -16,6 +16,7 @@ var menuGateIDs = []string{
 	menuIDAddLocalRepository,
 	menuIDAddSSHRepository,
 	menuIDScanRepositories,
+	menuIDQuickLaunch,
 	menuIDLocalChanges,
 	menuIDHistory,
 	menuIDRefresh,
@@ -94,7 +95,7 @@ func escapeCloses(t *testing.T, h *testHarness, closed func() bool) {
 }
 
 // A dialog the window itself opens — here the toolbar's Push dialog —
-// disables the twenty-five managed menu items in the rig's applied states while
+// disables the twenty-six managed menu items in the rig's applied states while
 // leaving Settings… alone, the clicks of Fetch…, New Branch… and Clone…
 // open nothing on top of it, a Quick Fetch starts no git command, and once
 // Escape closes the dialog every item returns to exactly the state it had
@@ -250,14 +251,14 @@ func TestMenuBarGateSettingsWindowDialogDoesNotCount(t *testing.T) {
 	}
 }
 
-// Without a repository the File menu's five entries are enabled, the Clone
+// Without a repository the File menu's six entries are enabled, the Clone
 // dialog opening disables them, and closing it enables them again.
 func TestMenuBarGateFileItemsWithoutRepository(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
 	h.ui.Frame()
 
-	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories}
+	fileItems := []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories, menuIDQuickLaunch}
 	for _, id := range fileItems {
 		if !rig.states[id] {
 			t.Fatalf("item %q not enabled without a repository before any dialog", id)
@@ -289,7 +290,7 @@ func TestMenuBarGateAppliesOnlyChangedItems(t *testing.T) {
 	repo.AddBareRemote("origin")
 	// A working-tree change keeps Quick Stash enabled and a recorded
 	// submodule keeps Update Submodules enabled, so every managed item is
-	// enabled at rest and each cycle flips all twenty-five.
+	// enabled at rest and each cycle flips all twenty-six.
 	repo.WriteFile("a.txt", "one\ntwo\n")
 	repo.WriteFile(".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib\n")
 
