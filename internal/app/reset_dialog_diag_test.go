@@ -11,13 +11,17 @@ import (
 )
 
 // diagEventLines returns the lines of text whose event field is event. The
-// event follows the timestamp and precedes its first key, so it always sits
-// between two spaces.
+// event follows the fixed-width timestamp and either ends the line — an
+// event without key=value pairs — or precedes its first key.
 func diagEventLines(lines []string, event string) []string {
 	var out []string
-	needle := " " + event + " "
 	for _, line := range lines {
-		if strings.Contains(line, needle) {
+		// The millisecond UTC timestamp is exactly 24 characters wide.
+		if len(line) < 25 || line[4] != '-' {
+			continue
+		}
+		rest := line[25:]
+		if rest == event || strings.HasPrefix(rest, event+" ") {
 			out = append(out, line)
 		}
 	}
