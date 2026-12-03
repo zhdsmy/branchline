@@ -46,6 +46,7 @@ const (
 	sidebarRowSaveStash
 	sidebarRowStash
 	sidebarRowStashActions
+	sidebarRowWorktree
 	sidebarRowPlaceholder
 )
 
@@ -95,6 +96,12 @@ type sidebarRowEntry struct {
 	tag    git.Tag
 	stash  git.Stash
 
+	// Worktree rows: the checkout itself and whether it is the main one —
+	// the first of the list git reports — which its Remove Worktree… menu
+	// item needs.
+	worktree     git.Worktree
+	worktreeMain bool
+
 	// fullName asks a reference row to show its whole name instead of
 	// the last slash segment: the flat rows of the filtered sidebar have
 	// no folders ahead of them to shorten against.
@@ -117,10 +124,12 @@ type sidebarRowCache struct {
 	tagSorted     []git.Tag
 	remotes       []string
 	stashes       []git.Stash
+	worktrees     []git.Worktree
 	branchesColl  bool
 	remotesColl   bool
 	tagsColl      bool
 	stashesColl   bool
+	worktreesColl bool
 	closedRev     uint64
 	hasRepo       bool
 	pickVersion   uint64
@@ -139,15 +148,19 @@ type sidebarRowCache struct {
 // sameSidebarInputs reports whether the cache was built from exactly these
 // inputs: the sorted reference slices by backing identity — a hit of the
 // sort caches returns the very slice the rebuild kept — the snapshot's
-// remotes and stashes, the collapse flags of the sections, the revision of
-// the collapsed folder set, the repository's presence, the selection, the
-// selected stash row, and the normalized filter text. Typing that changes
-// only what normalization folds away — case, surrounding space — rebuilds
-// nothing: the rows it produces are the rows already cached.
+// remotes, stashes and worktrees, the collapse flags of the sections, the
+// revision of the collapsed folder set, the repository's presence, the
+// selection, the selected stash row, and the normalized filter text. The
+// worktrees compare by backing identity exactly as the stashes do: a
+// snapshot carrying a different list — a checkout added, removed, reordered
+// or re-pointed, or the current mark moved — is never the list the rows
+// were built from. Typing that changes only what normalization folds away —
+// case, surrounding space — rebuilds nothing: the rows it produces are the
+// rows already cached.
 func (rc *sidebarRowCache) sameSidebarInputs(
 	localSorted, remoteSorted []git.Branch, tagSorted []git.Tag,
-	remotes []string, stashes []git.Stash,
-	branchesColl, remotesColl, tagsColl, stashesColl bool, closedRev uint64, hasRepo bool,
+	remotes []string, stashes []git.Stash, worktrees []git.Worktree,
+	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl bool, closedRev uint64, hasRepo bool,
 	pickVersion uint64, pickLen int, stashSelKey string, filter string,
 ) bool {
 	return rc.valid &&
@@ -156,10 +169,12 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 		sameBackingSlice(rc.tagSorted, tagSorted) &&
 		sameBackingSlice(rc.remotes, remotes) &&
 		sameBackingSlice(rc.stashes, stashes) &&
+		sameBackingSlice(rc.worktrees, worktrees) &&
 		rc.branchesColl == branchesColl &&
 		rc.remotesColl == remotesColl &&
 		rc.tagsColl == tagsColl &&
 		rc.stashesColl == stashesColl &&
+		rc.worktreesColl == worktreesColl &&
 		rc.closedRev == closedRev &&
 		rc.hasRepo == hasRepo &&
 		rc.pickVersion == pickVersion &&
@@ -181,11 +196,18 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 func (a *app) sidebarRows() []sidebarRowEntry {
 	stash := a.stashUI()
 	a.stashResetForRepoGen()
+	worktrees := worktreeUI(a)
+	// The services of the Worktrees section — its clipboard flush and its
+	// removal dialog — mount on the first row the frame builds, so the
+	// arming stands ahead of the cache check whose early return skips the
+	// rebuild: one mount per frame, whichever way the table answers.
+	worktrees.dialogArmed = true
 	a.tagsUI()
 	a.loadSidebarRefSettings()
 
 	refs := a.session.Snapshot().Refs
 	stashes := a.session.Snapshot().Stashes
+	wtList := a.session.Snapshot().Worktrees
 	localSorted := a.sortedLocalBranches(refs.Branches)
 	remoteSorted := a.sortedRemoteBranches(refs.Remote)
 	tagSorted := a.sortedTags(refs.Tags)
@@ -199,8 +221,8 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	a.pruneSidebarFilterSelection(stashes, filter)
 
 	rc := &a.refsView.sidebarRows
-	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes,
-		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed,
+	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes, wtList,
+		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed, worktrees.collapsed,
 		a.refsView.sidebarClosedRev, a.session.HasRepo(),
 		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, filter) {
 		return rc.rows
@@ -567,6 +589,47 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	// The Worktrees section stands last, after Stashes, and exists only
+	// while linked checkouts do: the snapshot's list holds the main checkout
+	// alone otherwise, and a repository of one checkout shows neither the
+	// header nor a row — the screenshots of a plain repository never change.
+	// The rows keep git's order, the count is every checkout including the
+	// main one, and the filter narrows them by directory and branch name
+	// exactly as it narrows the other sections.
+	wtList := a.session.Snapshot().Worktrees
+	if len(wtList) > 1 {
+		wtState := worktreeUI(a)
+		wtMatches := 0
+		for _, wt := range wtList {
+			if sidebarWorktreeMatches(wt, filter) {
+				wtMatches++
+			}
+		}
+		wtCount := len(wtList)
+		if filtering {
+			wtCount = wtMatches
+		}
+		rows = append(rows, sidebarRowEntry{
+			kind: sidebarRowSection, key: "sec-Worktrees", title: "Worktrees", count: wtCount, collapsed: &wtState.collapsed,
+			toggled: func(collapsed bool) { a.sidebarSectionToggled(sidebarSectionWorktrees, collapsed) },
+		})
+		if !wtState.collapsed {
+			shown := 0
+			for i, wt := range wtList {
+				if !sidebarWorktreeMatches(wt, filter) {
+					continue
+				}
+				shown++
+				rows = append(rows, sidebarRowEntry{
+					kind: sidebarRowWorktree, key: "wt-" + wt.Path, worktree: wt, worktreeMain: i == 0,
+				})
+			}
+			if filtering && shown == 0 {
+				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-worktrees", text: "No matches"})
+			}
+		}
+	}
+
 	*rc = sidebarRowCache{
 		valid:         true,
 		localSorted:   localSorted,
@@ -574,10 +637,12 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		tagSorted:     tagSorted,
 		remotes:       refs.Remotes,
 		stashes:       stashes,
+		worktrees:     wtList,
 		branchesColl:  a.branchesCollapsed,
 		remotesColl:   a.remotesCollapsed,
 		tagsColl:      a.tagsCollapsed,
 		stashesColl:   stash.collapsed,
+		worktreesColl: worktreeUI(a).collapsed,
 		closedRev:     a.refsView.sidebarClosedRev,
 		hasRepo:       a.session.HasRepo(),
 		pickVersion:   a.refsView.pickVersion,
@@ -599,7 +664,18 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 // paint beyond the folder indentation and the shortened reference text the
 // entries carry; the sorted slices and the pick counts they read come from
 // the cache the row table was built with, so drawing walks nothing.
+//
+// The first row a frame builds also carries the services of the Worktrees
+// section — its clipboard flush and its removal dialog — the one mounting
+// point the feature's files have: the modal draws in the window's overlay
+// root keyed by its own key, so which row carries it never decides its
+// identity, and the armed flag consumes itself so the mount happens exactly
+// once per frame.
 func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
+	if wtState := worktreeUI(a); wtState.dialogArmed {
+		wtState.dialogArmed = false
+		a.worktreeSidebarServices(c)
+	}
 	rc := &a.refsView.sidebarRows
 	switch entry.kind {
 	case sidebarRowNav:
@@ -638,6 +714,8 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 		a.stashRow(c, entry.stash)
 	case sidebarRowStashActions:
 		a.stashActionBar(c, entry.stash, a.session.Busy())
+	case sidebarRowWorktree:
+		a.worktreeRow(c, entry.worktree, entry.worktreeMain)
 	case sidebarRowPlaceholder:
 		a.refPlaceholderRow(c, entry.text)
 	}
