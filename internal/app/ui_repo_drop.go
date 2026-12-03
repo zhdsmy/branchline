@@ -8,10 +8,11 @@ import (
 )
 
 // repoDropTarget makes the window's outermost row accept files dragged in
-// from other apps, as a folder from Finder: files hovering the window frame
-// it in a two pixel accent border, and a dropped folder goes through exactly
-// the add-and-open flow of Add Local Repository. The view skips the target
-// entirely while a dialog is open, so a drop then falls through unanswered.
+// from other apps, as a folder from Finder: files hovering the window paint
+// a two pixel inner accent stroke over the children without shifting layout,
+// and a dropped folder goes through exactly the add-and-open flow of Add
+// Local Repository. The view skips the target while a dialog is open, so the
+// hover highlight clears and a drop falls through unanswered.
 //
 // What was dropped cannot be inspected before the drop — the toolkit hands
 // over only paths — so the highlight shows for any files, and the first
@@ -23,7 +24,10 @@ import (
 func (a *app) repoDropTarget(e ui.Element) {
 	over := e.FileDragOver()
 	if over {
-		e.Border(2, a.pal.accent)
+		accent := a.pal.accent
+		e.DrawOver(func(p *ui.Painter, r ui.Rect) {
+			p.Stroke(r, accent, 0, 2)
+		})
 	}
 	paths := e.DroppedFiles()
 	if len(paths) == 0 {

@@ -10,11 +10,13 @@ package app
 // target is suspended.
 
 import (
+	"image/color"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -223,43 +225,71 @@ func TestRepoDropMultipleToasts(t *testing.T) {
 	}
 }
 
-// Files dragged over the window frame the outermost row in the accent
-// border: everything inside shifts in by the two pixels the border
-// takes, and dragging out again takes the border away.
+// Files dragged over the window paint a 2px inner accent border around
+// all four edges without shifting layout, and dragging out restores the
+// resting frame pixel-for-pixel.
 func TestRepoDropHighlightBorder(t *testing.T) {
 	h := newTestApp(t)
 	h.ui.Frame()
 
-	before, ok := h.ui.Find("Repository Switcher")
+	beforeRect, ok := h.ui.Find("Repository Switcher")
 	if !ok {
 		t.Fatalf("Repository Switcher missing before the drag; texts=%q", h.ui.Texts())
 	}
+	beforeImg := copyImage(h.ui.Image())
+	b := beforeImg.Bounds()
+	midX, midY := b.Dx()/2, b.Dy()/2
+
 	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
 		t.Fatal("the window did not take the dragged files")
 	}
-	over, ok := h.ui.Find("Repository Switcher")
+	overRect, ok := h.ui.Find("Repository Switcher")
 	if !ok {
 		t.Fatalf("Repository Switcher missing during the drag; texts=%q", h.ui.Texts())
 	}
-	if dx := over.X - before.X; dx < 1.9 || dx > 2.1 {
-		t.Fatalf("with files over the window the content moved right by %.2f, want the 2px accent border", dx)
+	if overRect != beforeRect {
+		t.Fatalf("dragging files shifted content layout from %+v to %+v; highlight must not move layout", beforeRect, overRect)
 	}
-	if dy := over.Y - before.Y; dy < 1.9 || dy > 2.1 {
-		t.Fatalf("with files over the window the content moved down by %.2f, want the 2px accent border", dy)
+
+	overImg := copyImage(h.ui.Image())
+	accent := h.app.pal.accent
+	want := color.RGBA{R: accent.R, G: accent.G, B: accent.B, A: accent.A}
+	edgeSamples := [][2]int{
+		{midX, 0},
+		{midX, 1},
+		{midX, b.Dy() - 1},
+		{midX, b.Dy() - 2},
+		{0, midY},
+		{1, midY},
+		{b.Dx() - 1, midY},
+		{b.Dx() - 2, midY},
+	}
+	for _, pt := range edgeSamples {
+		if got := overImg.RGBAAt(pt[0], pt[1]); got != want {
+			t.Fatalf("edge pixel (%d,%d) during drag = %+v, want accent %+v", pt[0], pt[1], got, want)
+		}
+	}
+	// Just inside the 2px stroke must stay unchanged from the resting frame.
+	if got, orig := overImg.RGBAAt(midX, 4), beforeImg.RGBAAt(midX, 4); got != orig {
+		t.Fatalf("interior pixel (%d,4) changed during drag from %+v to %+v", midX, orig, got)
 	}
 
 	h.ui.DragFilesOut()
-	out, ok := h.ui.Find("Repository Switcher")
+	outRect, ok := h.ui.Find("Repository Switcher")
 	if !ok {
 		t.Fatalf("Repository Switcher missing after dragging out; texts=%q", h.ui.Texts())
 	}
-	if out.X != before.X || out.Y != before.Y {
-		t.Fatalf("after dragging out the content sits at (%v, %v), want the borderless (%v, %v)", out.X, out.Y, before.X, before.Y)
+	if outRect != beforeRect {
+		t.Fatalf("after dragging out the content sits at %+v, want %+v", outRect, beforeRect)
+	}
+	if imagesDiffer(beforeImg, h.ui.Image()) {
+		t.Fatal("after dragging out the rendered frame still differs from the resting frame")
 	}
 }
 
 // With a dialog open the window takes no files: the drag is refused and
-// a drop changes nothing. Closing the dialog restores the target.
+// a drop changes nothing. Closing the dialog restores the target
+// immediately on the closing frame without waiting for another redraw.
 func TestRepoDropDialogOpenIgnores(t *testing.T) {
 	repo := newGitRepo(t, "drop-dialog")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -274,10 +304,6 @@ func TestRepoDropDialogOpenIgnores(t *testing.T) {
 	if !h.ui.HasText("Not a Git Repository") {
 		t.Fatalf("setup: the not-a-git notice did not open; texts=%q", h.ui.Texts())
 	}
-	// The frame that drew the dialog still carried the previous frame's
-	// drop target; the next frame is the first built with the dialog
-	// counted, and it is the one the drag below hits.
-	h.ui.Frame()
 
 	if h.ui.DragFiles(dropCenterX, dropCenterY) {
 		t.Error("the window took dragged files while a dialog is open")
@@ -293,49 +319,60 @@ func TestRepoDropDialogOpenIgnores(t *testing.T) {
 		t.Fatal("a repository opened from a drop onto a dialog")
 	}
 
-	// Close the notice: after the closing frame and the first frame built
-	// without the dialog, the drop target is back.
+	// Closing the notice restores the drop target on the same settled
+	// closing frame, with no extra Frame call needed.
 	mustClick(t, h, "Close")
-	h.ui.Frame()
-	h.ui.Frame()
 	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
-		t.Error("the window did not take dragged files after the dialog closed")
+		t.Error("the window did not take dragged files immediately after the dialog closed")
 	}
 	h.ui.DragFilesOut()
 }
 
-// The drop target follows the same dialog signal the menu bar reads: the
-// frame building while the last frame counted a dialog sets no target, so
-// files are taken again only from the first frame built after the count
-// cleared. The frames step one at a time through the notice's open flag,
-// so each probe hits exactly the frame it means to.
-func TestRepoDropTargetSuspendsWhileDialogCounted(t *testing.T) {
+// Opening a dialog while files are hovering over the window suspends the
+// drop target and clears its hover highlight on the exact frame the dialog
+// opens, rather than letting the accent stroke bleed behind the modal
+// backdrop until another drag event arrives; closing the dialog restores
+// the drop target immediately.
+func TestRepoDropHighlightClearsWhenDialogOpens(t *testing.T) {
 	h := newTestApp(t)
-	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
-		t.Fatal("control: the window did not take files without a dialog")
-	}
-	h.ui.DragFilesOut()
+	rig := installMenuBar(h)
 
-	st := h.app.reposUI()
-	st.notGitOpen, st.notGitDir = true, "/tmp/drop-gate-nowhere"
-	st.notGitRepo = store.Repo{Kind: store.Local, Path: "/tmp/drop-gate-nowhere"}
-	h.ui.Frame() // the dialog draws; the frame's end counts it open
-	if !h.ui.HasText("Not a Git Repository") {
-		t.Fatalf("setup: the notice did not open; texts=%q", h.ui.Texts())
-	}
-	h.ui.Frame() // the first frame built with the dialog counted
-	if h.ui.DragFiles(dropCenterX, dropCenterY) {
-		t.Error("the window took files with the dialog open")
+	// Capture the resting modal edges when Quick Launch opens without any
+	// file hovering over the window.
+	openQuickLaunchThroughMenu(t, h, rig)
+	modalNoHover := copyImage(h.ui.Image())
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if quickLaunchStateOf(h).palette.Open {
+		t.Fatal("setup: Escape did not close Quick Launch")
 	}
 
-	st.notGitOpen = false
-	h.ui.Frame() // the first frame without the dialog, built while the count still held it
-	if h.ui.DragFiles(dropCenterX, dropCenterY) {
-		t.Error("the closing frame took files: the target must stay suspended while the last counted frame held a dialog")
-	}
-	h.ui.Frame() // the first frame built with the count clear
+	// Hover files over the window and confirm the accent stroke draws.
 	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
-		t.Error("the window did not take files again once no counted frame held a dialog")
+		t.Fatal("control: the window did not take files before Quick Launch opened")
+	}
+	b := modalNoHover.Bounds()
+	midX, midY := b.Dx()/2, b.Dy()/2
+	accent := h.app.pal.accent
+	wantAccent := color.RGBA{R: accent.R, G: accent.G, B: accent.B, A: accent.A}
+	if got := h.ui.Image().RGBAAt(midX, 0); got != wantAccent {
+		t.Fatalf("top edge pixel during hover = %+v, want accent %+v", got, wantAccent)
+	}
+
+	// Open Quick Launch while the file drag is still hovering (no new drag
+	// event): the dialog gate must drop the highlight immediately.
+	openQuickLaunchThroughMenu(t, h, rig)
+	modalWhileHover := copyImage(h.ui.Image())
+	for _, pt := range [][2]int{{midX, 0}, {midX, b.Dy() - 1}, {0, midY}, {b.Dx() - 1, midY}} {
+		if got, want := modalWhileHover.RGBAAt(pt[0], pt[1]), modalNoHover.RGBAAt(pt[0], pt[1]); got != want {
+			t.Fatalf("edge pixel (%d,%d) with Quick Launch open during drag = %+v, want %+v (hover highlight bled through modal)", pt[0], pt[1], got, want)
+		}
+	}
+
+	// Closing Quick Launch restores the drop target immediately.
+	h.ui.Key(0, ui.KeyEscape)
+	if !h.ui.DragFiles(dropCenterX, dropCenterY) {
+		t.Error("the window did not take dragged files immediately after Quick Launch closed")
 	}
 	h.ui.DragFilesOut()
 }

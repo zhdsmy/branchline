@@ -38,13 +38,6 @@ func (a *app) view(c *ui.Context) {
 		c.Root().Background(ui.Transparent)
 	}
 	root := ui.Row(c).Fill().AlignItems(ui.Stretch)
-	// The whole window takes folders dragged in from other apps — unless a
-	// dialog is open, which suspends the target so a drop then answers
-	// nothing. The flag reads the last frame's count: the frame the dialog
-	// opens still carries the target, and every frame after it does not.
-	if !a.dialogOpen {
-		a.repoDropTarget(root)
-	}
 	root.Children(func() {
 		side := ui.Column(c.Key("sidebar")).Width(sidebarWidth)
 		if !c.Vibrancy() {
@@ -66,17 +59,26 @@ func (a *app) view(c *ui.Context) {
 	a.repoSettingsDialog(c)
 	a.quickLaunchView(c)
 
+	// The dialog count is final once every dialog in the frame has mounted:
+	// wiring the drop target here rather than ahead of the children drops
+	// the target and its hover highlight on the exact frame a dialog opens,
+	// and restores the target immediately on the frame the dialog closes
+	// instead of leaving it suspended until another frame happens to build.
+	// It runs before the toast check so a multi-path drop shows its toast
+	// on the same frame.
+	a.dialogOpen = framedDialogs > 0
+	if !a.dialogOpen {
+		a.repoDropTarget(root)
+	}
+
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
 
-	// The menu bar's enabled state syncs once the whole frame is built —
-	// the toast included — because only then is the frame's dialog count
-	// final: syncing before the build would read last frame's count, and
-	// the frame opening a dialog would leave the menu enabled one frame
-	// too long.
-	a.dialogOpen = framedDialogs > 0
+	// The menu bar's enabled state and Dock menu sync once the whole frame
+	// is built, reading the final dialog count and any repository list
+	// changes made during the frame (such as Quick Launch choosing one).
 	a.noteResetDialogFrame(c)
 	a.syncMenuBarEnabled()
 	a.syncDockMenu()
