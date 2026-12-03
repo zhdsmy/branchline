@@ -168,9 +168,18 @@ func (a *app) compareExternalDiffMenuItem(m *ui.Menu, base, target git.Commit, f
 }
 
 // compareFileContextMenu is the context menu the comparison's file rows
-// carry: only the external diff entry, because File History and Blame belong
-// to one commit, not to a range.
+// carry: the open entries of the comparison's target version — a file the
+// target deleted reading its base version instead, where it last existed —
+// then the external diff entry, because File History and Blame belong to one
+// commit, not to a range.
 func (a *app) compareFileContextMenu(m *ui.Menu, f git.FileChange) {
 	hv := &a.historyView
+	openRev := hv.compare.target.Hash
+	if f.Status == 'D' {
+		openRev = hv.compare.base.Hash
+	}
+	a.openFileMenuItems(m, false, func(action openFileAction) {
+		a.openCommittedFile(action, openRev, f.Path)
+	})
 	a.compareExternalDiffMenuItem(m, hv.compare.base, hv.compare.target, f)
 }

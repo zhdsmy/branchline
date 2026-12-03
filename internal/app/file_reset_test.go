@@ -121,6 +121,7 @@ func TestFileResetAtCommitRestoresModifiedFile(t *testing.T) {
 	}
 	menu := h.ui.Menu()
 	wantMenu := []string{
+		"Open", "Open With…", "Quick Look", "-",
 		"Open in External Diff Tool", "File History…", "Blame…", "-",
 		"Reset File to State at Commit…", "Reset File to State Before Commit…",
 	}

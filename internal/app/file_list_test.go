@@ -135,8 +135,8 @@ func TestChangedFileListCompareAndSearchRowsHaveNoMenu(t *testing.T) {
 		t.Fatalf("right-click compare file row: %v", err)
 	}
 	h.ui.Frame()
-	if menu := h.ui.Menu(); !slices.Equal(menu, []string{"Open in External Diff Tool"}) {
-		t.Fatalf("compare file row menu = %q, want only the external diff entry", menu)
+	if menu := h.ui.Menu(); !slices.Equal(menu, []string{"Open", "Open With…", "Quick Look", "-", "Open in External Diff Tool"}) {
+		t.Fatalf("compare file row menu = %q, want the open entries and the external diff entry", menu)
 	}
 	h.ui.CloseMenu()
 	h.ui.Frame()
