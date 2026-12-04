@@ -235,22 +235,93 @@ func assertRefBadgesContained(t *testing.T, row ui.Rect, nodes []ui.AccessInfo, 
 }
 
 // assertRefBadgeAX proves every badge keeps its full ref name in the
-// accessibility tree however it is truncated or folded on screen, and that
+// accessibility tree however it is truncated or folded on screen — a folded
+// badge reads inside the "+N" pill's label, which names them all — and that
 // the subject reads in full as well.
 func assertRefBadgeAX(t *testing.T, h *testHarness, labels []string, subject string) {
 	t.Helper()
 	names := map[string]bool{}
+	var foldLabels []string
 	for _, a := range h.ui.AccessAll() {
 		names[a.Name] = true
+		if strings.Contains(a.Name, "more refs: ") {
+			foldLabels = append(foldLabels, a.Name)
+		}
 	}
 	for _, label := range labels {
-		if !names[label] {
+		if names[label] {
+			continue
+		}
+		folded := false
+		for _, f := range foldLabels {
+			if strings.Contains(f, label) {
+				folded = true
+				break
+			}
+		}
+		if !folded {
 			t.Errorf("badge %q missing from the accessibility tree", label)
 		}
 	}
 	if !names[subject] {
 		t.Errorf("subject %q missing from the accessibility tree", subject)
 	}
+}
+
+// refBadgePillNode finds the "+N" pill of a folded row in the row's nodes.
+func refBadgePillNode(nodes []ui.AccessInfo) (ui.AccessInfo, bool) {
+	for _, a := range nodes {
+		if len(a.Name) >= 2 && a.Name[0] == '+' {
+			digits := true
+			for _, r := range a.Name[1:] {
+				if r < '0' || r > '9' {
+					digits = false
+					break
+				}
+			}
+			if digits {
+				return a, true
+			}
+		}
+	}
+	return ui.AccessInfo{}, false
+}
+
+// assertRefBadgeFoldRow proves the invariants the fix guarantees wherever
+// the badges fold: the badges still showing stay inside the subject column
+// with the first one visible and readable, a "+N" pill carries the rest,
+// the author keeps its width and the hash stays complete, and no badge
+// paints over the author column. The date is only checked for staying inside
+// the row: windows narrower than the production minimum of 880 clip the
+// widest rows at the window edge before any column can shrink for them.
+func assertRefBadgeFoldRow(t *testing.T, h *testHarness, row ui.Rect, nodes []ui.AccessInfo, labels []string, author, hash, date string) {
+	t.Helper()
+	assertRefBadgesContained(t, row, nodes, labels, author, 20)
+	if _, ok := refBadgePillNode(nodes); !ok {
+		t.Errorf("no +N pill in the folded row; nodes=%v", nodes)
+	}
+	name, ok := refBadgeRowNode(nodes, author)
+	if !ok {
+		t.Fatalf("no author text %q in the row's nodes", author)
+	}
+	if name.Bounds.W < authorNameWidth*0.95 {
+		t.Errorf("author name width %.2f < %.2f: the author column shrank", name.Bounds.W, authorNameWidth*0.95)
+	}
+	hn, ok := refBadgeRowNode(nodes, hash)
+	if !ok {
+		t.Fatalf("no hash text %q in the row's nodes", hash)
+	}
+	if hn.Bounds.W < 63 {
+		t.Errorf("hash width %.2f < 63: the short hash column shrank", hn.Bounds.W)
+	}
+	if dn, ok := refBadgeRowNode(nodes, date); ok {
+		if dn.Bounds.X < row.X-0.5 || dn.Bounds.X+dn.Bounds.W > row.X+row.W+0.5 {
+			t.Errorf("date %+v escapes the row %+v", dn.Bounds, row)
+		}
+	} else {
+		t.Errorf("no date text %q in the row's nodes", date)
+	}
+	assertNoSaturatedPixelsOverAuthor(t, h, nodes, author)
 }
 
 // assertNoSaturatedPixelsOverAuthor scans the author name's rectangle of the
@@ -353,20 +424,8 @@ func TestHistoryRefBadgesVeryNarrowFold(t *testing.T) {
 	h.ui.Frame()
 
 	row, nodes := refBadgeRowAt(t, h, rowLabel)
-	pill, hasPill := refBadgeRowNode(nodes, "+4")
-	if !hasPill {
-		pill, hasPill = refBadgeRowNode(nodes, "+3")
-	}
-	if !hasPill {
-		t.Fatalf("no +N pill in the row at 700 wide; nodes=%v", nodes)
-	}
-	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
-	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
-	assertNoSaturatedPixelsOverAuthor(t, h, nodes, refBadgeAuthor)
+	assertRefBadgeFoldRow(t, h, row, nodes, labels, refBadgeAuthor, short7(hash), date)
 	assertRefBadgeAX(t, h, labels, refBadgeSubject)
-	if pill.Bounds.X+pill.Bounds.W > row.X+row.W {
-		t.Errorf("pill %+v escapes the row %+v", pill.Bounds, row)
-	}
 }
 
 // In a wide window the badges of the same row show complete — as wide as in
@@ -505,13 +564,6 @@ func TestSearchRefBadgesVeryNarrowFold(t *testing.T) {
 	h.ui.Frame()
 
 	row, nodes := refBadgeRowAt(t, h, rowLabel)
-	if _, hasPill := refBadgeRowNode(nodes, "+4"); !hasPill {
-		if _, hasPill3 := refBadgeRowNode(nodes, "+3"); !hasPill3 {
-			t.Fatalf("no +N pill in the search row at 700 wide; nodes=%v", nodes)
-		}
-	}
-	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
-	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
-	assertNoSaturatedPixelsOverAuthor(t, h, nodes, refBadgeAuthor)
+	assertRefBadgeFoldRow(t, h, row, nodes, labels, refBadgeAuthor, short7(hash), date)
 	assertRefBadgeAX(t, h, labels, refBadgeSubject)
 }

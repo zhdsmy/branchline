@@ -427,10 +427,10 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 // one, the theme's SurfacePressed for a chosen but unemphasized row, and
 // the page background otherwise.
 func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32) {
-	subjectColor, metaColor := p.text, p.muted
+	metaColor := p.muted
 	rowBg, halo := p.bg, ui.Transparent
 	if emphasized {
-		subjectColor, metaColor = p.onAccent, p.onAccentMuted
+		metaColor = p.onAccentMuted
 		rowBg, halo = p.listSelected, p.onAccent
 		if !c.WindowActive() {
 			// The list fades the selection fill to a neutral gray in an
@@ -462,14 +462,11 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 				drawHistoryGraph(pt, r, row, historyGraphPad, isHead, rowBg, halo, p.dark)
 			})
 
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				historyRefBadges(c, cm.Refs, p, emphasized)
-				weight := 400
-				if isHead {
-					weight = 600
-				}
-				ui.Text(c, cm.Subject).FontSize(12.5).FontWeight(weight).TextColor(subjectColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			})
+			weight := 400
+			if isHead {
+				weight = 600
+			}
+			historySubjectColumn(c, cm, p, emphasized, weight)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
 			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
@@ -814,6 +811,75 @@ func refBadgeColors(p palette, kind git.RefKind) (bg, fg ui.Color) {
 	return fg.Alpha(float32(tint)), fg
 }
 
+const (
+	// refBadgeMinWidth is the least width one ref badge shrinks to: the 10
+	// DIP of its horizontal padding leave 26 DIP of text, two to three
+	// glyphs and the ellipsis, which is as far as a badge can shrink and
+	// still read as one. Badges narrower than this would cut mid-word
+	// without saying anything, so the row folds the ones that no longer
+	// fit behind a "+N" pill instead.
+	refBadgeMinWidth = 36.0
+	// refBadgeFoldReserve is the room the fold reserves for the "+N" pill
+	// itself — its text, padding and the gap before it — when counting how
+	// many badges stay visible.
+	refBadgeFoldReserve = 40.0
+	// refBadgeGap is the gap of the subject column the badges sit in, which
+	// the fold arithmetic accounts for between badges.
+	refBadgeGap = 5.0
+	// refBadgeShrink is the flex shrink factor of a badge next to the
+	// subject's 1: the scaled factor multiplies by the item's base width,
+	// so the much wider subject absorbs nearly all of the shortage first
+	// and the badges shrink only once it has nothing left, the order the
+	// rows are meant to collapse in.
+	refBadgeShrink = 0.02
+)
+
+// historySubjectColumn renders the subject column of a commit row — the ref
+// badges ahead of the subject text — shared by the History rows and the
+// search results so both collapse the same way in a narrow window. The row
+// clips sideways, so nothing it holds can paint past its bounds into the
+// author column; inside it the subject shrinks first, the badges then shrink
+// with an ellipsis down to their minimum width, and the badges that cannot
+// fit even so fold behind a "+N" pill.
+func historySubjectColumn(c *ui.Context, cm git.Commit, p palette, emphasized bool, weight int) {
+	row := ui.Row(c).Gap(refBadgeGap).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).ClipX()
+	row.Children(func() {
+		// The fold reads the width the column was given in the previous
+		// frame: the column takes what the window leaves it regardless of
+		// its content, so that width is stable across steady frames, and the
+		// one frame a resize or a newly mounted row is behind corrects
+		// itself with the next.
+		historyRefBadges(c, cm.Refs, p, emphasized, row.Bounds().W)
+		ui.Text(c, cm.Subject).FontSize(12.5).FontWeight(weight).TextColor(badgeSubjectColor(p, emphasized)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+	})
+}
+
+// badgeSubjectColor is the color the subject text of a commit row reads in:
+// the emphasized rows' on-accent white, the ordinary text color otherwise.
+func badgeSubjectColor(p palette, emphasized bool) ui.Color {
+	if emphasized {
+		return p.onAccent
+	}
+	return p.text
+}
+
+// refBadgeFold counts how many of the leading badges stay visible in avail
+// DIP: all of them while even their minimum widths fit, and otherwise as
+// many as fit their minimum widths next to the reserve the "+N" pill needs —
+// at least the first, which is the HEAD badge of the commit the user most
+// likely looks for. A zero avail — the column's first frame, whose previous
+// width is not known yet — folds nothing.
+func refBadgeFold(count int, avail float32) int {
+	if avail <= 0 || count == 0 {
+		return count
+	}
+	if float32(count)*refBadgeMinWidth+float32(count-1)*refBadgeGap <= avail {
+		return count
+	}
+	keep := int((avail - refBadgeFoldReserve + refBadgeGap) / (refBadgeMinWidth + refBadgeGap))
+	return max(keep, 1)
+}
+
 // historyRefBadges renders the branch, remote branch, tag and HEAD badges of
 // one commit, distinguishing the four kinds by color. Rows not emphasized —
 // unchosen, or chosen in a list without the focus, whose fill is gray —
@@ -821,34 +887,61 @@ func refBadgeColors(p palette, kind git.RefKind) (bg, fg ui.Color) {
 // would sit on the filled selection blue and become unreadable or invisible,
 // so the badges switch to high-contrast pills: light frosted pills with deep
 // semantic text in the light theme, deep semantic pills with white text in
-// the dark theme.
-func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool) {
+// the dark theme. Every badge shrinks with an ellipsis down to
+// refBadgeMinWidth as the row narrows; the badges past refBadgeFold of them,
+// which even that cannot fit, collapse into one "+N" pill that names them
+// all to assistive technology, and the clipped subject column bounds
+// whatever still overflows.
+func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool, avail float32) {
+	type badge struct {
+		label    string
+		kind     git.RefKind
+		isBranch bool
+	}
+	var badges []badge
 	for _, r := range refs {
 		if r.Name == "" {
 			continue
 		}
-		label := r.Name
-		isBranch := false
+		b := badge{label: r.Name, kind: r.Kind}
 		switch r.Kind {
 		case git.RefHead:
 			// Detached HEAD decorates the commit as plain "HEAD" — always
 			// with Current set, because %D never tells the two apart; a
 			// branch-pointing HEAD arrives as "HEAD -> branch" and lands in
 			// RefBranch instead, so nothing here is ever redundant.
-			label = "HEAD"
-			isBranch = true
+			b.label = "HEAD"
+			b.isBranch = true
 		case git.RefBranch:
 			if r.Current {
-				label = "HEAD → " + r.Name
+				b.label = "HEAD → " + r.Name
 			}
-			isBranch = true
+			b.isBranch = true
 		}
-		bg, fg := refBadgeColors(p, r.Kind)
+		badges = append(badges, b)
+	}
+	keep := refBadgeFold(len(badges), avail)
+	for i, b := range badges {
+		if i >= keep {
+			break
+		}
+		bg, fg := refBadgeColors(p, b.kind)
 		if emphasized {
-			bg, fg = selectedRefBadgeColors(p, r.Kind, isBranch)
+			bg, fg = selectedRefBadgeColors(p, b.kind, b.isBranch)
 		}
-		ui.Box(c).Padding(1, 5).Radius(4).Background(bg).Shrink(0).Children(func() {
-			ui.Text(c, label).FontSize(10).FontWeight(600).TextColor(fg).SingleLine()
+		ui.Box(c).Padding(1, 5).Radius(4).Background(bg).Shrink(refBadgeShrink).MinWidth(refBadgeMinWidth).Children(func() {
+			ui.Text(c, b.label).FontSize(10).FontWeight(600).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		})
+	}
+	if folded := badges[min(keep, len(badges)):]; len(folded) > 0 {
+		names := make([]string, len(folded))
+		for i, b := range folded {
+			names[i] = b.label
+		}
+		count := fmt.Sprintf("+%d", len(folded))
+		label := fmt.Sprintf("%d more refs: %s", len(folded), strings.Join(names, ", "))
+		ui.Box(c).Padding(1, 5).Radius(4).Background(p.muted.Alpha(0.16)).Shrink(0).Label(label).Children(func() {
+			ui.Text(c, count).FontSize(10).FontWeight(600).TextColor(p.muted).SingleLine()
 		})
 	}
 }
