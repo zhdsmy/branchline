@@ -721,3 +721,39 @@ func TestDialogFocusPushMidFlightDestructiveKeepsFocus(t *testing.T) {
 		t.Fatalf("unexpected action error: %v", err)
 	}
 }
+
+// Single-button dialogs keep the initial focus on their sole cancel button
+// even when their body holds focusable controls: opening Signing Key puts
+// the focus on Cancel rather than on the Default key row, so Enter closes
+// the dialog cleanly.
+func TestDialogFocusSingleButtonSigningKeyEnterCancels(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "df-sign-key-single")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	commitSignInstallLocalFakeGPG(t, repo)
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.ui.Frame()
+	h.drain()
+
+	row, ok := h.ui.AccessByRole(ui.RoleListItem, "Signing key Default")
+	if !ok {
+		t.Fatalf("Signing key Default row missing; texts=%q", h.ui.Texts())
+	}
+	if row.Focused {
+		t.Fatalf("Signing key Default holds the focus at open instead of Cancel; focus is on %s", focusedElement(h.ui))
+	}
+	requireCancelFocused(t, h)
+
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	h.drain()
+
+	requireDialogClosed(t, h, "the Signing Key dialog")
+	if h.app.changesView.signKeyOpen {
+		t.Fatal("the Signing Key dialog state is still open after Enter")
+	}
+}
