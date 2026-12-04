@@ -55,7 +55,7 @@ func TestConfiguredLinuxBisect(t *testing.T) {
 			t.Fatalf("server bisect checked out %q, no fixture commit", head)
 		}
 		label := "Bisect Mark Bad"
-		if idx <= 4 {
+		if idx <= 3 {
 			label = "Bisect Mark Good"
 		}
 		if btn, ok := h.ui.AccessByRole(ui.RoleButton, label); !ok || btn.Disabled {

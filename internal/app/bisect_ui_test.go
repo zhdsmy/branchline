@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -11,7 +13,6 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
-	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // --- fixtures and helpers ---
@@ -116,6 +117,43 @@ func bisectTestCount(left, steps int) string {
 	return fmt.Sprintf("about %d %s left (%d %s)", left, commits, steps, stepWord)
 }
 
+// bisectMarkCountingExecutor counts the git bisect good and bad invocations
+// passing through it. Unlike a command log it has no capacity to fill, so a
+// long test still counts the marks of its last writes exactly.
+type bisectMarkCountingExecutor struct {
+	real  git.Executor
+	count atomic.Int64
+}
+
+func (e *bisectMarkCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if len(args) >= 2 && args[0] == "bisect" && (args[1] == "good" || args[1] == "bad") {
+		e.count.Add(1)
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *bisectMarkCountingExecutor) Describe() string { return e.real.Describe() }
+
+// installBisectMarkCounter wraps the open repository's executor with the
+// bisect mark counter. Writes share the repository's executor through the
+// shallow copies of the write path, so the wrapper sees every mark the UI
+// runs, and the snapshot reads it counts too are filtered out by their
+// arguments.
+func installBisectMarkCounter(t *testing.T, h *testHarness) *bisectMarkCountingExecutor {
+	t.Helper()
+	repo := h.app.session.Repo()
+	if repo == nil {
+		t.Fatal("no open repository to wrap")
+	}
+	counting := &bisectMarkCountingExecutor{real: repo.Exec}
+	repo.Exec = counting
+	t.Cleanup(func() {
+		h.queue.releaseAllAndWait()
+		repo.Exec = counting.real
+	})
+	return counting
+}
+
 // --- tests ---
 
 // The full bisect cycle runs through the real UI: the context menu starts
@@ -128,8 +166,8 @@ func TestBisectUIEndToEnd(t *testing.T) {
 	repo := newGitRepo(t, "bisect-end-to-end")
 	hashes := bisectLinearFixture(t, repo, 8)
 	tip, oldest := hashes[7], hashes[0]
-	// The fixture's first bad commit is revision 5: everything at or before
-	// it tests good, everything after tests bad.
+	// The fixture's first bad commit is revision 5: the revisions before it
+	// test good, revision 5 and everything after tests bad.
 	firstBad := hashes[4]
 
 	h := newTestApp(t)
@@ -173,7 +211,7 @@ func TestBisectUIEndToEnd(t *testing.T) {
 	}
 
 	// Drive the search through the banner buttons: the commit at HEAD tests
-	// bad after the preset first bad commit, good at or before it.
+	// bad from the preset first bad commit on, good before it.
 	singularSeen := false
 	for step := 0; step < 16; step++ {
 		log := repo.Git("bisect", "log")
@@ -198,7 +236,7 @@ func TestBisectUIEndToEnd(t *testing.T) {
 		}
 		assertBisectBanner(t, h, "Bisect Mark Good", "Bisect Mark Bad", "Bisect Skip", "End Bisect")
 		label := "Bisect Mark Bad"
-		if idx <= 4 {
+		if idx <= 3 {
 			label = "Bisect Mark Good"
 		}
 		if err := h.ui.Click(label); err != nil {
@@ -480,7 +518,7 @@ func TestBisectUIEndConfirmation(t *testing.T) {
 		if idx < 0 {
 			t.Fatalf("bisect checked out %q, no fixture commit", head)
 		}
-		if idx <= 4 {
+		if idx <= 3 {
 			repo.Git("bisect", "good")
 		} else {
 			repo.Git("bisect", "bad")
@@ -558,7 +596,7 @@ func TestBisectUICustomTerms(t *testing.T) {
 	}
 	label := "Bisect Mark Slow"
 	word := "slow"
-	if idx <= 4 {
+	if idx <= 3 {
 		label = "Bisect Mark Fast"
 		word = "fast"
 	}
@@ -588,13 +626,9 @@ func TestBisectUIGuardTerminalReset(t *testing.T) {
 	hashes := bisectLinearFixture(t, repo, 8)
 	tip, oldest := hashes[7], hashes[0]
 
-	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
-	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
-	}
-	mirrorActivityCommands(h.app, cmdLog)
 	openHistoryPage(t, h, repo.StoreRepo())
+	marks := installBisectMarkCounter(t, h)
 
 	// Start and bound the bisect so the banner offers its marks.
 	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
@@ -608,20 +642,13 @@ func TestBisectUIGuardTerminalReset(t *testing.T) {
 	// Positive control: one banner mark runs exactly one git bisect good or
 	// bad command.
 	countBisectMarks := func() int {
-		records, _ := cmdLog.Snapshot()
-		n := 0
-		for _, r := range records {
-			if len(r.Args) >= 2 && r.Args[0] == "bisect" && (r.Args[1] == "good" || r.Args[1] == "bad") {
-				n++
-			}
-		}
-		return n
+		return int(marks.count.Load())
 	}
 	before := countBisectMarks()
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 	idx := slices.Index(hashes, head)
 	label := "Bisect Mark Bad"
-	if idx <= 4 {
+	if idx <= 3 {
 		label = "Bisect Mark Good"
 	}
 	if err := h.ui.Click(label); err != nil {
@@ -792,7 +819,7 @@ func TestBisectUIEndToEndLoopbackSSH(t *testing.T) {
 			t.Fatalf("server bisect checked out %q, no fixture commit", head)
 		}
 		label := "Bisect Mark Bad"
-		if idx <= 4 {
+		if idx <= 3 {
 			label = "Bisect Mark Good"
 		}
 		if err := h.ui.Click(label); err != nil {
