@@ -352,3 +352,213 @@ func TestAddStatsOnlySameLeafNames(t *testing.T) {
 		t.Fatalf("adding a server read the disk %d times (%q), want none", len(reads), reads)
 	}
 }
+
+// Re-adding a repository through a symlink or differently cased leaf keeps
+// the entry's custom name, workspace, local settings, and original spelling;
+// when the entry still uses its path's default name, a differently cased
+// incoming default name does not overwrite it, and a cleaned-path hit avoids
+// touching the disk altogether.
+func TestAddSymlinkAndCasePreserveCustomMetadata(t *testing.T) {
+	_, real, link := samePlaceTree(t)
+	listed := filepath.Join(link, "work")
+	physical := filepath.Join(real, "work")
+
+	s := samePlaceStore(t)
+	first, err := s.Add(Repo{
+		Kind:      Local,
+		Path:      listed,
+		Name:      "Pinned Work",
+		Workspace: "Core",
+		Local:     RepoSettings{TrustShared: true},
+	})
+	if err != nil {
+		t.Fatalf("seed custom entry: %v", err)
+	}
+
+	again, err := s.Add(Repo{Kind: Local, Path: physical, Name: "work"})
+	if err != nil {
+		t.Fatalf("re-add via physical path: %v", err)
+	}
+	if again.ID != first.ID || again.Path != listed || again.Name != "Pinned Work" || again.Workspace != "Core" || !again.Local.TrustShared {
+		t.Fatalf("re-add changed metadata: got %+v, want ID=%q Path=%q Name=%q Workspace=%q TrustShared=true", again, first.ID, listed, "Pinned Work", "Core")
+	}
+
+	// Trailing slash equals the listed path after filepath.Clean and hits
+	// without touching the disk.
+	var reads []string
+	prev := statFile
+	statFile = func(path string) (os.FileInfo, error) {
+		reads = append(reads, path)
+		return prev(path)
+	}
+	t.Cleanup(func() { statFile = prev })
+
+	cleanedHit, err := s.Add(Repo{Kind: Local, Path: listed + string(filepath.Separator)})
+	if err != nil {
+		t.Fatalf("re-add with trailing slash: %v", err)
+	}
+	if cleanedHit.ID != first.ID || cleanedHit.Path != listed {
+		t.Fatalf("trailing-slash hit = %+v, want ID=%q Path=%q", cleanedHit, first.ID, listed)
+	}
+	if len(reads) != 0 {
+		t.Fatalf("cleaned-path match read the disk %d times (%q), want 0", len(reads), reads)
+	}
+
+	if !samePlaceCaseInsensitiveFS(t) {
+		return
+	}
+	mixedDir := filepath.Join(t.TempDir(), "MixedCase")
+	if err := os.MkdirAll(mixedDir, 0o755); err != nil {
+		t.Fatalf("mkdir MixedCase: %v", err)
+	}
+	lowerDir := filepath.Join(filepath.Dir(mixedDir), "mixedcase")
+	s2 := samePlaceStore(t)
+	orig, err := s2.Add(Repo{Kind: Local, Path: mixedDir})
+	if err != nil {
+		t.Fatalf("add MixedCase: %v", err)
+	}
+	readded, err := s2.Add(Repo{Kind: Local, Path: lowerDir, Name: DefaultName(lowerDir)})
+	if err != nil {
+		t.Fatalf("re-add mixedcase: %v", err)
+	}
+	if readded.ID != orig.ID || readded.Path != mixedDir || readded.Name != "MixedCase" {
+		t.Fatalf("leaf-case re-add = %+v, want ID=%q Path=%q Name=%q", readded, orig.ID, mixedDir, "MixedCase")
+	}
+}
+
+// A multi-item AddRepos batch compares against the full list without reading
+// differently named entries, and its shared Dedupe caches both hits and
+// failed stats so every path is read from the disk at most once across the
+// whole batch — and across one Add facing multiple same-leaf entries.
+func TestAddReposStatsOnlySameLeafAndCachesPerPath(t *testing.T) {
+	parent := t.TempDir()
+	twinA := filepath.Join(parent, "twinA", "work")
+	twinB := filepath.Join(parent, "twinB", "work")
+	gone := filepath.Join(parent, "gone", "work")
+	batch1 := filepath.Join(parent, "batch1", "work")
+	batch2 := filepath.Join(parent, "batch2", "work")
+	extra := filepath.Join(parent, "extra", "work")
+	realProj := filepath.Join(parent, "real", "proj")
+	linkDir := filepath.Join(parent, "link")
+	linkProj := filepath.Join(linkDir, "proj")
+	uniqueA := filepath.Join(parent, "uniqueA")
+	uniqueB := filepath.Join(parent, "uniqueB")
+	for _, dir := range []string{twinA, twinB, batch1, batch2, extra, realProj, uniqueA, uniqueB} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir %q: %v", dir, err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(parent, "real"), linkDir); err != nil {
+		t.Fatalf("symlink real dir: %v", err)
+	}
+
+	s := samePlaceStore(t)
+	var different []string
+	for i := 0; i < 20; i++ {
+		p := filepath.Join(parent, fmt.Sprintf("leaf%02d", i))
+		different = append(different, p)
+		if _, err := s.Add(Repo{Kind: Local, Path: p}); err != nil {
+			t.Fatalf("seed %q: %v", p, err)
+		}
+	}
+	for _, p := range []string{twinA, twinB, gone, realProj} {
+		if _, err := s.Add(Repo{Kind: Local, Path: p}); err != nil {
+			t.Fatalf("seed %q: %v", p, err)
+		}
+	}
+
+	counts := map[string]int{}
+	prev := statFile
+	statFile = func(path string) (os.FileInfo, error) {
+		counts[path]++
+		return prev(path)
+	}
+	t.Cleanup(func() { statFile = prev })
+
+	added, err := s.AddRepos([]Repo{
+		{Kind: Local, Path: batch1},
+		{Kind: Local, Path: batch2},
+		{Kind: Local, Path: linkProj},
+		{Kind: Local, Path: uniqueA},
+		{Kind: Local, Path: uniqueB},
+		{Kind: SSH, Host: "one.example.test", User: "ada", Port: 22, Path: "/srv/work"},
+	})
+	if err != nil {
+		t.Fatalf("batch AddRepos: %v", err)
+	}
+	if added != 5 {
+		t.Fatalf("batch added %d repositories, want 5 (linkProj skipped)", added)
+	}
+	for _, p := range append(append([]string(nil), different...), uniqueA, uniqueB, "/srv/work") {
+		if counts[p] != 0 {
+			t.Fatalf("unrelated or SSH path %q was read %d times, want 0 (all counts=%v)", p, counts[p], counts)
+		}
+	}
+	for p, n := range counts {
+		if n > 1 {
+			t.Fatalf("path %q was read %d times in one AddRepos batch, want at most 1 (all counts=%v)", p, n, counts)
+		}
+	}
+	for _, want := range []string{twinA, twinB, gone, batch1, batch2, realProj, linkProj} {
+		if counts[want] != 1 {
+			t.Fatalf("same-leaf path %q read %d times, want 1 (all counts=%v)", want, counts[want], counts)
+		}
+	}
+
+	// One Add against several same-leaf entries also reads the incoming path
+	// at most once.
+	counts = map[string]int{}
+	if _, err := s.Add(Repo{Kind: Local, Path: extra}); err != nil {
+		t.Fatalf("add extra/work: %v", err)
+	}
+	if counts[extra] != 1 {
+		t.Fatalf("incoming path %q read %d times across multiple same-leaf entries, want 1 (all counts=%v)", extra, counts[extra], counts)
+	}
+	for p, n := range counts {
+		if n > 1 {
+			t.Fatalf("path %q read %d times in one Add, want at most 1 (all counts=%v)", p, n, counts)
+		}
+	}
+}
+
+// Dedupe.Same rejects mismatched repository kinds without reading the disk,
+// treats two distinct missing folders of the same leaf name as different, and
+// matches paths equal after filepath.Clean without statting.
+func TestDedupeSameDistinctKindsAndMissingPaths(t *testing.T) {
+	parent := t.TempDir()
+	realDir := filepath.Join(parent, "work")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatalf("mkdir work: %v", err)
+	}
+
+	var reads []string
+	prev := statFile
+	statFile = func(path string) (os.FileInfo, error) {
+		reads = append(reads, path)
+		return prev(path)
+	}
+	t.Cleanup(func() { statFile = prev })
+
+	var d Dedupe
+	local := Repo{Kind: Local, Path: realDir}
+	remote := Repo{Kind: SSH, Host: "box.example.test", Path: realDir}
+	if d.Same(local, remote) || d.Same(remote, local) {
+		t.Fatal("Local and SSH repositories sharing a path string compared equal")
+	}
+	if len(reads) != 0 {
+		t.Fatalf("cross-kind comparison read the disk %d times (%q), want 0", len(reads), reads)
+	}
+
+	if !d.Same(local, Repo{Kind: Local, Path: realDir + string(filepath.Separator)}) {
+		t.Fatal("local paths equal after filepath.Clean did not compare equal")
+	}
+	if len(reads) != 0 {
+		t.Fatalf("cleaned-equal paths read the disk %d times (%q), want 0", len(reads), reads)
+	}
+
+	goneA := Repo{Kind: Local, Path: filepath.Join(parent, "goneA", "work")}
+	goneB := Repo{Kind: Local, Path: filepath.Join(parent, "goneB", "work")}
+	if d.Same(goneA, goneB) {
+		t.Fatal("two distinct missing paths of the same leaf name compared equal")
+	}
+}

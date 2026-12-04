@@ -377,8 +377,11 @@ func (d *Dedupe) Same(a, b Repo) bool {
 		return false
 	}
 	ai, aok := d.stat(ac)
+	if !aok {
+		return false
+	}
 	bi, bok := d.stat(bc)
-	return aok && bok && os.SameFile(ai, bi)
+	return bok && os.SameFile(ai, bi)
 }
 
 // stat reads path from the disk once per Dedupe, remembering a failure as
@@ -1159,8 +1162,9 @@ func (s *Store) Get(id string) (Repo, bool) {
 func (s *Store) Add(r Repo) (Repo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defaultName := DefaultName(r.Path)
 	if r.Name == "" {
-		r.Name = DefaultName(r.Path)
+		r.Name = defaultName
 	}
 	r.Workspace = cleanWorkspace(r.Workspace)
 	r.Opened = time.Now()
@@ -1173,9 +1177,11 @@ func (s *Store) Add(r Repo) (Repo, error) {
 			// The entry's spelling of the path is the one the list shows
 			// and opens, so a re-add that only found the same folder
 			// through a link or a different case never rewrites it — for
-			// an exact re-add the assignment changes nothing.
+			// an exact re-add the assignment changes nothing. A default
+			// name derived only from the incoming spelling yields to the
+			// entry's own name for the same reason.
 			r.Path = o.Path
-			if o.Name != DefaultName(o.Path) {
+			if o.Name != DefaultName(o.Path) || r.Name == defaultName {
 				r.Name = o.Name
 			}
 			if r.Workspace == "" {
