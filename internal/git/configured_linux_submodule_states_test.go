@@ -7,6 +7,7 @@ package git_test
 // runs it there.
 
 import (
+	"path"
 	"strings"
 	"testing"
 
@@ -95,5 +96,53 @@ func TestConfiguredLinuxSubmoduleStates(t *testing.T) {
 	s, err := r.SubmoduleStateOf("behind")
 	if err != nil || s != behind {
 		t.Fatalf("wrapper read of behind = %+v %v, want exactly %+v", s, err, behind)
+	}
+
+	// Nested submodule (super -> outer -> inner) with its own local filter and
+	// info/attributes: batch and wrapper reads skip dirty checks inside inner
+	// so inner's filter never runs over SSH across Git versions.
+	innerSrc := srv.InitRepo(t, "substates-inner-src")
+	srv.WriteFile(t, innerSrc, "c.txt", []byte("hello\n"))
+	srv.RunGit(t, innerSrc, "add", "c.txt")
+	srv.RunGit(t, innerSrc, "commit", "-q", "-m", "inner one")
+
+	outerSrc := srv.InitRepo(t, "substates-outer-src")
+	srv.WriteFile(t, outerSrc, "b.txt", []byte("outer\n"))
+	srv.RunGit(t, outerSrc, "add", "b.txt")
+	srv.RunGit(t, outerSrc, "commit", "-q", "-m", "outer one")
+	srv.RunGit(t, outerSrc, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", innerSrc, "inner")
+	srv.RunGit(t, outerSrc, "commit", "-q", "-m", "add inner")
+
+	srv.RunGit(t, super, "-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", outerSrc, "outer")
+	srv.RunGit(t, super, "commit", "-q", "-m", "add outer")
+	srv.RunGit(t, super, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive", "-q")
+
+	innerDir := path.Join(super, "outer", "inner")
+	nestedMarker := path.Join(scriptDir, "nested-clean.log")
+	nestedScript := path.Join(scriptDir, "nested-clean.sh")
+	srv.RunShell(t, "cat > "+git.ShellQuote(nestedScript)+" <<'EOF'\n#!/bin/sh\necho ran >> "+git.ShellQuote(nestedMarker)+"\nexec cat\nEOF\nchmod +x "+git.ShellQuote(nestedScript))
+	srv.RunGit(t, innerDir, "config", "filter.evil.clean", "sh "+nestedScript)
+	attrPath := strings.TrimSpace(srv.RunGit(t, innerDir, "rev-parse", "--git-path", "info/attributes"))
+	if !strings.HasPrefix(attrPath, "/") {
+		attrPath = path.Join(innerDir, attrPath)
+	}
+	srv.RunShell(t, "mkdir -p "+git.ShellQuote(path.Dir(attrPath))+" && printf '* filter=evil\\n' > "+git.ShellQuote(attrPath))
+	srv.WriteFile(t, innerDir, "c.txt", []byte("xello\n"))
+	srv.RunShell(t, "rm -f "+git.ShellQuote(nestedMarker)+" && touch -t 202001010000 "+git.ShellQuote(path.Join(innerDir, "c.txt")))
+
+	nestedRes, err := r.SubmoduleStates([]string{"outer"})
+	if err != nil || len(nestedRes) != 1 || nestedRes[0].Err != nil {
+		t.Fatalf("nested batch read over SSH = %+v %v", nestedRes, err)
+	}
+	if nestedRes[0].State.Uncommitted != 0 {
+		t.Fatalf("outer Uncommitted over SSH = %d with only nested worktree edits, want 0", nestedRes[0].State.Uncommitted)
+	}
+	if out := srv.RunShell(t, "test -f "+git.ShellQuote(nestedMarker)+" && echo yes || echo no"); strings.TrimSpace(out) != "no" {
+		t.Fatal("nested submodule's own filter ran on batch read over SSH")
+	}
+	// Control: direct status inside inner runs the nested filter.
+	srv.RunGit(t, innerDir, "status", "--porcelain")
+	if out := srv.RunShell(t, "test -f "+git.ShellQuote(nestedMarker)+" && echo yes || echo no"); strings.TrimSpace(out) != "yes" {
+		t.Fatal("control: plain git status in nested submodule over SSH did not run filter")
 	}
 }

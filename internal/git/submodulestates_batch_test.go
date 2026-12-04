@@ -212,6 +212,33 @@ func TestSubmoduleStatesFields(t *testing.T) {
 	})
 }
 
+// A path written with a trailing slash matches the index's gitlink and the
+// submodule's top level identically to the plain path, including its
+// recorded commit and behind/ahead counts.
+func TestSubmoduleStatesTrailingSlash(t *testing.T) {
+	f := newBatchFixture(t, "trailing-slash")
+	f.addSubmodule(t, "lib")
+	f.commit(t, "add lib")
+
+	// Move lib one commit behind and one commit ahead (diverged).
+	f.inSub(t, "lib", "checkout", "-q", "-b", "div", "HEAD~1")
+	f.inSub(t, "lib", "commit", "-q", "--allow-empty", "-m", "div one")
+	f.inSub(t, "lib", "commit", "-q", "--allow-empty", "-m", "div two")
+	writeFile(t, filepath.Join(f.super, "lib"), "dirty.txt", "d\n")
+	head := revParseIn(t, filepath.Join(f.super, "lib"), "HEAD")
+
+	want := stateExpectation{head: head, behind: 1, ahead: 2, uncommitted: 1}
+	bothExecutors(t, f.super, func(t *testing.T, r *Repo) {
+		results, err := r.SubmoduleStates([]string{"lib/"})
+		if err != nil {
+			t.Fatalf("batch read with trailing slash: %v", err)
+		}
+		checkState(t, "lib/", results[0].State, results[0].Err, want)
+		s, err := r.SubmoduleStateOf("lib/")
+		checkState(t, "lib/", s, err, want)
+	})
+}
+
 // A submodule whose directory was never cloned is an empty directory of the
 // superproject: no error, no Head, and the recorded commit still answers.
 func TestSubmoduleStatesEmptyDirectory(t *testing.T) {
@@ -371,37 +398,49 @@ func TestSubmoduleStatesBrokenGitDir(t *testing.T) {
 // and a stream with bytes beyond the last record are all errors.
 func TestSubmoduleStatesParseTruncated(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		out  string
+		name  string
+		count int
+		out   string
 	}{
-		{"empty", ""},
-		{"unterminated", "a\x00b"},
-		{"short of a field", "a\x00b\x00c\x00"},
-		{"extra bytes", "a\x00b\x00c\x00d\x00e\x00f\x00extra\x00"},
-		{"extra field", "a\x00b\x00c\x00d\x00e\x00f\x00g\x00"},
+		{"empty", 1, ""},
+		{"unterminated", 1, "top\x00head\x00\x00\x00\x00\x00extra"},
+		{"short of a field", 1, "top\x00head\x00\x00\x00"},
+		{"short of a record", 2, "top\x00head\x00\x00\x00\x00\x00"},
+		{"extra field after valid fields", 1, "top\x00head\x00\x00\x00\x00\x00extra\x00"},
+		{"extra record after valid fields", 1, "top\x00head\x00\x00\x00\x00\x00\x00\x00\x00\x00"},
+		{"corrupt local base64", 1, "top\x00head\x00%%%bad%%%\x00\x00\x00\x00"},
+		{"corrupt worktree base64", 1, "top\x00head\x00\x00%%%bad%%%\x00\x00\x00"},
+		{"corrupt global base64", 1, "top\x00head\x00\x00\x00%%%bad%%%\x00\x00"},
+		{"corrupt system base64", 1, "top\x00head\x00\x00\x00\x00%%%bad%%%\x00"},
 	} {
-		// One path of probe output is 4 fields plus the two scope fields.
-		if _, _, err := parseSubmoduleProbeOutput([]byte(tc.out), 1); err == nil {
+		// Each path of probe output is 4 fields plus the two inherited scope fields.
+		if _, _, err := parseSubmoduleProbeOutput([]byte(tc.out), tc.count); err == nil {
 			t.Errorf("probe parse accepted %q (%s)", tc.out, tc.name)
 		}
 	}
-	// The well-formed probe answer of one path parses.
-	good := "top\x00head\x00\x00\x00\x00\x00"
-	if _, _, err := parseSubmoduleProbeOutput([]byte(good), 1); err != nil {
+	// The well-formed probe answer of one path parses, including .ERR sentinels.
+	good := "top\x00head\x00.ERR\x00\x00\x00.ERR\x00"
+	probes, scopes, err := parseSubmoduleProbeOutput([]byte(good), 1)
+	if err != nil {
 		t.Fatalf("probe parse refused a well-formed answer: %v", err)
+	}
+	if !probes[0].localErr || probes[0].wtErr || scopes.globalErr || !scopes.systemErr {
+		t.Fatalf("probe .ERR flags = %+v %+v, want localErr=true systemErr=true", probes[0], scopes)
 	}
 
 	for _, tc := range []struct {
-		name string
-		out  string
+		name  string
+		count int
+		out   string
 	}{
-		{"empty", ""},
-		{"unterminated", "a\x00b"},
-		{"short of a field", "a\x00b\x00"},
-		{"short of a record", "a\x00b\x00c\x00d\x00"},
-		{"extra bytes", "a\x00b\x00c\x00extra\x00"},
+		{"empty", 1, ""},
+		{"unterminated", 1, "\x00\x00"},
+		{"short of a field", 1, "\x00\x00"},
+		{"short of a record", 2, "\x00\x00\x00"},
+		{"extra field after valid fields", 1, "\x00\x00\x00extra\x00"},
+		{"extra record after valid fields", 1, "\x00\x00\x00\x00\x00\x00"},
 	} {
-		if _, err := parseSubmoduleStateOutput([]byte(tc.out), 1); err == nil {
+		if _, err := parseSubmoduleStateOutput([]byte(tc.out), tc.count); err == nil {
 			t.Errorf("state parse accepted %q (%s)", tc.out, tc.name)
 		}
 	}
@@ -481,6 +520,131 @@ func TestSubmoduleStatesCommandCount(t *testing.T) {
 		}
 		if len(records) != 3 {
 			t.Fatalf("the batch ran %d git invocations, want exactly 3", len(records))
+		}
+	})
+}
+
+// Submodule paths carrying shell metacharacters ($, single and double quotes,
+// embedded newlines) stay strictly quoted in both batch scripts, and neither
+// generated script ever contains '!' so csh/tcsh history expansion cannot
+// corrupt it.
+func TestSubmoduleStatesSpecialPathsAndNoHistoryExpansion(t *testing.T) {
+	f := newBatchFixture(t, "special-paths")
+	dollarMarker := filepath.Join(t.TempDir(), "should-not-exist")
+	specialPaths := []string{
+		"sub$HOME",
+		"sub$(touch " + dollarMarker + ")",
+		`sub'single"double`,
+		"sub\nnewline",
+	}
+	for _, p := range specialPaths {
+		dest := filepath.Join(f.super, p)
+		gitRun(t, f.super, "clone", "-q", "--", f.src, dest)
+		head := revParseIn(t, dest, "HEAD")
+		gitRun(t, f.super, "update-index", "--add", "--cacheinfo", "160000,"+head+","+p)
+	}
+	gitRun(t, f.super, "commit", "-q", "-m", "add special-path submodules")
+	// Add an ahead commit and an untracked file in each special path so both
+	// rev-list and status exercise the shell quoting.
+	heads := make(map[string]string, len(specialPaths))
+	for _, p := range specialPaths {
+		dir := filepath.Join(f.super, p)
+		gitRun(t, dir, "commit", "-q", "--allow-empty", "-m", "ahead one")
+		writeFile(t, dir, "u.txt", "untracked\n")
+		heads[p] = revParseIn(t, dir, "HEAD")
+	}
+
+	probeScript := probeSubmoduleStatesScript(specialPaths)
+	if strings.Contains(probeScript, "!") {
+		t.Fatalf("probeSubmoduleStatesScript contains '!': %s", probeScript)
+	}
+	dummyResults := make([]SubmoduleStateResult, len(specialPaths))
+	for i, p := range specialPaths {
+		dummyResults[i] = SubmoduleStateResult{State: SubmoduleState{Path: p, Recorded: "0123456789012345678901234567890123456789", Head: heads[p]}}
+	}
+	stateScript := submoduleStatesScript(specialPaths, dummyResults, make([][]string, len(specialPaths)))
+	if strings.Contains(stateScript, "!") {
+		t.Fatalf("submoduleStatesScript contains '!': %s", stateScript)
+	}
+
+	bothExecutors(t, f.super, func(t *testing.T, r *Repo) {
+		results, err := r.SubmoduleStates(specialPaths)
+		if err != nil {
+			t.Fatalf("batch read on special paths: %v", err)
+		}
+		if len(results) != len(specialPaths) {
+			t.Fatalf("len(results) = %d, want %d", len(results), len(specialPaths))
+		}
+		for i, p := range specialPaths {
+			checkState(t, p, results[i].State, results[i].Err, stateExpectation{
+				head:        heads[p],
+				ahead:       1,
+				uncommitted: 1,
+			})
+		}
+		if _, err := os.Stat(dollarMarker); err == nil {
+			t.Fatal("command substitution in submodule path executed during batch read")
+		}
+	})
+}
+
+// Empty input runs zero git invocations and returns no results; inputs above
+// fifty paths split into fixed batches of fifty (six git invocations for
+// fifty-one paths) and return accurate states across batch boundaries.
+func TestSubmoduleStatesEmptyAndMultiBatch(t *testing.T) {
+	f := newBatchFixture(t, "empty-multi")
+	subHead := revParseIn(t, f.src, "HEAD")
+	var paths []string
+	var gitmodules strings.Builder
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("m%02d", i)
+		gitmodules.WriteString("[submodule \"" + name + "\"]\n\tpath = " + name + "\n\turl = " + f.src + "\n")
+		gitRun(t, f.super, "update-index", "--add", "--cacheinfo", "160000,"+subHead+","+name)
+		paths = append(paths, name)
+	}
+	// Fifty-first submodule is cloned and moved ahead with an untracked file.
+	gitmodules.WriteString("[submodule \"m50\"]\n\tpath = m50\n\turl = " + f.src + "\n")
+	gitRun(t, f.super, "clone", "-q", "--", f.src, filepath.Join(f.super, "m50"))
+	gitRun(t, f.super, "update-index", "--add", "--cacheinfo", "160000,"+subHead+",m50")
+	paths = append(paths, "m50")
+	writeFile(t, f.super, ".gitmodules", gitmodules.String())
+	f.commit(t, "add 51 submodules")
+	f.inSub(t, "m50", "commit", "-q", "--allow-empty", "-m", "ahead one")
+	writeFile(t, filepath.Join(f.super, "m50"), "u.txt", "dirty\n")
+	m50Head := revParseIn(t, filepath.Join(f.super, "m50"), "HEAD")
+
+	bothExecutors(t, f.super, func(t *testing.T, r *Repo) {
+		emptyLog := NewCommandLog()
+		emptyRes, err := r.WithCommandLog(emptyLog).SubmoduleStates(nil)
+		if err != nil || len(emptyRes) != 0 {
+			t.Fatalf("SubmoduleStates(nil) = %+v %v, want empty nil", emptyRes, err)
+		}
+		if recs, _ := emptyLog.Snapshot(); len(recs) != 0 {
+			t.Fatalf("SubmoduleStates(nil) ran %d commands, want 0", len(recs))
+		}
+
+		multiLog := NewCommandLog()
+		results, err := r.WithCommandLog(multiLog).SubmoduleStates(paths)
+		if err != nil {
+			t.Fatalf("SubmoduleStates(51): %v", err)
+		}
+		if len(results) != 51 {
+			t.Fatalf("len(results) = %d, want 51", len(results))
+		}
+		for i := 0; i < 50; i++ {
+			checkState(t, paths[i], results[i].State, results[i].Err, stateExpectation{head: ""})
+		}
+		checkState(t, "m50", results[50].State, results[50].Err, stateExpectation{
+			head:        m50Head,
+			ahead:       1,
+			uncommitted: 1,
+		})
+		recs, dropped := multiLog.Snapshot()
+		if dropped != 0 {
+			t.Fatalf("command log dropped %d records", dropped)
+		}
+		if len(recs) != 6 {
+			t.Fatalf("51 submodules ran %d git invocations, want exactly 6 (two batches of 3)", len(recs))
 		}
 	})
 }

@@ -95,8 +95,14 @@ func (r *Repo) submoduleStatesBatch(batch []string) ([]SubmoduleStateResult, err
 	if err != nil {
 		return nil, err
 	}
+	trimmed := make([]string, len(batch))
 	for i, p := range batch {
-		results[i].State.Recorded = recorded[p]
+		trimmed[i] = strings.Trim(p, "/")
+		if sha, ok := recorded[p]; ok {
+			results[i].State.Recorded = sha
+		} else {
+			results[i].State.Recorded = recorded[trimmed[i]]
+		}
 	}
 
 	probeOut, err := r.Script(probeSubmoduleStatesScript(batch))
@@ -110,10 +116,6 @@ func (r *Repo) submoduleStatesBatch(batch []string) ([]SubmoduleStateResult, err
 
 	// The probe decides which paths have a working tree of their own at
 	// all: only those read further, exactly as the single-path read decides.
-	trimmed := make([]string, len(batch))
-	for i := range batch {
-		trimmed[i] = strings.Trim(batch[i], "/")
-	}
 	checkedOut := make([]bool, len(batch))
 	for i, probe := range probes {
 		if probe.head == "" {
@@ -275,9 +277,9 @@ func probeSubmoduleStatesScript(paths []string) string {
 // configuration failed to read, answer empty fields: their error is already
 // decided, and nothing runs for them. The status of every other path runs
 // with the -c assignments neutralizing the filters the submodule itself
-// defines or rewrites, and with the fsmonitor of the submodule's own
-// configuration off — a command every scan of its working tree would
-// otherwise execute.
+// defines or rewrites, with the fsmonitor of the submodule's own
+// configuration off, and with --ignore-submodules=dirty so nested
+// submodules' own configurations never execute filters either.
 func submoduleStatesScript(paths []string, results []SubmoduleStateResult, overrides [][]string) string {
 	var b strings.Builder
 	b.WriteString(`top=$(git rev-parse --show-toplevel) || exit 1; CDPATH=; cd -P "$top" 2>/dev/null || cd "$top" || exit 1; `)
@@ -302,7 +304,10 @@ func submoduleStatesScript(paths []string, results []SubmoduleStateResult, overr
 		// The status runs once: its exit decides the failure marker, its
 		// output encodes from the file the redirect captured. A failed
 		// status still answers both fields, empty output and the marker.
-		fmt.Fprintf(&b, `{ if git -C %s -c core.fsmonitor=false%s status --porcelain --untracked-files=normal > "$d/out" 2>/dev/null; then sf=''; else sf='x'; fi; base64 < "$d/out" | tr -d '\r\n'; printf '\000'; printf '%%s\000' "$sf"; }; `,
+		// --ignore-submodules=dirty keeps status from descending into any
+		// nested submodule's working tree where nested local filters live;
+		// a nested submodule whose gitlink commit moved still shows.
+		fmt.Fprintf(&b, `{ if git -C %s -c core.fsmonitor=false%s status --porcelain --untracked-files=normal --ignore-submodules=dirty > "$d/out" 2>/dev/null; then sf=''; else sf='x'; fi; base64 < "$d/out" | tr -d '\r\n'; printf '\000'; printf '%%s\000' "$sf"; }; `,
 			q, args.String())
 	}
 	b.WriteString("exit 0")

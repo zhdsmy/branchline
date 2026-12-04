@@ -453,22 +453,25 @@ func TestSubmoduleSidebarStateLimit(t *testing.T) {
 	super.Git("add", ".gitmodules")
 	super.Git("commit", "-q", "-m", "add 51 submodules")
 
+	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+	}
 	h.openRepo(super.StoreRepo())
-	h.drain()
-	h.drain()
-	rec := installRecordingExecutor(t, h)
-	h.app.session.Reload()
 	h.drain()
 	h.drain()
 
 	if got := submoduleRowKeys(h); len(got) != 51 {
 		t.Fatalf("submodule rows = %d, want 51", len(got))
 	}
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
+	records, dropped := cmdLog.Snapshot()
+	if dropped != 0 {
+		t.Fatalf("command log dropped %d records", dropped)
+	}
 	batchLsFiles, scripts := 0, 0
-	for _, args := range rec.cmds {
+	for _, rec := range records {
+		args := rec.Args
 		if len(args) >= 4 && args[0] == "ls-files" && args[1] == "-s" && args[2] == "-z" && args[3] == "--" {
 			batchLsFiles++
 		}
