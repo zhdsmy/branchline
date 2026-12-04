@@ -19,13 +19,18 @@ var framedDialogs int
 
 // dialogAction is one footer button: its element key, visible text and
 // accessible label. destructive marks a primary button that discards work —
-// a reset, drop or abort — and is meaningless on the cancel button. onClick
-// belongs to the extra buttons alone: it is what clicking one runs, and the
-// frame reads it of no other button.
+// a reset, drop or abort — and is meaningless on the cancel button.
+// keepBodyFocus is the cancel button's one opt-out of the focus the frame
+// gives it in a destructive dialog: set by the dialog whose body takes the
+// focus itself with an AutoFocus — a field the user must type into before
+// answering — so the body's focus survives the footer. onClick belongs to
+// the extra buttons alone: it is what clicking one runs, and the frame
+// reads it of no other button.
 type dialogAction struct {
 	key, text, label    string
 	disabled, autoFocus bool
 	destructive         bool
+	keepBodyFocus       bool
 	onClick             func()
 }
 
@@ -73,6 +78,23 @@ func destructiveButtonTheme(theme *ui.Theme) *ui.Theme {
 // Enter before every shortcut, and the focus ring of a destructive dialog
 // belongs on cancel, the first focusable control of its footer.
 //
+// The destructive focus ring is the frame's own doing: it autofocuses the
+// cancel button of a destructive dialog as the dialog appears, because
+// left alone the focus would land on the body's first focusable control,
+// and Enter there is the control's own — a focused checkbox or radio
+// toggles under it, the destructive frame registering no shortcut that
+// could stand between the key and the toggle — arming in passing the very
+// operation the dialog exists to gate. Focused on cancel, Enter and Space
+// are the cancel click: the dialog closes and nothing is armed, while Tab
+// still reaches the body's controls for the keyboard user choosing them
+// on purpose. One exception, and it is the caller's to declare: a body
+// taking the focus itself with an AutoFocus — a field the user must type
+// into before answering — keeps it, because the frame cannot tell the
+// body's focus grab apart from the default it is undoing: both are the
+// focus moving inside the body before the footer exists. Such a dialog
+// sets keepBodyFocus on its cancel action — one line, in the one place
+// that knows — and every other dialog passes nothing.
+//
 // A primary action with no key is a dialog with one button, the cancel's:
 // the footer draws it alone, the frame autofocuses it itself so Enter and
 // Space press it — Enter is nobody else's in such a dialog, the frame
@@ -106,10 +128,15 @@ func dialogFrame(c *ui.Context, p palette, key string, open *bool, title string,
 			}
 			ui.Row(c.Key(key + "-actions")).Gap(8).Justify(ui.End).Children(func() {
 				cancelEl := ui.Button(c.Key(cancel.key), cancel.text).Label(cancel.label).Disabled(cancel.disabled)
-				if single {
+				if single || (primary.destructive && !cancel.keepBodyFocus) {
 					// The one button of the dialog is where its focus ring
 					// belongs: with no primary button to hold it, cancel takes
-					// it so Enter and Space press the button itself.
+					// it so Enter and Space press the button itself. A
+					// destructive primary never holds it either: the ring on
+					// cancel makes Enter and Space the cancel click, safe in
+					// a dialog whose body controls Enter would toggle —
+					// unless the body took the focus itself, which the
+					// caller's keepBodyFocus declares.
 					cancelEl = cancelEl.AutoFocus()
 				}
 				if cancelEl.Clicked() {
