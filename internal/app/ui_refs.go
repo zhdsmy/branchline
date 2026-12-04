@@ -129,6 +129,7 @@ func (a *app) refsSidebar(c *ui.Context) {
 	a.submoduleSidebarServices(c)
 	a.submoduleAddDialog(c)
 	a.customCommandModals(c)
+	a.gitFlowModals(c)
 }
 
 // newBranchRow is the New Branch entry at the head of the Branches section.
@@ -257,6 +258,7 @@ func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []g
 		}
 		a.branchMergeMenuItems(m, br)
 		a.branchRebaseMenuItems(m, br)
+		a.branchFlowFinishMenuItem(m, br)
 		a.branchCreateMenuItems(m, br)
 		a.branchWorktreeMenuItems(m, br)
 		a.branchTrackingMenuItems(m, br)

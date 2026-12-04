@@ -178,6 +178,7 @@ func screenshotStates() []screenshotState {
 		{name: "remote-manage-dialog", setup: setupScreenshotBatchRemoteManageDialog, crop: screenshotCropDialog},
 		{name: "bisect-searching", setup: setupScreenshotBisectSearching, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 330)},
 		{name: "custom-command-output", setup: setupScreenshotCustomCommandOutput, crop: screenshotCropDialog},
+		{name: "gitflow-finish-release", setup: setupScreenshotGitFlowFinishRelease, crop: screenshotCropDialog},
 	}
 }
 
