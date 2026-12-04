@@ -442,24 +442,26 @@ func TestSummarizeStatsBuckets(t *testing.T) {
 		}
 	}
 
-	// Last 12 Months: twelve rows from 2024-06 to 2025-06, the empty months
-	// at zero.
+	// Last 12 Months: twelve rows from 2024-07 to 2025-06 — this month and
+	// the eleven before it — the empty months at zero. The commit exactly
+	// at the boundary is inside June 2024, before the first bucket's own
+	// month, and counts in the first one.
 	data = statsTestData(authors,
-		[2]int64{now.AddDate(0, -12, 0).Unix(), 0}, // exactly at the boundary, inside June 2024
+		[2]int64{now.AddDate(0, -12, 0).Unix(), 0},
 		[2]int64{day(2025, 1, 15), 0},
 	)
 	sum = SummarizeStats(data, StatsLast12Months, now, loc)
 	if len(sum.Buckets) != 12 {
 		t.Fatalf("Last 12 Months buckets = %d, want 12", len(sum.Buckets))
 	}
-	if sum.Buckets[0].Label != "2024-06" || sum.Buckets[0].Commits != 1 {
-		t.Errorf("first monthly bucket = %+v, want 2024-06 with the boundary commit", sum.Buckets[0])
+	if sum.Buckets[0].Label != "2024-07" || sum.Buckets[0].Commits != 1 {
+		t.Errorf("first monthly bucket = %+v, want 2024-07 with the boundary commit clamped into it", sum.Buckets[0])
 	}
-	if sum.Buckets[6].Label != "2024-12" || sum.Buckets[6].Commits != 0 {
-		t.Errorf("empty monthly bucket = %+v, want 2024-12 with zero", sum.Buckets[6])
+	if sum.Buckets[5].Label != "2024-12" || sum.Buckets[5].Commits != 0 {
+		t.Errorf("empty monthly bucket = %+v, want 2024-12 with zero", sum.Buckets[5])
 	}
-	if sum.Buckets[7].Label != "2025-01" || sum.Buckets[7].Commits != 1 {
-		t.Errorf("monthly bucket of the January commit = %+v, want 2025-01 with 1", sum.Buckets[7])
+	if sum.Buckets[6].Label != "2025-01" || sum.Buckets[6].Commits != 1 {
+		t.Errorf("monthly bucket of the January commit = %+v, want 2025-01 with 1", sum.Buckets[6])
 	}
 	if sum.Buckets[11].Label != "2025-06" || sum.Buckets[11].Commits != 0 {
 		t.Errorf("last monthly bucket = %+v, want 2025-06 with zero", sum.Buckets[11])
