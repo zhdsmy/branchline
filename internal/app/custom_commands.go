@@ -521,10 +521,11 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 			st.outputName = name
 			status := "Finished."
 			if err != nil {
-				// The error of the command is error text, redacted as every
-				// displayed one is; the output below is the command's own and
-				// shows byte for byte.
-				status = "Failed. " + git.RedactText(err.Error())
+				// The status line carries only the first line of the redacted
+				// error so multi-line stderr never pushes the scroll and
+				// buttons out of the dialog; the full stderr joins the output
+				// body below.
+				status = customCommandFailureStatus(err)
 			}
 			st.outputStatus = status
 			full := res.stdout
@@ -558,6 +559,32 @@ type customCommandResult struct {
 	stdout string
 }
 
+// customCommandStatusErrorMaxBytes bounds a single-line error inside the
+// output dialog's status row so an unbounded single-line stderr never stalls
+// layout; the complete stderr stays in the scrollable body below.
+const customCommandStatusErrorMaxBytes = 512
+
+// customCommandFailureStatus formats the one-line failure status of the output
+// dialog: "Failed." followed by the first non-empty line of the redacted error.
+func customCommandFailureStatus(err error) string {
+	redacted := git.RedactText(err.Error())
+	line := ""
+	for _, part := range strings.FieldsFunc(redacted, func(r rune) bool { return r == '\r' || r == '\n' }) {
+		if s := strings.TrimSpace(part); s != "" {
+			line = s
+			break
+		}
+	}
+	if line == "" {
+		return "Failed."
+	}
+	if len(line) > customCommandStatusErrorMaxBytes {
+		cut := utf8BoundaryCut(line, customCommandStatusErrorMaxBytes)
+		line = line[:cut] + "…"
+	}
+	return "Failed. " + line
+}
+
 // stderrOfError reads the standard error of a failed git command, empty for
 // any other error.
 func stderrOfError(err error) string {
@@ -589,7 +616,7 @@ func verifyStashPositionUnmoved(repo *git.Repo, values [][2]string) error {
 			sha = v[1]
 		}
 	}
-	if stash == "" {
+	if stash == "" || sha == "" {
 		return errStashPositionMoved
 	}
 	out, err := repo.Output("rev-parse", "--verify", stash)

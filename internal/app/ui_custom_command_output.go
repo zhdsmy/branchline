@@ -13,6 +13,28 @@ import (
 // part.
 const customCommandOutputLimit = 256 * 1024
 
+// utf8BoundaryCut returns the largest byte offset <= limit that does not split
+// a valid multi-byte UTF-8 rune straddling limit. Checking only the boundary
+// stays O(1) and leaves the cut intact when invalid bytes appear earlier.
+func utf8BoundaryCut(text string, limit int) int {
+	if limit >= len(text) {
+		return len(text)
+	}
+	if limit <= 0 {
+		return 0
+	}
+	start := limit
+	for start > 0 && !utf8.RuneStart(text[start-1]) {
+		start--
+	}
+	if start > 0 {
+		if _, size := utf8.DecodeRuneInString(text[start-1:]); start-1+size > limit {
+			return start - 1
+		}
+	}
+	return limit
+}
+
 // truncateCustomCommandOutput cuts text to the first customCommandOutputLimit
 // bytes, backing off to the last UTF-8 boundary so the display never ends in
 // broken multi-byte text, and reports how many bytes of the original are not
@@ -21,14 +43,8 @@ func truncateCustomCommandOutput(text string) (string, int) {
 	if len(text) <= customCommandOutputLimit {
 		return text, 0
 	}
-	shown := text[:customCommandOutputLimit]
-	// A multi-byte character straddling the cut loses its tail: dropping the
-	// dangling bytes never costs a whole character, because one is four
-	// bytes at most.
-	for len(shown) > customCommandOutputLimit-4 && !utf8.ValidString(shown) {
-		shown = shown[:len(shown)-1]
-	}
-	return shown, len(text) - len(shown)
+	cut := utf8BoundaryCut(text, customCommandOutputLimit)
+	return text[:cut], len(text) - cut
 }
 
 // customCommandOutputDialog shows what a finished custom command printed:
@@ -45,7 +61,7 @@ func (a *app) customCommandOutputDialog(c *ui.Context) {
 	}
 	body := st.outputBody
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "custom-command-output", &st.outputOpen, st.outputName, 560, func() {
-		ui.Text(c, st.outputStatus).FontSize(12).TextColor(p.muted).MaxWidth(524)
+		ui.Text(c, st.outputStatus).FontSize(12).TextColor(p.muted).SingleLine().Ellipsis("…").MaxWidth(524)
 		if body == "" {
 			ui.Text(c, "No output.").FontSize(12).TextColor(p.faint)
 		} else {

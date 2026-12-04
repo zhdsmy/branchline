@@ -526,3 +526,85 @@ printf '%s' "${sha}" > out-ssh-stash-sha.txt
 		}
 	}
 }
+
+// When the stash entry is dropped outside the app after the menu opened,
+// rev-parse fails to resolve the reflog position and the command refuses
+// without running.
+func TestCustomCommandStashDroppedRefuses(t *testing.T) {
+	repo := setupStashRepo(t, "cc-stash-dropped")
+
+	h := newTestApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Write stash file", Command: `printf '%s' "${sha}" > out-stash-dropped.txt`, Kind: "bash", Target: "stash"},
+	)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if err := h.ui.RightClick("Stash stash@{0}"); err != nil {
+		t.Fatalf("right-click stash row: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	repo.Git("stash", "drop", "stash@{0}")
+
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Write stash file"); err != nil {
+		t.Fatalf("choose Write stash file: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+
+	if !h.ui.HasText("The stash list changed after the menu opened. Choose the command again.") {
+		t.Fatalf("the stash-changed explanation is missing; texts=%q", h.ui.Texts())
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "out-stash-dropped.txt")); err == nil {
+		t.Fatal("the refused command still ran after the stash was dropped")
+	}
+}
+
+// Changing only the command's kind (git to bash) while the confirmation dialog
+// waits refuses the run with the changed-command explanation.
+func TestCustomCommandConfirmKindChangeRefuses(t *testing.T) {
+	repo, _, _ := customCommandsFixture(t, "cc-confirm-kind")
+
+	h := newTestApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Tag branch", Command: "tag kind-${branch} ${sha}", Kind: "git", Target: "branch", Confirm: true},
+	)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if err := h.ui.RightClick("feature/x"); err != nil {
+		t.Fatalf("right-click feature/x: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Tag branch"); err != nil {
+		t.Fatalf("choose Tag branch: %v", err)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, `Run "Tag branch"?`) {
+		t.Fatalf("confirm dialog missing; texts=%q", h.ui.Texts())
+	}
+
+	prefs := h.store.Settings()
+	prefs.Commands[0].Kind = "bash"
+	if err := h.store.SetSettings(prefs); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := h.ui.Click("Run"); err != nil {
+		t.Fatalf("click Run: %v", err)
+	}
+	h.drain()
+
+	want := `"Tag branch" changed after this dialog opened. Choose it again to run the new version.`
+	if !h.ui.HasText(want) {
+		t.Fatalf("the changed-command explanation %q is missing; texts=%q", want, h.ui.Texts())
+	}
+	if hasExactText(h.ui, `Run "Tag branch"?`) {
+		t.Fatal("the confirmation dialog stayed open after kind change refusal")
+	}
+	if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/kind-feature/x"); err == nil {
+		t.Fatalf("the command still tagged after kind change: %q", out)
+	}
+	for _, e := range activityEntries(h) {
+		if e.label == "Tag branch" {
+			t.Fatal("the refused command recorded an activity entry")
+		}
+	}
+}

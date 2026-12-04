@@ -1,9 +1,15 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -279,4 +285,194 @@ func TestCustomCommandNoShowOutputKeepsToast(t *testing.T) {
 	if hasExactText(h.ui, "Quiet subject") {
 		t.Fatal("the command's name appears as a dialog title though the command asks for no output")
 	}
+}
+
+// A failing Git command without Show output surfaces the same error type,
+// error message, toolbar status, and failed Activity entry as before, without
+// opening the output dialog or showing a success toast.
+func TestCustomCommandNoShowOutputGitFailureMatchesRun(t *testing.T) {
+	repo, first, _ := customCommandsFixture(t, "cc-out-git-fail-quiet")
+
+	h := newTestApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Quiet missing ref", Command: "rev-parse --verify missing-ref-${sha}", Kind: "git", Target: "commit"},
+	)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	row := commitRowLabel(first, "first commit")
+	if err := h.ui.RightClick(row); err != nil {
+		t.Fatalf("right-click commit row: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Quiet missing ref"); err != nil {
+		t.Fatalf("choose Quiet missing ref: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+
+	err := h.app.session.ActionErr()
+	if err == nil {
+		t.Fatal("failing Git command produced no ActionErr")
+	}
+	var ge *git.Error
+	if !errors.As(err, &ge) {
+		t.Fatalf("ActionErr type = %T (%v), want wrapped *git.Error", err, err)
+	}
+	if ge.ExitCode == 0 {
+		t.Fatalf("git.Error ExitCode = 0, want nonzero")
+	}
+	if !strings.HasPrefix(err.Error(), "git rev-parse:") {
+		t.Fatalf("ActionErr = %q, want git rev-parse: prefix", err.Error())
+	}
+	if !h.ui.HasText("git rev-parse:") {
+		t.Fatalf("toolbar error misses git rev-parse message; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Quiet missing ref finished") {
+		t.Fatal("failing command showed a success toast")
+	}
+	if h.ui.HasText("Failed.") || h.ui.HasText("Copy Output") {
+		t.Fatalf("command without Show output opened the output dialog; texts=%q", h.ui.Texts())
+	}
+
+	var entry *activityEntry
+	for _, e := range activityEntries(h) {
+		if e.label == "Quiet missing ref" {
+			entry = e
+		}
+	}
+	if entry == nil {
+		t.Fatalf("no Quiet missing ref activity entry among %d entries", len(activityEntries(h)))
+	}
+	if entry.status() != activityFailed {
+		t.Fatalf("activity entry status = %q, want Failed", entry.status())
+	}
+	if !strings.HasPrefix(entry.err, "git rev-parse:") {
+		t.Fatalf("activity entry err = %q, want git rev-parse: prefix", entry.err)
+	}
+}
+
+// Multi-line stderr on a failing Show output command keeps the status row to a
+// single line so the dialog stays compact and buttons remain onscreen, while
+// the scrollable body (and Copy Output) preserves the complete stderr.
+func TestCustomCommandOutputMultiLineStderrSingleLineStatus(t *testing.T) {
+	repo, _, _ := customCommandsFixture(t, "cc-out-multiline-err")
+
+	script := `printf 'stdout-marker\n'
+i=1
+while [ "$i" -le 40 ]; do
+	printf 'stderr-line-%02d\n' "$i" >&2
+	i=$((i + 1))
+done
+exit 2
+`
+	h := newTestApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Fail multiline", Command: script, Kind: "bash", Target: "branch", ShowOutput: true},
+	)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if err := h.ui.RightClick("feature/x"); err != nil {
+		t.Fatalf("right-click feature/x: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Fail multiline"); err != nil {
+		t.Fatalf("choose Fail multiline: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+
+	dlg, ok := h.ui.AccessByRole(ui.RoleDialog, "Fail multiline")
+	if !ok {
+		t.Fatalf("output dialog missing; texts=%q", h.ui.Texts())
+	}
+	if dlg.Bounds.H > 520 {
+		t.Fatalf("output dialog height = %.1f, want <= 520 (multi-line stderr overflowed the header)", dlg.Bounds.H)
+	}
+	closeBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Close")
+	if !ok || closeBtn.Offscreen {
+		t.Fatalf("Close button missing or offscreen: found=%v info=%+v", ok, closeBtn)
+	}
+
+	var statusLine string
+	for _, txt := range h.ui.Texts() {
+		if strings.HasPrefix(txt, "Failed.") {
+			statusLine = txt
+			break
+		}
+	}
+	if statusLine == "" {
+		t.Fatalf("no Failed. status line in dialog; texts=%q", h.ui.Texts())
+	}
+	if strings.ContainsAny(statusLine, "\r\n") {
+		t.Fatalf("status line spans multiple lines: %q", statusLine)
+	}
+	if !strings.Contains(statusLine, "stderr-line-01") {
+		t.Fatalf("status line = %q, want first stderr line", statusLine)
+	}
+	if strings.Contains(statusLine, "stderr-line-02") || strings.Contains(statusLine, "stderr-line-40") {
+		t.Fatalf("status line leaked later stderr lines: %q", statusLine)
+	}
+
+	if err := h.ui.Click("Copy Output"); err != nil {
+		t.Fatalf("click Copy Output: %v; texts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	clip := h.ui.Clipboard()
+	if !strings.Contains(clip, "stdout-marker\n") {
+		t.Fatalf("copied output missing stdout marker: %q", clip)
+	}
+	for i := 1; i <= 40; i++ {
+		want := fmt.Sprintf("stderr-line-%02d", i)
+		if !strings.Contains(clip, want) {
+			t.Fatalf("copied output missing %q", want)
+		}
+	}
+	if strings.Contains(clip, "Failed.") {
+		t.Fatalf("Copy Output copied the status line into the clipboard: %q", clip)
+	}
+}
+
+// Truncating past 256 KiB backs off to a UTF-8 rune boundary when a multi-byte
+// character straddles the cut, reports the exact dropped byte count, and does
+// not drop bytes when invalid bytes occur earlier in the output.
+func TestTruncateCustomCommandOutputUTF8Boundary(t *testing.T) {
+	t.Run("3-byte rune straddling cut", func(t *testing.T) {
+		for _, offset := range []int{1, 2} {
+			prefix := strings.Repeat("a", customCommandOutputLimit-offset)
+			text := prefix + "中" + "tail"
+			shown, dropped := truncateCustomCommandOutput(text)
+			if !utf8.ValidString(shown) {
+				t.Fatalf("offset %d: truncated output ends in invalid UTF-8", offset)
+			}
+			if shown != prefix {
+				t.Fatalf("offset %d: len(shown) = %d, want %d", offset, len(shown), len(prefix))
+			}
+			if dropped != len(text)-len(prefix) {
+				t.Fatalf("offset %d: dropped = %d, want %d", offset, dropped, len(text)-len(prefix))
+			}
+		}
+	})
+
+	t.Run("4-byte rune straddling cut", func(t *testing.T) {
+		prefix := strings.Repeat("a", customCommandOutputLimit-3)
+		text := prefix + "😀" + "tail"
+		shown, dropped := truncateCustomCommandOutput(text)
+		if !utf8.ValidString(shown) {
+			t.Fatal("truncated output ends in invalid UTF-8")
+		}
+		if shown != prefix {
+			t.Fatalf("len(shown) = %d, want %d", len(shown), len(prefix))
+		}
+		if dropped != len(text)-len(prefix) {
+			t.Fatalf("dropped = %d, want %d", dropped, len(text)-len(prefix))
+		}
+	})
+
+	t.Run("earlier invalid byte does not shrink ASCII cut", func(t *testing.T) {
+		text := "\xff" + strings.Repeat("b", customCommandOutputLimit+20)
+		shown, dropped := truncateCustomCommandOutput(text)
+		if len(shown) != customCommandOutputLimit {
+			t.Fatalf("len(shown) = %d, want %d", len(shown), customCommandOutputLimit)
+		}
+		if dropped != 21 {
+			t.Fatalf("dropped = %d, want 21", dropped)
+		}
+	})
 }
