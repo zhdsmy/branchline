@@ -65,6 +65,13 @@ type Snapshot struct {
 	Capabilities    git.GitCapabilities
 	HasCapabilities bool
 	CapabilitiesErr error
+	// Flow is the git-flow branch model of the repository's own
+	// configuration, valid only when FlowErr is nil. A read error never fails
+	// the load: it lands in FlowErr with Flow zero, and must not be read as
+	// an uninitialized repository. A reader without the optional interface
+	// leaves both zero.
+	Flow    git.FlowConfig
+	FlowErr error
 }
 
 // Load returns a complete snapshot or an error. Failed required reads never
@@ -127,6 +134,21 @@ func Load(r Reader, o Options) (Snapshot, error) {
 				s.HasCapabilities = true
 			})
 		}
+	}
+	// The git-flow configuration rides the same fan-out as the capability
+	// probe: one command per load, no worker of its own. Its error never
+	// joins errs either — a repository whose git-flow keys cannot be read
+	// opens fine, and the caller decides what the missing answer means
+	// instead of mistaking it for an uninitialized repository.
+	if fr, ok := r.(git.FlowConfigReader); ok {
+		wg.Go(func() {
+			flow, err := fr.FlowConfig()
+			if err != nil {
+				s.FlowErr = err
+				return
+			}
+			s.Flow = flow
+		})
 	}
 	wg.Wait()
 	if err := errors.Join(errs...); err != nil {
