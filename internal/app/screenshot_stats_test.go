@@ -33,14 +33,14 @@ func setupScreenshotStatistics(t *testing.T) *testHarness {
 		message           string
 	}
 	commits := []commit{
-		{"Ada Lovelace", "ada@branchline.test", "a.txt", at(2024, 8, 12), "Add alpha"},
-		{"Grace Hopper", "grace@branchline.test", "b.txt", at(2024, 10, 5), "Add beta"},
-		{"Ada Lovelace", "ada@branchline.test", "c.txt", at(2024, 12, 19), "Add gamma"},
-		{"Zoë Wǔ", "zoe@branchline.test", "d.txt", at(2025, 1, 8), "Add delta"},
-		{"Grace Hopper", "grace@branchline.test", "e.txt", at(2025, 2, 14), "Add epsilon"},
-		{"Ada Lovelace", "ada@branchline.test", "f.txt", at(2025, 3, 3), "Add zeta"},
-		{"Zoë Wǔ", "zoe@branchline.test", "g.txt", at(2025, 3, 21), "Add eta"},
-		{"Ada Lovelace", "ada@branchline.test", "h.txt", at(2025, 5, 2), "Add theta"},
+		{"Ada Lovelace", "ada@x.io", "a.txt", at(2024, 8, 12), "Add alpha"},
+		{"Grace Hopper", "grace@x.io", "b.txt", at(2024, 10, 5), "Add beta"},
+		{"Ada Lovelace", "ada@x.io", "c.txt", at(2024, 12, 19), "Add gamma"},
+		{"Zoë Wǔ", "zoe@x.io", "d.txt", at(2025, 1, 8), "Add delta"},
+		{"Grace Hopper", "grace@x.io", "e.txt", at(2025, 2, 14), "Add epsilon"},
+		{"Ada Lovelace", "ada@x.io", "f.txt", at(2025, 3, 3), "Add zeta"},
+		{"Zoë Wǔ", "zoe@x.io", "g.txt", at(2025, 3, 21), "Add eta"},
+		{"Ada Lovelace", "ada@x.io", "h.txt", at(2025, 5, 2), "Add theta"},
 	}
 	for i, cm := range commits {
 		r.WriteFile(cm.file, cm.message+"\n")
@@ -77,7 +77,7 @@ func setupScreenshotStatistics(t *testing.T) *testHarness {
 	for _, want := range []string{
 		"8 commits by 3 authors",
 		"Merge commits are not counted.",
-		"Ada Lovelace <ada@branchline.test>",
+		"Ada Lovelace <ada@x.io>",
 		"2024-12",
 		"2025-05",
 	} {

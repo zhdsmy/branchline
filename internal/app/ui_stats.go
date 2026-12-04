@@ -230,7 +230,7 @@ func (a *app) statsDialog(c *ui.Context) {
 	}
 
 	enterClose := false
-	_, cancelled, _ := dialogFrame(c, p, "stats-modal", &st.open, "Statistics", 560, func() {
+	_, cancelled, _ := dialogFrame(c, p, "stats-modal", &st.open, "Statistics", 460, func() {
 		// Enter closes: the dialog has one button, so the frame registers
 		// no shortcut of its own, and the segments never take Enter — a
 		// radio answers Space alone, leaving the key free anywhere in the
@@ -300,8 +300,8 @@ func (a *app) statsResults(c *ui.Context, p palette, st *statsUIState) {
 	ui.Text(c, statsSummaryLine(sum)).FontSize(12.5).FontWeight(600).TextColor(p.text).MaxWidth(524)
 	ui.Text(c, "Merge commits are not counted.").FontSize(11).TextColor(p.faint)
 
-	ui.Scroll(c.Key("stats-results-scroll")).FillWidth().MaxHeight(380).Shrink(0).Children(func() {
-		ui.Column(c).Gap(5).FillWidth().Padding(2, 0, 2, 0).Children(func() {
+	ui.Scroll(c.Key("stats-results-scroll")).FillWidth().MaxHeight(216).Shrink(0).Children(func() {
+		ui.Column(c).Gap(4).FillWidth().Padding(2, 0, 2, 0).Children(func() {
 			for i, row := range sum.Rows {
 				key := fmt.Sprintf("stats-author-%d", i)
 				ui.Row(c.Key(key)).Gap(8).AlignItems(ui.Center).FillWidth().Children(func() {
