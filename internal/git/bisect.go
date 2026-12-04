@@ -51,6 +51,15 @@ type BisectProgress struct {
 	// HeadIsBad reports that HEAD is already the known bad commit. Good stays
 	// disabled until another commit is checked out.
 	HeadIsBad bool
+	// GoodTerm and BadTerm are the words this bisection marks its commits
+	// with: good and bad unless it was started with custom terms, in which
+	// case git refuses the defaults and only the custom words work.
+	GoodTerm string
+	BadTerm  string
+	// HasGood and HasBad report which boundary commits the bisection knows:
+	// with exactly one of them the other is what the search waits for.
+	HasGood bool
+	HasBad  bool
 }
 
 // BisectProgress reads the bisection, or ok false when none is running.
@@ -125,6 +134,10 @@ func (r *Repo) BisectProgress() (p BisectProgress, ok bool, err error) {
 	p.Started = bisectStart(string(start))
 	p.Phase = bisectPhase(logText, hasBad && hasGood)
 	p.Boundaries = boundaries
+	p.GoodTerm = goodTerm
+	p.BadTerm = badTerm
+	p.HasGood = hasGood
+	p.HasBad = hasBad
 	if hasBad {
 		badHash, hashErr := r.run(quick, "rev-parse", badRef)
 		if hashErr != nil {
@@ -206,4 +219,27 @@ func bisectStart(status string) string {
 		return strings.Trim(rest[:end], "'\"")
 	}
 	return ""
+}
+
+// ParseBisectResultHash reads the full hash and the subject of the first bad
+// commit out of the result line of a completed bisection, shaped as
+// "first bad commit: [<hash>] <subject>". A line without the bracketed hash —
+// and the no-result lines of an ambiguous bisection — parse to nothing rather
+// than a partial answer.
+func ParseBisectResultHash(result string) (hash, subject string) {
+	const prefix = "first bad commit: ["
+	if !strings.HasPrefix(result, prefix) {
+		return "", ""
+	}
+	rest := result[len(prefix):]
+	end := strings.IndexByte(rest, ']')
+	if end < 0 {
+		return "", ""
+	}
+	hash = rest[:end]
+	subject = strings.TrimSpace(rest[end+1:])
+	if hash == "" {
+		return "", ""
+	}
+	return hash, subject
 }
