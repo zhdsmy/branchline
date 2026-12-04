@@ -169,12 +169,14 @@ func TestStatisticsOpenReadsCurrentBranch(t *testing.T) {
 	if !h.ui.HasText("Merge commits are not counted.") {
 		t.Errorf("merge note missing; texts=%q", h.ui.Texts())
 	}
-	for _, row := range []string{
-		"Ann Example <ann@example.com> — 2 commits · 66.7%",
-		"Zoë Wǔ <zoe@example.com> — 1 commit · 33.3%",
+	for _, row := range [][2]string{
+		{"Ann Example <ann@example.com>", "2 commits · 66.7%"},
+		{"Zoë Wǔ <zoe@example.com>", "1 commit · 33.3%"},
 	} {
-		if !h.ui.HasText(row) {
-			t.Errorf("author row %q missing; texts=%q", row, h.ui.Texts())
+		for _, part := range row {
+			if !h.ui.HasText(part) {
+				t.Errorf("author row part %q missing; texts=%q", part, h.ui.Texts())
+			}
 		}
 	}
 	// The activity rows carry their accessible line, singular and plural.
@@ -301,15 +303,19 @@ func TestStatisticsScopeCacheAndPeriodSwitch(t *testing.T) {
 
 // statsBlockingAppExecutor blocks every git log invocation until released
 // or its context ends, mirroring the git package's cancellation probe at
-// the UI level.
+// the UI level. entered reports the block beginning, so the test waits
+// for the read in flight instead of racing it.
 type statsBlockingAppExecutor struct {
 	real     git.Executor
 	release  chan struct{}
 	canceled chan struct{}
+	entered  chan struct{}
+	once     sync.Once
 }
 
 func (e *statsBlockingAppExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "log" {
+		e.once.Do(func() { close(e.entered) })
 		select {
 		case <-e.release:
 			return nil, nil
@@ -334,7 +340,12 @@ func TestStatisticsCloseCancelsRead(t *testing.T) {
 	h := openChangesHarness(t, repo)
 
 	repoGit := h.app.session.Repo()
-	blocking := &statsBlockingAppExecutor{real: repoGit.Exec, release: make(chan struct{}), canceled: make(chan struct{}, 1)}
+	blocking := &statsBlockingAppExecutor{
+		real:     repoGit.Exec,
+		release:  make(chan struct{}),
+		canceled: make(chan struct{}, 1),
+		entered:  make(chan struct{}),
+	}
 	repoGit.Exec = blocking
 	t.Cleanup(func() {
 		close(blocking.release)
@@ -346,6 +357,14 @@ func TestStatisticsCloseCancelsRead(t *testing.T) {
 	openStatisticsThroughMenu(t, h)
 	if !h.ui.HasText("Counting commits…") {
 		t.Fatalf("the dialog is not reading; texts=%q", h.ui.Texts())
+	}
+
+	// The read is in flight only once its git log is actually blocked:
+	// closing earlier would race ahead of the command and cancel nothing.
+	select {
+	case <-blocking.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never reached its git log")
 	}
 
 	// Escape closes the dialog: the in-flight read is canceled.

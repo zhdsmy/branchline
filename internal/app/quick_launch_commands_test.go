@@ -78,7 +78,8 @@ var menuBarShapeSpec = []struct {
 		"21|separator||||",
 		"22|submenu||menu.repository.custom-commands|Custom Commands|",
 		"23|separator||||",
-		"24|normal||menu.repository.settings|Repository Settings…|",
+		"24|normal||menu.repository.statistics|Statistics…|",
+		"25|normal||menu.repository.settings|Repository Settings…|",
 	}},
 }
 
