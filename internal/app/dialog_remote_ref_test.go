@@ -171,9 +171,12 @@ func TestDialogRemoteRefDeleteRemoteEnterDoesNotDelete(t *testing.T) {
 }
 
 // Delete Remote Branches is destructive: Enter never confirms it, the rows
-// on the server stay, and the dialog stays open — its focus opens in the
-// first row's checkbox, which Enter can at most toggle, never submit. The
-// click on Delete deletes exactly the checked rows.
+// on the server stay, and the dialog stays open — with the focus in a row's
+// checkbox Enter can at most toggle it, never submit. The dialog itself
+// opens with the focus on cancel, so the clicks on the row move it there
+// first: once off and once back on, so the answer the key meets is exactly
+// the one the dialog opened with. The click on Delete deletes exactly the
+// checked rows.
 func TestDialogRemoteRefDeleteRemoteBranchesEnterDoesNotDelete(t *testing.T) {
 	repo, origin, _ := refBatchFixture(t, "dr-rbd-enter")
 
@@ -191,6 +194,23 @@ func TestDialogRemoteRefDeleteRemoteBranchesEnterDoesNotDelete(t *testing.T) {
 		t.Fatalf("Confirm Delete Remote Branches missing; texts=%q", h.ui.Texts())
 	} else if btn.Focused {
 		t.Fatal("the destructive Delete button holds the focus at open")
+	}
+	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || !cancel.Focused {
+		t.Fatalf("focus is not on cancel at the destructive dialog's open: %+v found=%v", cancel, ok)
+	}
+
+	// Focus the first row's box without changing the answer: the two clicks
+	// toggle it off and on again, and the focus stays where they left it.
+	// Enter on a focused checkbox is the toggle, never the destructive
+	// confirm — the frame registers no shortcut it could fall through to.
+	for range 2 {
+		if err := h.ui.Click("origin/alpha"); err != nil {
+			t.Fatalf("click the origin/alpha row: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+	}
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "origin/alpha"); !ok || !box.Focused || !box.Checked {
+		t.Fatalf("origin/alpha row after its clicks = %+v found=%v, want focused and checked", box, ok)
 	}
 
 	h.ui.Key(0, ui.KeyEnter)
@@ -271,8 +291,10 @@ func TestDialogRemoteRefPushTagsEnterPushes(t *testing.T) {
 }
 
 // Delete Tags is destructive: Enter never confirms it, the tags stay, and
-// the dialog stays open — as in Delete Remote Branches the focus opens in a
-// row's checkbox. The click on Delete deletes.
+// the dialog stays open — as in Delete Remote Branches, once the focus is
+// in a row's checkbox. The dialog itself opens with the focus on cancel,
+// so the clicks on the row move it there first. The click on Delete
+// deletes.
 func TestDialogRemoteRefDeleteTagsEnterDoesNotDelete(t *testing.T) {
 	repo, _, _ := refBatchFixture(t, "dr-td-enter")
 
@@ -290,6 +312,23 @@ func TestDialogRemoteRefDeleteTagsEnterDoesNotDelete(t *testing.T) {
 		t.Fatalf("Confirm Delete Tags missing; texts=%q", h.ui.Texts())
 	} else if btn.Focused {
 		t.Fatal("the destructive Delete button holds the focus at open")
+	}
+	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || !cancel.Focused {
+		t.Fatalf("focus is not on cancel at the destructive dialog's open: %+v found=%v", cancel, ok)
+	}
+
+	// Focus the first row's box without changing the answer: the two clicks
+	// toggle it off and on again, and the focus stays where they left it.
+	// Enter on a focused checkbox is the toggle, never the destructive
+	// confirm — the frame registers no shortcut it could fall through to.
+	for range 2 {
+		if err := h.ui.Click("rel-1"); err != nil {
+			t.Fatalf("click the rel-1 row: %v\ntexts=%q", err, h.ui.Texts())
+		}
+		h.ui.Frame()
+	}
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "rel-1"); !ok || !box.Focused || !box.Checked {
+		t.Fatalf("rel-1 row after its clicks = %+v found=%v, want focused and checked", box, ok)
 	}
 
 	h.ui.Key(0, ui.KeyEnter)

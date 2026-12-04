@@ -52,9 +52,10 @@ func TestDialogEnterMergeConfirms(t *testing.T) {
 }
 
 // Reset is destructive: Enter never confirms it. The dialog opens with the
-// focus in the body's first control — never on the primary — so the key
-// cannot even reach the button, and the window shortcut the frame registers
-// for non-destructive dialogs does not exist here. HEAD and the branch stay
+// focus on cancel, and with the focus in one of the body's controls — a
+// radio of the Reset Type group, never on the primary — the key cannot even
+// reach the button, and the window shortcut the frame registers for
+// non-destructive dialogs does not exist here. HEAD and the branch stay
 // exactly where they were.
 func TestDialogEnterResetDoesNothing(t *testing.T) {
 	repo := newGitRepo(t, "enter-reset")
@@ -71,6 +72,19 @@ func TestDialogEnterResetDoesNothing(t *testing.T) {
 	} else if btn.Focused {
 		t.Fatal("the destructive Confirm Reset button holds the focus at open")
 	}
+	// At open the focus is cancel's, where Enter is the cancel click — the
+	// protection dialog_focus_test.go measures. The protection this test
+	// measures is the body's: with the focus on one of its radios the key
+	// is the control's at most, never the destructive confirm, and the
+	// dialog stays open. Clicking the already-chosen radio changes no
+	// answer while it moves the focus onto it.
+	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok || !cancel.Focused {
+		t.Fatalf("focus is not on cancel at the destructive dialog's open: %+v found=%v", cancel, ok)
+	}
+	if err := h.ui.Click("Mixed"); err != nil {
+		t.Fatalf("click the chosen Mixed radio: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
 	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); ok && cancel.Focused {
 		t.Fatal("focus is on cancel — the test would measure the cancel click, not the destructive protection")
 	}
