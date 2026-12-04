@@ -499,7 +499,7 @@ func TestSubmoduleDeinitDirtyDialogNeedsDiscard(t *testing.T) {
 	h.drain()
 	h.ui.Frame()
 	requireDeinitDialog(t, h)
-	if !h.ui.HasText("1 uncommitted file in lib, changes and untracked files, will be lost.") {
+	if !h.ui.HasText("The uncommitted changes and untracked files in lib (1 file) will be lost.") {
 		t.Fatalf("the dialog does not count the uncommitted file; texts=%q", h.ui.Texts())
 	}
 	box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Also discard uncommitted changes and untracked files")

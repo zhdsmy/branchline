@@ -100,7 +100,7 @@ func TestDraftPlanCacheRebaseUIEditsInvalidateCache(t *testing.T) {
 	// Squashing the oldest commit is the one plan defect: the error text and
 	// the disabled start button appear with the choice and leave with it.
 	chooseIRAction(t, h, hashes[0], "Pick", "Squash")
-	problem := "The oldest kept commit cannot be squash: it has no previous commit to fold into."
+	problem := "The oldest kept commit cannot be squashed: it has no previous commit to fold into."
 	if !h.ui.HasText(problem) {
 		t.Fatalf("plan problem missing after squashing the oldest commit; texts=%q", h.ui.Texts())
 	}

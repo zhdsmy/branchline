@@ -283,7 +283,7 @@ func TestRebaseInteractiveDragOldestSquashProblem(t *testing.T) {
 	if len(order) == 0 || order[0] != hashes[1] {
 		t.Fatalf("execution order after the drop = %v, want ir two oldest", shortAll(order))
 	}
-	if !hasExactText(h.ui, "The oldest kept commit cannot be squash: it has no previous commit to fold into.") {
+	if !hasExactText(h.ui, "The oldest kept commit cannot be squashed: it has no previous commit to fold into.") {
 		t.Fatalf("fold validation error missing after the drag; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -299,7 +299,7 @@ func TestRebaseInteractiveDragOldestSquashProblem(t *testing.T) {
 	bottom = irSel(t, h, hashes[0])
 	irDrag(h, px, py, px, bottom.Bounds.Y+2)
 
-	if hasExactText(h.ui, "The oldest kept commit cannot be squash: it has no previous commit to fold into.") {
+	if hasExactText(h.ui, "The oldest kept commit cannot be squashed: it has no previous commit to fold into.") {
 		t.Fatalf("fold validation error survived the restoring drag; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || btn.Disabled {

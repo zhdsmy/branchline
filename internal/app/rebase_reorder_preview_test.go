@@ -219,7 +219,7 @@ func TestRebaseInteractiveResultSummary(t *testing.T) {
 	// hides the summary whole.
 	chooseIRActionUp(t, h, hashes[3], "Squash", "Pick")
 	chooseIRAction(t, h, hashes[2], "Pick", "Squash")
-	if !hasExactText(h.ui, "The oldest kept commit cannot be squash: it has no previous commit to fold into.") {
+	if !hasExactText(h.ui, "The oldest kept commit cannot be squashed: it has no previous commit to fold into.") {
 		t.Fatalf("fixture: fold validation error missing; texts=%q", h.ui.Texts())
 	}
 	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Rebase Result"); ok {

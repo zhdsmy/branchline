@@ -151,11 +151,11 @@ func (a *app) submoduleDeinitDialog(c *ui.Context) {
 			ui.Text(c, commits+" ahead of the recorded commit "+verb+" in the repository's git directory; commits on no branch can then only be found in its reflog.").FontSize(12.5).TextColor(p.muted).MaxWidth(424)
 		}
 		if needsDiscard {
-			files := "1 uncommitted file"
+			files := "1 file"
 			if st.deinitState.Uncommitted > 1 {
-				files = fmt.Sprintf("%d uncommitted files", st.deinitState.Uncommitted)
+				files = fmt.Sprintf("%d files", st.deinitState.Uncommitted)
 			}
-			ui.Text(c, files+" in "+st.deinitPath+", changes and untracked files, will be lost.").FontSize(12.5).TextColor(p.danger).MaxWidth(424)
+			ui.Text(c, "The uncommitted changes and untracked files in "+st.deinitPath+" ("+files+") will be lost.").FontSize(12.5).TextColor(p.danger).MaxWidth(424)
 			ui.Checkbox(c.Key("submodule-deinit-discard"), &st.deinitDiscard, "Also discard uncommitted changes and untracked files").Label("Also discard uncommitted changes and untracked files")
 		}
 	},
