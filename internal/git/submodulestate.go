@@ -68,7 +68,14 @@ func (r *Repo) SubmoduleStateOf(path string) (SubmoduleState, error) {
 			}
 		}
 	}
-	out, err = r.run(quick, "-C", path, "status", "--porcelain", "--untracked-files=normal")
+	filterArgs, err := r.submodulePassiveFilterConfig(path)
+	if err != nil {
+		return s, err
+	}
+	args := []string{"-C", path}
+	args = append(args, filterArgs...)
+	args = append(args, "status", "--porcelain", "--untracked-files=normal")
+	out, err = r.run(quick, args...)
 	if err != nil {
 		return s, err
 	}
@@ -78,4 +85,42 @@ func (r *Repo) SubmoduleStateOf(path string) (SubmoduleState, error) {
 		}
 	}
 	return s, nil
+}
+
+// submodulePassiveFilterConfig returns the -c arguments keeping the status
+// the state read runs inside the submodule at path from executing the filter
+// programs the submodule itself defines or rewrites. The submodule keeps its
+// own configuration, which no listing of the parent's ever sees, so the
+// comparison is the same one passiveFilterConfig runs for the parent,
+// reading the submodule's local and worktree scopes against the global and
+// system ones: filters the submodule does not define — the user's own, such
+// as git-lfs — still run.
+func (r *Repo) submodulePassiveFilterConfig(path string) ([]string, error) {
+	local, err := r.filterConfigValuesIn(path, "--local")
+	if err != nil {
+		return nil, err
+	}
+	worktree, err := r.filterConfigValuesIn(path, "--worktree")
+	if err != nil {
+		return nil, err
+	}
+	repo := local
+	if repo == nil && len(worktree) > 0 {
+		repo = map[string]string{}
+	}
+	for key, value := range worktree {
+		repo[key] = value
+	}
+	if len(repo) == 0 {
+		return nil, nil
+	}
+	global, err := r.filterConfigValuesIn(path, "--global")
+	if err != nil {
+		return nil, err
+	}
+	system, err := r.filterConfigValuesIn(path, "--system")
+	if err != nil {
+		return nil, err
+	}
+	return passiveFilterArgs(filterNamesDefinedByRepo(repo, global, system)), nil
 }
