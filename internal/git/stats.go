@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -230,7 +231,183 @@ type StatsSummary struct {
 	Buckets      []StatsBucket
 }
 
-// SummarizeStats folds one read's data into the summary of one period.
+// SummarizeStats folds one read's data into the summary of one period, in
+// the timezone loc. The period counts the commits whose author time is not
+// before its boundary — exactly twelve calendar months or exactly 30×24
+// hours before now — and a commit authored ahead of now counts in every
+// period. The author table sorts by commits descending, ties by name and
+// then email ascending, keeps the first hundred rows and folds the rest
+// into MoreLine. The buckets cover the whole period without gaps — years
+// for All Time, calendar months for Last 12 Months, days for Last 30
+// Days — empty ones at zero, and a commit ahead of now counts in the last
+// one.
 func SummarizeStats(data StatsData, period StatsPeriod, now time.Time, loc *time.Location) StatsSummary {
-	return StatsSummary{}
+	if loc == nil {
+		loc = time.Local
+	}
+
+	counts := map[int]int{}
+	var earliest, latest int64
+	total := 0
+	first := true
+	for _, c := range data.Commits {
+		if !statsInPeriod(c.Time, period, now) {
+			continue
+		}
+		total++
+		counts[c.Author]++
+		if first || c.Time < earliest {
+			earliest = c.Time
+		}
+		if first || c.Time > latest {
+			latest = c.Time
+		}
+		first = false
+	}
+
+	sum := StatsSummary{TotalCommits: total, TotalAuthors: len(counts)}
+	if total == 0 {
+		return sum
+	}
+	sum.Earliest = time.Unix(earliest, 0).In(loc).Format("2006-01-02")
+	sum.Latest = time.Unix(latest, 0).In(loc).Format("2006-01-02")
+
+	rows := make([]StatsAuthorRow, 0, len(counts))
+	for idx, count := range counts {
+		a := data.Authors[idx]
+		rows = append(rows, StatsAuthorRow{
+			Name:    a.Name,
+			Email:   a.Email,
+			Commits: count,
+			Share:   fmt.Sprintf("%.1f%%", float64(count)*100/float64(total)),
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return statsAuthorLess(rows[i], rows[j]) })
+	if len(rows) > 100 {
+		rest := rows[100:]
+		rows = rows[:100]
+		moreCommits := 0
+		for _, row := range rest {
+			moreCommits += row.Commits
+		}
+		sum.MoreLine = fmt.Sprintf("and %d more %s with %d %s",
+			len(rest), statsPlural(len(rest), "author", "authors"),
+			moreCommits, statsPlural(moreCommits, "commit", "commits"))
+	}
+	sum.Rows = rows
+	sum.Buckets = statsBuckets(data, period, now, loc, earliest, latest)
+	return sum
+}
+
+// statsPlural picks the singular or plural spelling of a count's noun.
+func statsPlural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// statsAuthorLess orders the author table: by commits descending, ties by
+// name and then email ascending.
+func statsAuthorLess(a, b StatsAuthorRow) bool {
+	if a.Commits != b.Commits {
+		return a.Commits > b.Commits
+	}
+	if a.Name != b.Name {
+		return a.Name < b.Name
+	}
+	return a.Email < b.Email
+}
+
+// statsBuckets distributes the period's commits over its cells. The cells
+// are years from the earliest commit's year to the later of this year and
+// the latest commit's year for All Time, the twelve calendar months ending
+// this month for Last 12 Months, and the thirty days ending today for Last
+// 30 Days. A commit ahead of now counts in the last cell; one inside the
+// period but before the first cell's own span — the boundary sits inside
+// the first month or day — counts in the first one. Everything keys on the
+// civil calendar of loc, so a daylight-saving jump never shifts a commit
+// into the wrong cell.
+func statsBuckets(data StatsData, period StatsPeriod, now time.Time, loc *time.Location, earliest, latest int64) []StatsBucket {
+	nowLocal := now.In(loc)
+	var labels []string
+	keys := map[int]int{}
+	switch period {
+	case StatsLast12Months:
+		first := time.Date(nowLocal.Year(), nowLocal.Month(), 1, 0, 0, 0, 0, loc)
+		first = first.AddDate(0, -11, 0)
+		for i := 0; i < 12; i++ {
+			month := first.AddDate(0, i, 0)
+			labels = append(labels, month.Format("2006-01"))
+			keys[month.Year()*100+int(month.Month())] = i
+		}
+	case StatsLast30Days:
+		first := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, loc)
+		first = first.AddDate(0, 0, -29)
+		for i := 0; i < 30; i++ {
+			day := first.AddDate(0, 0, i)
+			labels = append(labels, day.Format("2006-01-02"))
+			keys[day.Year()*10000+int(day.Month())*100+day.Day()] = i
+		}
+	default:
+		y0 := time.Unix(earliest, 0).In(loc).Year()
+		y1 := nowLocal.Year()
+		if latestYear := time.Unix(latest, 0).In(loc).Year(); latestYear > y1 {
+			y1 = latestYear
+		}
+		for y := y0; y <= y1; y++ {
+			labels = append(labels, strconv.Itoa(y))
+			keys[y] = y - y0
+		}
+	}
+	if len(labels) == 0 {
+		return nil
+	}
+
+	buckets := make([]StatsBucket, len(labels))
+	for i, label := range labels {
+		buckets[i].Label = label
+	}
+	nowUnix := now.Unix()
+	last := len(labels) - 1
+	for _, c := range data.Commits {
+		if !statsInPeriod(c.Time, period, now) {
+			continue
+		}
+		idx := last
+		if c.Time <= nowUnix {
+			when := time.Unix(c.Time, 0).In(loc)
+			var key int
+			switch period {
+			case StatsLast12Months:
+				key = when.Year()*100 + int(when.Month())
+			case StatsLast30Days:
+				key = when.Year()*10000 + int(when.Month())*100 + when.Day()
+			default:
+				key = when.Year()
+			}
+			if cell, ok := keys[key]; ok {
+				idx = cell
+			} else {
+				idx = 0
+			}
+		}
+		buckets[idx].Commits++
+	}
+	return buckets
+}
+
+// statsInPeriod reports whether the author time falls inside the period:
+// not before exactly twelve calendar months back for Last 12 Months, not
+// before exactly 30×24 hours back for Last 30 Days, always for All Time.
+// A commit ahead of now passes every boundary, so it counts everywhere.
+func statsInPeriod(unix int64, period StatsPeriod, now time.Time) bool {
+	switch period {
+	case StatsLast12Months:
+		return unix >= now.AddDate(0, -12, 0).Unix()
+	case StatsLast30Days:
+		return unix >= now.Add(-30*24*time.Hour).Unix()
+	default:
+		return true
+	}
 }
