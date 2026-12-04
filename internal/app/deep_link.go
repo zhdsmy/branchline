@@ -48,6 +48,7 @@ func parseCloneLink(raw string) (string, error) {
 	// this handler owns, so the host compares whole, port included.
 	if !strings.EqualFold(u.Scheme, "branchline") ||
 		!strings.EqualFold(u.Host, "clone") ||
+		u.User != nil ||
 		(u.Path != "" && u.Path != "/") {
 		return "", errLinkNotSupported
 	}
@@ -129,11 +130,14 @@ func validateCloneURL(addr string) (string, error) {
 	return "", errLinkBadAddress
 }
 
-// validateCloneSCP accepts the scp-style form [user@]host:path: no slash
-// before the colon (or it would be a local path), a non-empty path, and no
-// leading dash in host or user. A double colon ahead of any slash is git's
-// transport-helper form — ext::command would run the command — and never
-// parses as an scp address here, however deep inside the path it sits.
+// validateCloneSCP accepts the scp-style form [user@]host:path: no path
+// separator or bracket before the colon (or it would be a local path, a
+// bracketed host that hides a leading dash, or a colon inside brackets), no
+// bare Windows drive letter such as C:\…, a non-empty path, and no leading
+// dash in host or user. IPv6 hosts use the ssh://[…] URL form instead. A
+// double colon ahead of any slash is git's transport-helper form —
+// ext::command would run the command — and never parses as an scp address
+// here, however deep inside the path it sits.
 func validateCloneSCP(addr string) (string, error) {
 	head := addr
 	if slash := strings.IndexByte(addr, '/'); slash >= 0 {
@@ -147,18 +151,25 @@ func validateCloneSCP(addr string) (string, error) {
 		return "", errLinkBadAddress
 	}
 	before, rest := addr[:colon], addr[colon+1:]
-	if before == "" || rest == "" || strings.Contains(before, "/") {
+	if before == "" || rest == "" || strings.ContainsAny(before, "/\\[]") {
 		return "", errLinkBadAddress
 	}
 	user := ""
 	host := before
-	if at := strings.LastIndexByte(before, '@'); at >= 0 {
+	at := strings.LastIndexByte(before, '@')
+	if at >= 0 {
 		user, host = before[:at], before[at+1:]
+	} else if len(before) == 1 && isASCIILetter(before[0]) {
+		return "", errLinkBadAddress
 	}
 	if host == "" || strings.HasPrefix(host, "-") || strings.HasPrefix(user, "-") {
 		return "", errLinkBadAddress
 	}
 	return addr, nil
+}
+
+func isASCIILetter(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
 // deepLinkRouter receives the URLs the operating system hands the

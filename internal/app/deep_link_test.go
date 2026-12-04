@@ -37,11 +37,16 @@ func TestParseCloneLinkAccepts(t *testing.T) {
 		{"https", cloneDeepLink("https://github.com/owner/repo.git"), "https://github.com/owner/repo.git"},
 		{"https upper scheme in address", cloneDeepLink("HTTPS://ex.com/owner/repo"), "HTTPS://ex.com/owner/repo"},
 		{"https username without password", cloneDeepLink("https://user@ex.com/owner/repo"), "https://user@ex.com/owner/repo"},
+		{"https ipv6 host", cloneDeepLink("https://[::1]/owner/repo"), "https://[::1]/owner/repo"},
+		{"https ipv6 host with port", cloneDeepLink("https://[2001:db8::1]:8443/owner/repo"), "https://[2001:db8::1]:8443/owner/repo"},
 		{"ssh url", cloneDeepLink("ssh://git@ex.com/owner/repo.git"), "ssh://git@ex.com/owner/repo.git"},
 		{"ssh url with port", cloneDeepLink("ssh://git@ex.com:2222/owner/repo"), "ssh://git@ex.com:2222/owner/repo"},
 		{"ssh url no user", cloneDeepLink("ssh://ex.com/owner/repo"), "ssh://ex.com/owner/repo"},
+		{"ssh ipv6 host", cloneDeepLink("ssh://[::1]/owner/repo"), "ssh://[::1]/owner/repo"},
+		{"ssh ipv6 host with user and port", cloneDeepLink("ssh://git@[2001:db8::1]:2222/owner/repo"), "ssh://git@[2001:db8::1]:2222/owner/repo"},
 		{"ssh upper scheme in address", cloneDeepLink("SSH://git@ex.com/r"), "SSH://git@ex.com/r"},
 		{"scp user host path", cloneDeepLink("git@github.com:owner/repo.git"), "git@github.com:owner/repo.git"},
+		{"scp one letter host with user", cloneDeepLink("git@h:owner/repo"), "git@h:owner/repo"},
 		{"scp host path no user", cloneDeepLink("github.com:owner/repo.git"), "github.com:owner/repo.git"},
 		{"scp colonless user", cloneDeepLink("@host:path"), "@host:path"},
 		{"scp upper host user", cloneDeepLink("GIT@HOST:owner/repo"), "GIT@HOST:owner/repo"},
@@ -59,7 +64,6 @@ func TestParseCloneLinkAccepts(t *testing.T) {
 		{"address at length limit", cloneDeepLink("https://ex.com/" + strings.Repeat("a", 2048-len("https://ex.com/"))), "https://ex.com/" + strings.Repeat("a", 2048-len("https://ex.com/"))},
 		{"scp path with colons deeper", cloneDeepLink("git@host:dir/a:b"), "git@host:dir/a:b"},
 		{"scp tilde path", cloneDeepLink("git@host:~/repo.git"), "git@host:~/repo.git"},
-		{"scp windows-like one letter host", cloneDeepLink("C:\\x"), "C:\\x"},
 		{"percent encoding inside the address kept", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%2520b", "https://ex.com/a%20b"},
 	}
 	for _, tc := range cases {
@@ -92,6 +96,7 @@ func TestParseCloneLinkRejects(t *testing.T) {
 		{"other host", "branchline://open?url=" + url.QueryEscape("https://ex.com/r"), errLinkNotSupported},
 		{"host with trailing dot", "branchline://clone.?url=" + url.QueryEscape("https://ex.com/r"), errLinkNotSupported},
 		{"host with port", "branchline://clone:443?url=" + url.QueryEscape("https://ex.com/r"), errLinkNotSupported},
+		{"host with userinfo", "branchline://user@clone?url=" + url.QueryEscape("https://ex.com/r"), errLinkNotSupported},
 		{"path below clone", "branchline://clone/extra?url=" + url.QueryEscape("https://ex.com/r"), errLinkNotSupported},
 		{"uppercase scheme of another app", "HTTPS://clone?url=x", errLinkNotSupported},
 
@@ -109,14 +114,25 @@ func TestParseCloneLinkRejects(t *testing.T) {
 		// The address itself.
 		{"http", cloneDeepLink("http://ex.com/owner/repo"), errLinkBadAddress},
 		{"git scheme", cloneDeepLink("git://ex.com/owner/repo"), errLinkBadAddress},
+		{"git+ssh scheme", cloneDeepLink("git+ssh://ex.com/owner/repo"), errLinkBadAddress},
 		{"file scheme", cloneDeepLink("file:///tmp/repo"), errLinkBadAddress},
+		{"file scheme with host", cloneDeepLink("file://localhost/tmp/repo"), errLinkBadAddress},
 		{"ftp scheme", cloneDeepLink("ftp://ex.com/r"), errLinkBadAddress},
 		{"local absolute path", cloneDeepLink("/tmp/repo"), errLinkBadAddress},
 		{"local relative path", cloneDeepLink("owner/repo"), errLinkBadAddress},
 		{"home path", cloneDeepLink("~/repo"), errLinkBadAddress},
 		{"dot path", cloneDeepLink("./repo"), errLinkBadAddress},
+		{"windows drive backslash path", cloneDeepLink(`C:\x`), errLinkBadAddress},
+		{"windows drive deep path", cloneDeepLink(`C:\Users\owner\repo`), errLinkBadAddress},
+		{"windows drive slash path", cloneDeepLink("C:/Users/owner/repo"), errLinkBadAddress},
+		{"windows drive lowercase", cloneDeepLink(`c:\repo`), errLinkBadAddress},
 		{"leading dash", cloneDeepLink("-Xanything"), errLinkBadAddress},
 		{"ext transport", cloneDeepLink("ext::ssh -oProxyCommand=x host path"), errLinkBadAddress},
+		{"ext transport without space", cloneDeepLink("ext::cmd"), errLinkBadAddress},
+		{"ext transport with url scheme", cloneDeepLink("ext::ssh://ex.com/r"), errLinkBadAddress},
+		{"fd transport", cloneDeepLink("fd::17/foo"), errLinkBadAddress},
+		{"https double colon", cloneDeepLink("https::foo/bar"), errLinkBadAddress},
+		{"https double colon with url", cloneDeepLink("https::https://ex.com/r"), errLinkBadAddress},
 		{"double colon in scp head", cloneDeepLink("host::path"), errLinkBadAddress},
 		{"double colon before slash", cloneDeepLink("git@host:a::b"), errLinkBadAddress},
 		{"https no host", cloneDeepLink("https:///owner/repo"), errLinkBadAddress},
@@ -124,22 +140,35 @@ func TestParseCloneLinkRejects(t *testing.T) {
 		{"https with password", cloneDeepLink("https://user:secret@ex.com/owner/repo"), errLinkBadAddress},
 		{"https with empty password", cloneDeepLink("https://user:@ex.com/owner/repo"), errLinkBadAddress},
 		{"https dash host", cloneDeepLink("https://-evil.com/owner/repo"), errLinkBadAddress},
+		{"https bracketed dash host", cloneDeepLink("https://[-evil]/x"), errLinkBadAddress},
+		{"https invalid port", cloneDeepLink("https://ex.com:abc/x"), errLinkBadAddress},
 		{"ssh dash host", cloneDeepLink("ssh://-evil/x"), errLinkBadAddress},
+		{"ssh bracketed dash host", cloneDeepLink("ssh://[-evil]/x"), errLinkBadAddress},
+		{"ssh empty bracketed host", cloneDeepLink("ssh://[]/x"), errLinkBadAddress},
 		{"ssh dash user", cloneDeepLink("ssh://-git@ex.com/x"), errLinkBadAddress},
 		{"ssh no host", cloneDeepLink("ssh:///x"), errLinkBadAddress},
 		{"ssh invalid port", cloneDeepLink("ssh://ex.com:abc/x"), errLinkBadAddress},
+		{"ssh negative port", cloneDeepLink("ssh://ex.com:-22/x"), errLinkBadAddress},
 		{"scp empty host", cloneDeepLink(":path"), errLinkBadAddress},
 		{"scp empty path", cloneDeepLink("git@host:"), errLinkBadAddress},
+		{"scp bare host empty path", cloneDeepLink("host:"), errLinkBadAddress},
 		{"scp bare host no colon", cloneDeepLink("github.com"), errLinkBadAddress},
 		{"scp slash before colon", cloneDeepLink("user/host:path"), errLinkBadAddress},
+		{"scp backslash before colon", cloneDeepLink(`dir\host:path`), errLinkBadAddress},
 		{"scp dash host", cloneDeepLink("-host:path"), errLinkBadAddress},
 		{"scp dash user", cloneDeepLink("-u@host:path"), errLinkBadAddress},
+		{"scp bracketed dash host", cloneDeepLink("[-oProxyCommand=id]:repo"), errLinkBadAddress},
+		{"scp user bracketed dash host", cloneDeepLink("git@[-oProxyCommand=id]:repo"), errLinkBadAddress},
+		{"scp bracketed ipv6 empty path", cloneDeepLink("[2001:db8:0:0:0:0:0:1]:"), errLinkBadAddress},
+		{"scp bracketed ipv6", cloneDeepLink("[2001:db8::1]:owner/repo"), errLinkBadAddress},
 		{"literal space", "branchline://clone?url=" + url.QueryEscape("https://ex.com/a b"), errLinkBadAddress},
 		{"encoded space", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%20b", errLinkBadAddress},
 		{"encoded tab", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%09b", errLinkBadAddress},
 		{"encoded newline", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%0ab", errLinkBadAddress},
+		{"encoded carriage return", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%0db", errLinkBadAddress},
 		{"encoded NUL", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%00b", errLinkBadAddress},
 		{"encoded DEL", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%7fb", errLinkBadAddress},
+		{"encoded nbsp", "branchline://clone?url=https%3A%2F%2Fex.com%2Fa%c2%a0b", errLinkBadAddress},
 		{"overlong address", cloneDeepLink("https://ex.com/" + strings.Repeat("a", 2049-len("https://ex.com/"))), errLinkBadAddress},
 	}
 	for _, tc := range cases {
@@ -253,9 +282,13 @@ func TestDeepLinkPrefillsCloneDialogWithoutGit(t *testing.T) {
 	}
 
 	// The user finishing what the link prepared: the fixture address over
-	// the prefill, the parent folder chosen, Clone clicked. The link's
-	// prefill plays no part in the clone itself.
+	// the prefill, the parent folder chosen, Clone clicked. Editing the
+	// address updates the derived folder name because prefill left
+	// nameEdited false.
 	replaceField(t, h, "Repository URL", bare)
+	if got := h.app.cloneUI().name; got != "up" {
+		t.Fatalf("folder name after editing URL = %q, want up", got)
+	}
 	replaceField(t, h, "Parent Folder", parent)
 	if err := h.ui.Click("Clone"); err != nil {
 		t.Fatalf("click Clone: %v", err)
@@ -317,6 +350,45 @@ func TestDeepLinkWithDialogOpenOnlyToasts(t *testing.T) {
 	}
 
 	mustClick(t, h, "Close")
+	h.ui.Frame()
+}
+
+// With the Clone dialog already open and idle the link leaves the user's
+// draft untouched and answers with the close-the-dialog toast without
+// echoing the link.
+func TestDeepLinkWithIdleCloneDialogOnlyToasts(t *testing.T) {
+	h := newTestApp(t)
+	closeSync(t, h)
+	openCloneDialog(t, h)
+
+	const draft = "https://github.com/owner/existing-draft.git"
+	h.ui.Type(draft)
+	h.ui.Frame()
+	if st := h.app.cloneUI(); st.url != draft || st.name != "existing-draft" {
+		t.Fatalf("setup: draft = (%q, %q), want (%q, existing-draft)", st.url, st.name, draft)
+	}
+	if h.ui.HasText("Close the open dialog, then open the link again.") {
+		t.Fatal("setup: close-the-dialog toast already visible before the link")
+	}
+
+	h.app.openDeepLink(cloneDeepLink("https://github.com/owner/incoming-link.git"))
+	h.ui.Frame()
+
+	st := h.app.cloneUI()
+	if !st.open || st.busy {
+		t.Fatalf("the idle Clone dialog state changed: open=%v busy=%v", st.open, st.busy)
+	}
+	if st.url != draft || st.name != "existing-draft" {
+		t.Fatalf("the link replaced the draft: got (%q, %q), want (%q, existing-draft)", st.url, st.name, draft)
+	}
+	if !h.ui.HasText("Close the open dialog, then open the link again.") {
+		t.Fatalf("close-the-dialog toast missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("incoming-link") {
+		t.Fatalf("the toast echoed the link; texts=%q", h.ui.Texts())
+	}
+
+	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()
 }
 
