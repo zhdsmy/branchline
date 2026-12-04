@@ -26,6 +26,14 @@ func (r *Repo) passiveFilterConfig() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return passiveFilterArgs(names), nil
+}
+
+// passiveFilterArgs renders the -c assignments neutralizing the named
+// filters for one invocation: the empty command overrides the repository's
+// value, and required=false keeps a required filter from failing the read
+// once its command is gone.
+func passiveFilterArgs(names []string) []string {
 	var args []string
 	for _, name := range names {
 		args = append(args,
@@ -34,21 +42,12 @@ func (r *Repo) passiveFilterConfig() ([]string, error) {
 			"-c", "filter."+name+".required=false",
 		)
 	}
-	return args, nil
+	return args
 }
 
 // repoDefinedFilters lists the names of the filters whose clean or process
-// command the repository itself defines or rewrites: the keys of the
-// repository's own configuration whose values differ from both the global
-// and the system value of the same key, or which those scopes do not set.
-// A value equal to an inherited one is the user's own configuration running
-// as it would anywhere and is left alone. The repository's files are the
-// local and the worktree scopes — not the effective configuration, which
-// would mistake the user's inherited keys and executor-level overrides for
-// the repository's own — and every scope is read with include and includeIf
-// directives resolved, so a filter hidden behind [include] is found. The
-// worktree scope is the local file unless the repository opts into
-// extensions.worktreeConfig, so the union never duplicates it.
+// command the repository itself defines or rewrites, reading the four
+// scopes of this repository. The comparison itself is filterNamesDefinedByRepo.
 func (r *Repo) repoDefinedFilters() ([]string, error) {
 	local, err := r.filterConfigValues("--local")
 	if err != nil {
@@ -76,6 +75,22 @@ func (r *Repo) repoDefinedFilters() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return filterNamesDefinedByRepo(repo, global, system), nil
+}
+
+// filterNamesDefinedByRepo names the filters whose clean or process command
+// the repository itself defines or rewrites: the keys of the repository's
+// own configuration whose values differ from both the global and the system
+// value of the same key, or which those scopes do not set. A value equal to
+// an inherited one is the user's own configuration running as it would
+// anywhere and is left alone. The repository's files are the local and the
+// worktree scopes, merged into repo — not the effective configuration,
+// which would mistake the user's inherited keys and executor-level
+// overrides for the repository's own — and every scope is read with include
+// and includeIf directives resolved, so a filter hidden behind [include] is
+// found. The worktree scope is the local file unless the repository opts
+// into extensions.worktreeConfig, so the merged union never duplicates it.
+func filterNamesDefinedByRepo(repo, global, system map[string]string) []string {
 	defined := map[string]bool{}
 	for key, value := range repo {
 		name, ok := splitFilterKey(key)
@@ -95,7 +110,7 @@ func (r *Repo) repoDefinedFilters() ([]string, error) {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	return names, nil
+	return names
 }
 
 // splitFilterKey cuts filter.<name>.clean and filter.<name>.process into

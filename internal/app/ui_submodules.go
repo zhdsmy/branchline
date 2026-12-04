@@ -290,15 +290,20 @@ func (a *app) submoduleStatesTick() {
 	}
 	paths := append([]string(nil), readPaths...)
 	sessionRead(a.session, "submodule-row-status", func(repo *git.Repo) (map[string]git.SubmoduleState, error) {
+		// The batch read answers every path in one fixed set of git
+		// invocations — over SSH a few round trips instead of four to five
+		// per submodule. A submodule whose state does not read shows
+		// nothing: no toast, no error — the next reload reads it again.
 		out := make(map[string]git.SubmoduleState, len(paths))
-		for _, p := range paths {
-			s, err := repo.SubmoduleStateOf(p)
-			if err != nil {
-				// A submodule whose state does not read shows nothing: no
-				// toast, no error — the next reload reads it again.
+		results, err := repo.SubmoduleStates(paths)
+		if err != nil {
+			return out, nil
+		}
+		for _, res := range results {
+			if res.Err != nil {
 				continue
 			}
-			out[p] = s
+			out[res.State.Path] = res.State
 		}
 		return out, nil
 	}, func(states map[string]git.SubmoduleState, err error) {
@@ -392,17 +397,31 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 		if len(targetPaths) == 0 {
 			return submoduleUpdatePlan{}, fmt.Errorf("the repository records no submodules anymore, so nothing was updated; review the repository and open the menu again")
 		}
+		// The states read batched, at most fifty paths per batch: over SSH
+		// each batch is a few round trips instead of four to five per
+		// submodule. The first path whose state does not read fails the
+		// plan exactly as the single-path reads did.
+		states := make(map[string]git.SubmoduleState, len(targetPaths))
+		for start := 0; start < len(targetPaths); start += submoduleStateReadLimit {
+			batch := targetPaths[start:min(start+submoduleStateReadLimit, len(targetPaths))]
+			results, err := repo.SubmoduleStates(batch)
+			if err != nil {
+				return submoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", batch[0], err)
+			}
+			for _, res := range results {
+				if res.Err != nil {
+					return submoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", res.State.Path, res.Err)
+				}
+				states[res.State.Path] = res.State
+			}
+		}
 		for _, p := range targetPaths {
 			if !liveSet[p] {
 				return submoduleUpdatePlan{}, fmt.Errorf("the submodule %s is no longer recorded in .gitmodules; review the repository and open the menu again", p)
 			}
-			s, err := repo.SubmoduleStateOf(p)
-			if err != nil {
-				return submoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", p, err)
-			}
-			target := submoduleUpdateTarget{path: p, state: s}
+			target := submoduleUpdateTarget{path: p, state: states[p]}
 			plan.targets = append(plan.targets, target)
-			if s.Ahead > 0 || s.Uncommitted > 0 {
+			if target.state.Ahead > 0 || target.state.Uncommitted > 0 {
 				plan.risky = append(plan.risky, target)
 			}
 		}

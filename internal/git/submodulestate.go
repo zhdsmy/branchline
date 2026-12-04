@@ -1,10 +1,5 @@
 package git
 
-import (
-	"strconv"
-	"strings"
-)
-
 // SubmoduleState is where a checked out submodule stands against the
 // commit the repository records for it: the commits it is behind and ahead
 // by, and its uncommitted changes.
@@ -27,55 +22,15 @@ type SubmoduleState struct {
 func (s SubmoduleState) CheckedOut() bool { return s.Head != "" }
 
 // SubmoduleStateOf reads the state of the submodule at path. Everything
-// runs through git of the repository (git -C path), so it is the same for
-// a repository on this machine and one over SSH. A submodule that is not
-// checked out gives a state without a Head, and no error.
+// runs through git of the repository, so it is the same for a repository on
+// this machine and one over SSH. A submodule that is not checked out gives
+// a state without a Head, and no error. The read is the batch read of a
+// single path, so the answer never differs from what the batch reports for
+// the same submodule.
 func (r *Repo) SubmoduleStateOf(path string) (SubmoduleState, error) {
-	s := SubmoduleState{Path: path}
-	out, err := r.run(quick, "ls-files", "-s", "--", path)
+	results, err := r.SubmoduleStates([]string{path})
 	if err != nil {
-		return s, err
+		return SubmoduleState{Path: path}, err
 	}
-	// A line is "160000 <hash> 0<TAB><path>".
-	for _, line := range strings.Split(string(out), "\n") {
-		meta, _, ok := strings.Cut(line, "\t")
-		if !ok {
-			continue
-		}
-		f := strings.Fields(meta)
-		if len(f) >= 2 && f[0] == "160000" {
-			s.Recorded = f[1]
-			break
-		}
-	}
-	// An empty directory of a submodule not checked out belongs to the
-	// repository above, whose top level is then not the submodule's.
-	top, err := r.run(quick, "-C", path, "rev-parse", "--show-toplevel")
-	if err != nil || !strings.HasSuffix(strings.TrimSpace(string(top)), "/"+strings.Trim(path, "/")) {
-		return s, nil
-	}
-	head, err := r.run(quick, "-C", path, "rev-parse", "--verify", "-q", "HEAD")
-	if err != nil {
-		return s, nil
-	}
-	s.Head = strings.TrimSpace(string(head))
-	if s.Recorded != "" && s.Recorded != s.Head {
-		if out, err := r.run(quick, "-C", path, "rev-list", "--left-right", "--count", s.Recorded+"...HEAD"); err == nil {
-			f := strings.Fields(string(out))
-			if len(f) == 2 {
-				s.Behind, _ = strconv.Atoi(f[0])
-				s.Ahead, _ = strconv.Atoi(f[1])
-			}
-		}
-	}
-	out, err = r.run(quick, "-C", path, "status", "--porcelain", "--untracked-files=normal")
-	if err != nil {
-		return s, err
-	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(line) != "" {
-			s.Uncommitted++
-		}
-	}
-	return s, nil
+	return results[0].State, results[0].Err
 }
