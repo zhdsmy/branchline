@@ -9,6 +9,7 @@ package store
 // strings, never touching the disk.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,5 +275,80 @@ func TestAddReposBatchSkipsSymlinkSpelling(t *testing.T) {
 	}
 	if repos[0].Path != known && repos[1].Path != known {
 		t.Fatalf("the known spelling %q is gone from %+v", known, repos)
+	}
+}
+
+// The file system comparison never reaches for entries whose last element
+// names a different folder: adding one repository beside twenty differently
+// named entries reads only the incoming path and the one entry sharing its
+// leaf name — each exactly once — and SSH repositories of the same leaf
+// name cost no reads at all.
+func TestAddStatsOnlySameLeafNames(t *testing.T) {
+	parent := t.TempDir()
+	twin := filepath.Join(parent, "twin", "work")
+	incoming := filepath.Join(parent, "incoming", "work")
+	if err := os.MkdirAll(twin, 0o755); err != nil {
+		t.Fatalf("mkdir twin/work: %v", err)
+	}
+	if err := os.MkdirAll(incoming, 0o755); err != nil {
+		t.Fatalf("mkdir incoming/work: %v", err)
+	}
+
+	s := samePlaceStore(t)
+	var seedPaths []string
+	for i := 0; i < 20; i++ {
+		seedPaths = append(seedPaths, filepath.Join(parent, fmt.Sprintf("leaf%02d", i)))
+	}
+	seedPaths = append(seedPaths, twin)
+	for _, p := range seedPaths {
+		if _, err := s.Add(Repo{Kind: Local, Path: p}); err != nil {
+			t.Fatalf("seed %q: %v", p, err)
+		}
+	}
+
+	var reads []string
+	prev := statFile
+	statFile = func(path string) (os.FileInfo, error) {
+		reads = append(reads, path)
+		return prev(path)
+	}
+	t.Cleanup(func() { statFile = prev })
+
+	if _, err := s.Add(Repo{Kind: Local, Path: incoming}); err != nil {
+		t.Fatalf("add incoming/work: %v", err)
+	}
+	if len(reads) != 2 {
+		t.Fatalf("adding beside 20 differently named entries read the disk %d times (%q), want exactly the same-leaf pair", len(reads), reads)
+	}
+	for _, want := range []string{twin, incoming} {
+		found := false
+		for _, got := range reads {
+			if got == want {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("the reads %q miss %q", reads, want)
+		}
+	}
+	for _, seed := range seedPaths {
+		if seed == twin {
+			continue
+		}
+		for _, got := range reads {
+			if got == seed {
+				t.Fatalf("a differently named entry %q was read: %q", seed, reads)
+			}
+		}
+	}
+
+	// A server's repository compares without the file system even when its
+	// path shares the leaf name of local entries.
+	reads = nil
+	if _, err := s.Add(Repo{Kind: SSH, Host: "one.example.test", User: "ada", Port: 22, Path: "/srv/work"}); err != nil {
+		t.Fatalf("add the server: %v", err)
+	}
+	if len(reads) != 0 {
+		t.Fatalf("adding a server read the disk %d times (%q), want none", len(reads), reads)
 	}
 }

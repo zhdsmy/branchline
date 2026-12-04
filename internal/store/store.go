@@ -334,6 +334,71 @@ func (r Repo) Same(o Repo) bool {
 	return r.Kind == Local || r.Host == o.Host && r.User == o.User && r.Port == o.Port
 }
 
+// statFile is the os.Stat the repository comparison of Dedupe reads the
+// file system with. It is a package-level variable so tests can count or
+// fail the reads, as timeNow substitutes the clock.
+var statFile = os.Stat
+
+// Dedupe tells whether a repository is one the list already holds. It
+// keeps Repo.Same's pure comparison and adds the file system to it for
+// local repositories: one folder spelled two ways — through a symbolic
+// link, or in a different case on a file system that reads both spellings —
+// is one repository. Every spellings comparison of one pass — one Add, one
+// batch add, one marking of the scan's rows — shares one Dedupe, which
+// reads each path from the disk at most once: its stats cache remembers
+// what a path is, error answers included.
+type Dedupe struct {
+	stats map[string]os.FileInfo
+}
+
+// Same reports whether a and b are one repository. Server repositories
+// compare exactly as Repo.Same compares them — the path as written with
+// the host, the user and the port — because nothing here can resolve a
+// path on a server. Local repositories whose cleaned paths differ compare
+// on the file system, but only when their last elements carry the same
+// name without regard to case: the name is a cheap gate keeping the stat
+// away from entries the path can never repeat, such as repositories on a
+// network volume that no longer answers, which a stat would hang on. Both
+// sides read as one file — os.SameFile over their stats — and the paths
+// are one folder; either side failing to stat ends the comparison as the
+// strings answered it.
+func (d *Dedupe) Same(a, b Repo) bool {
+	if a.Kind != b.Kind {
+		return false
+	}
+	if a.Kind != Local {
+		return a.Same(b)
+	}
+	ac, bc := filepath.Clean(a.Path), filepath.Clean(b.Path)
+	if ac == bc {
+		return true
+	}
+	if ac == "." || bc == "." || !strings.EqualFold(filepath.Base(ac), filepath.Base(bc)) {
+		return false
+	}
+	ai, aok := d.stat(ac)
+	bi, bok := d.stat(bc)
+	return aok && bok && os.SameFile(ai, bi)
+}
+
+// stat reads path from the disk once per Dedupe, remembering a failure as
+// it remembers the answer.
+func (d *Dedupe) stat(path string) (os.FileInfo, bool) {
+	if d.stats == nil {
+		d.stats = map[string]os.FileInfo{}
+	}
+	if info, seen := d.stats[path]; seen {
+		return info, info != nil
+	}
+	info, err := statFile(path)
+	if err != nil {
+		d.stats[path] = nil
+		return nil, false
+	}
+	d.stats[path] = info
+	return info, true
+}
+
 // ParseAddress reads where a repository of a server is, as git writes
 // remotes: user@host:path (scp style, path relative to the home unless it
 // starts with /), or ssh://user@host:port/path. A path of ~ or ~/… is
@@ -1082,12 +1147,15 @@ func (s *Store) Get(id string) (Repo, bool) {
 }
 
 // Add adds r, or returns the repository it is already as, which it
-// updates with r's identity. Either is marked opened now. The display
-// name is the exception: when the entry's name is not the one its path
-// derives — the user renamed it — the rename is kept over whatever the
-// re-add carries; an entry still showing the folder-derived default takes
-// the name the re-add carries, such as the one typed into Add SSH
-// Repository.
+// updates with r's identity. Either is marked opened now. A local
+// repository is the one the list holds when their paths spell one folder,
+// as Dedupe judges: the hit keeps the entry's own spelling of the path
+// over whatever spelling the re-add carried. The display name is the
+// exception to the identity update: when the entry's name is not the one
+// its path derives — the user renamed it — the rename is kept over
+// whatever the re-add carries; an entry still showing the folder-derived
+// default takes the name the re-add carries, such as the one typed into
+// Add SSH Repository.
 func (s *Store) Add(r Repo) (Repo, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1097,10 +1165,16 @@ func (s *Store) Add(r Repo) (Repo, error) {
 	r.Workspace = cleanWorkspace(r.Workspace)
 	r.Opened = time.Now()
 	r = cloneRepo(r)
+	dedupe := &Dedupe{}
 	for i, o := range s.data.Repos {
-		if o.Same(r) {
+		if dedupe.Same(o, r) {
 			r.ID = o.ID
 			r.Local = o.Local
+			// The entry's spelling of the path is the one the list shows
+			// and opens, so a re-add that only found the same folder
+			// through a link or a different case never rewrites it — for
+			// an exact re-add the assignment changes nothing.
+			r.Path = o.Path
 			if o.Name != DefaultName(o.Path) {
 				r.Name = o.Name
 			}
