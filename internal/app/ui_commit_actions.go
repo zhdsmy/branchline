@@ -149,6 +149,7 @@ func (a *app) commitContextMenu(m *ui.Menu, cm git.Commit) {
 		a.openResetModal(cm)
 	}
 	m.Separator()
+	a.commitBisectMenuItems(m, cm)
 	a.commitReplayMenuItems(m, cm)
 	m.Separator()
 	// Comparing against the working tree reads it as it is, which a write in
@@ -205,6 +206,7 @@ func (a *app) commitActionModals(c *ui.Context) {
 	a.checkoutCommitModal(c)
 	a.commitRebaseQuickModals(c)
 	a.fileResetModal(c)
+	a.bisectEndModal(c)
 }
 
 // resetModal is the Reset dialog: it moves the current branch — or the

@@ -303,6 +303,10 @@ func operationBannerColors(p palette) (bg, edge ui.Color) {
 // the pixels they had.
 func (a *app) commitOperationBanner(c *ui.Context, p palette) {
 	st := a.session.Snapshot().Status
+	if st.State == "bisect" {
+		a.bisectBanner(c, p)
+		return
+	}
 	show := st.State == "cherry-pick" || st.State == "revert" ||
 		((st.State == "merge" || st.State == "rebase" || st.State == "am") && st.Operation != "")
 	if !show {
