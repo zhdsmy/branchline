@@ -308,6 +308,10 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 	h.ui.Frame()
 
 	openQuickLaunchThroughMenu(t, h, rig)
+	// One more frame to the palette's steady state: the frame that opens
+	// the palette still reads the pre-palette dialog count, so only the
+	// frame after it shows what a gated reading would do to the rows.
+	h.ui.Frame()
 	st := quickLaunchStateOf(h)
 	rows := quickLaunchCommandRows(st.items)
 	if len(rows) != len(wantCommandRows) {
@@ -342,6 +346,7 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 		t.Fatal("fixture: a dialog is open before the palette reopens; the baseline would be the gated one")
 	}
 	openQuickLaunchThroughMenu(t, h, rig)
+	h.ui.Frame()
 	rows = quickLaunchCommandRows(st.items)
 	if len(rows) != len(wantCommandRows) {
 		t.Fatalf("command rows with a repository = %d, want %d", len(rows), len(wantCommandRows))
