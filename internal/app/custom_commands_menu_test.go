@@ -444,6 +444,10 @@ func TestCustomCommandRunDeletedBeforeRun(t *testing.T) {
 	if h.ui.HasText("Tag branch finished") {
 		t.Fatal("the deleted command toasted a success")
 	}
+	want := `"Tag branch" changed after this dialog opened. Choose it again to run the new version.`
+	if !h.ui.HasText(want) {
+		t.Fatalf("the changed-command explanation %q is missing; texts=%q", want, h.ui.Texts())
+	}
 }
 
 // The display rendering of a shell or Git command substitutes every
@@ -602,8 +606,9 @@ func TestCustomCommandConfirmDialogOnHistoryAndRepoSwitch(t *testing.T) {
 
 // Looking the command up again by name and target before running means a
 // command renamed or retargeted while the confirmation dialog is open never
-// executes, while one edited under the same name and target runs its current
-// saved content.
+// executes, and neither does one whose text was edited in the meantime: the
+// run verifies against the copy the dialog stored at its opening, refuses
+// with an explanation, and nothing executes.
 func TestCustomCommandChangedBeforeConfirm(t *testing.T) {
 	openConfirm := func(t *testing.T, h *testHarness) {
 		t.Helper()
@@ -636,6 +641,10 @@ func TestCustomCommandChangedBeforeConfirm(t *testing.T) {
 			t.Fatalf("click Run: %v", err)
 		}
 		h.drain()
+		want := `"Tag branch" changed after this dialog opened. Choose it again to run the new version.`
+		if !h.ui.HasText(want) {
+			t.Fatalf("the changed-command explanation %q is missing; texts=%q", want, h.ui.Texts())
+		}
 		if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/renamed-feature/x"); err == nil {
 			t.Fatalf("renamed command still tagged: %q", out)
 		}
@@ -659,13 +668,17 @@ func TestCustomCommandChangedBeforeConfirm(t *testing.T) {
 			t.Fatalf("click Run: %v", err)
 		}
 		h.drain()
+		want := `"Tag branch" changed after this dialog opened. Choose it again to run the new version.`
+		if !h.ui.HasText(want) {
+			t.Fatalf("the changed-command explanation %q is missing; texts=%q", want, h.ui.Texts())
+		}
 		if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/retarget-feature/x"); err == nil {
 			t.Fatalf("retargeted command still tagged: %q", out)
 		}
 	})
 
-	t.Run("edited content runs updated command", func(t *testing.T) {
-		repo, _, tip := customCommandsFixture(t, "cc-edited")
+	t.Run("edited content does not run", func(t *testing.T) {
+		repo, _, _ := customCommandsFixture(t, "cc-edited")
 		h := newTestApp(t)
 		seedCommands(t, h, store.CustomCommand{Name: "Tag branch", Command: "tag old-${branch} ${sha}", Kind: "git", Target: "branch", Confirm: true})
 		h.openRepo(repo.StoreRepo())
@@ -681,11 +694,15 @@ func TestCustomCommandChangedBeforeConfirm(t *testing.T) {
 			t.Fatalf("click Run: %v", err)
 		}
 		h.drain()
-		if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/old-feature/x"); err == nil {
-			t.Fatalf("stale command content ran: %q", out)
+		want := `"Tag branch" changed after this dialog opened. Choose it again to run the new version.`
+		if !h.ui.HasText(want) {
+			t.Fatalf("the changed-command explanation %q is missing; texts=%q", want, h.ui.Texts())
 		}
-		if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/tags/new-feature/x"); got != tip {
-			t.Fatalf("updated command tag new-feature/x = %q, want %q", got, tip)
+		if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/old-feature/x"); err == nil {
+			t.Fatalf("the displayed command ran: %q", out)
+		}
+		if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/new-feature/x"); err == nil {
+			t.Fatalf("the edited command ran: %q", out)
 		}
 	})
 }

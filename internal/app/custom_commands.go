@@ -240,17 +240,24 @@ func placeholderHelp(target string) string {
 }
 
 // customCommandUIState is the per-app state of running custom commands: the
-// confirmation dialog's draft, with the command name and target it looks the
-// command up by again before running, the placeholder values captured when
-// the menu item was chosen, and the rendered command the dialog shows.
+// confirmation dialog's draft, with the whole command as it showed when the
+// dialog opened, the placeholder values captured when the menu item was
+// chosen, and the rendered command the dialog shows. The output dialog's
+// copy of a finished run joins them: its status line, its output truncated
+// for display, and the count of bytes the truncation cut off.
 type customCommandUIState struct {
 	repoGen uint64
 
 	confirmOpen    bool
-	confirmName    string
-	confirmTarget  string
+	confirmCmd     store.CustomCommand
 	confirmValues  [][2]string
 	confirmDisplay string
+
+	outputOpen    bool
+	outputName    string
+	outputStatus  string
+	outputBody    string
+	outputDropped int
 }
 
 // customCommandUI returns the app's custom command state, creating it on
@@ -262,10 +269,14 @@ func customCommandUI(a *app) *customCommandUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		st.confirmOpen = false
-		st.confirmName = ""
-		st.confirmTarget = ""
+		st.confirmCmd = store.CustomCommand{}
 		st.confirmValues = nil
 		st.confirmDisplay = ""
+		st.outputOpen = false
+		st.outputName = ""
+		st.outputStatus = ""
+		st.outputBody = ""
+		st.outputDropped = 0
 	}
 	return st
 }
@@ -370,8 +381,7 @@ func (a *app) customCommandChosen(target, name string, values [][2]string) {
 	}
 	st := customCommandUI(a)
 	st.confirmOpen = true
-	st.confirmName = name
-	st.confirmTarget = target
+	st.confirmCmd = cmd
 	st.confirmValues = append([][2]string(nil), values...)
 	st.confirmDisplay = customCommandDisplayText(cmd, values)
 }
@@ -399,15 +409,40 @@ func customCommandDisplayText(cmd store.CustomCommand, values [][2]string) strin
 // runCustomCommand runs the command through the session's write path. The
 // settings answer its lookup again here, on the UI thread just before the
 // write starts — a command renamed, retargeted or deleted between the click
-// and the run never executes. A Git command goes to repo.Run argument by
-// argument, a shell script to repo.Script behind its export prefix, and the
-// activity entry carries the command's name. A success toasts it; a failure
-// surfaces as every write failure does.
+// and the run never executes. The fresh content is what runs: a menu choice
+// is one click, and the command the menu offered is the current one.
 func (a *app) runCustomCommand(target, name string, values [][2]string) {
 	cmd, ok := findCustomCommand(a.store.Settings().Commands, target, name)
 	if !ok {
 		return
 	}
+	a.executeCustomCommand(cmd, cmd.ShowOutput, values)
+}
+
+// verifyCustomCommandUnchanged compares the command the confirmation dialog
+// stored at its opening with the settings as they are now. The command still
+// standing under its name and target with the same kind and the same text is
+// unchanged, even if its flags moved — the confirmation itself or the
+// output choice are not part of what the dialog showed.
+func verifyCustomCommandUnchanged(cmds []store.CustomCommand, stored store.CustomCommand) (store.CustomCommand, bool) {
+	target := commandTargetOf(stored.Target)
+	cmd, ok := findCustomCommand(cmds, target, stored.Name)
+	if !ok {
+		return store.CustomCommand{}, false
+	}
+	if commandKindOf(cmd.Kind) != commandKindOf(stored.Kind) || cmd.Command != stored.Command {
+		return store.CustomCommand{}, false
+	}
+	return cmd, true
+}
+
+// executeCustomCommand runs one captured command through the session's write
+// path: a Git command goes to repo.Run argument by argument, a shell script
+// to repo.Script behind its export prefix, and the activity entry carries
+// the command's name. A success toasts it when showOutput is off; a failure
+// surfaces as every write failure does.
+func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, values [][2]string) {
+	name := cmd.Name
 	line := cmd.Command
 	kind := commandKindOf(cmd.Kind)
 	vals := append([][2]string(nil), values...)
@@ -422,33 +457,42 @@ func (a *app) runCustomCommand(target, name string, values [][2]string) {
 		}
 		return repo.Run(args...)
 	}, func(err error) {
-		if err == nil {
+		if err == nil && !showOutput {
 			a.toast = name + " finished"
 		}
 	})
 }
 
-// customCommandModals mounts the confirmation dialog of a custom command —
-// the composition point refsSidebar calls on every frame. The dialog names
-// the command and shows the rendered command in monospace; Cancel runs
-// nothing, Run is the one way through.
+// customCommandModals mounts the confirmation and output dialogs of the
+// custom commands — the composition point refsSidebar calls on every frame.
+// The confirmation names the command and shows the rendered command in
+// monospace; Cancel runs nothing, Run is the one way through. What Run runs
+// is the copy the dialog stored when it opened: the settings are checked
+// again at the click, and a command renamed, retargeted, rewritten or
+// deleted while the dialog waited never runs — the dialog closes with an
+// explanation instead. A command only reflagged in the meantime is still
+// the one the dialog showed, and the fresh flags apply.
 func (a *app) customCommandModals(c *ui.Context) {
 	p := a.pal
 	st := customCommandUI(a)
 	if !st.confirmOpen {
 		return
 	}
-	name := st.confirmName
-	target := st.confirmTarget
+	cmd := st.confirmCmd
 	values := append([][2]string(nil), st.confirmValues...)
-	dismissed, cancelled, confirmed := dialogFrame(c, p, "custom-command-confirm", &st.confirmOpen, `Run "`+name+`"?`, 480, func() {
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "custom-command-confirm", &st.confirmOpen, `Run "`+cmd.Name+`"?`, 480, func() {
 		ui.Text(c, st.confirmDisplay).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(444)
 	},
 		dialogAction{key: "custom-command-cancel", text: "Cancel", label: "Cancel"},
 		dialogAction{key: "custom-command-run", text: "Run", label: "Run", autoFocus: true})
 	if confirmed {
 		st.confirmOpen = false
-		a.runCustomCommand(target, name, values)
+		fresh, ok := verifyCustomCommandUnchanged(a.store.Settings().Commands, cmd)
+		if !ok {
+			a.toast = `"` + cmd.Name + `" changed after this dialog opened. Choose it again to run the new version.`
+			return
+		}
+		a.executeCustomCommand(cmd, fresh.ShowOutput, values)
 	}
 	if cancelled || dismissed {
 		st.confirmOpen = false
