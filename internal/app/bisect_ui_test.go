@@ -267,6 +267,12 @@ func TestBisectUIEndToEnd(t *testing.T) {
 		}
 	}
 
+	// The search has its answer, so the menu's marks of any commit are
+	// disabled: git would refuse them the same way.
+	chooseBisectMenuDisabled(t, h, firstBad, "revision 5", "Mark as Good")
+	chooseBisectMenuDisabled(t, h, firstBad, "revision 5", "Mark as Bad")
+	chooseBisectMenuDisabled(t, h, firstBad, "revision 5", "Skip")
+
 	// Show Commit selects the first bad commit in the History list.
 	if err := h.ui.Click("Bisect Show Commit"); err != nil {
 		t.Fatalf("click Bisect Show Commit: %v\ntexts=%q", err, h.ui.Texts())
@@ -859,6 +865,128 @@ func TestBisectUIEndToEndLoopbackSSH(t *testing.T) {
 		t.Fatalf("state after End Bisect = %q, want empty", got)
 	}
 	assertNoBisectBanner(t, h)
+}
+
+// Ending a bisect whose way back is blocked by local changes fails with
+// git's own error: nothing is forced, the bisect and its marks survive, and
+// the banner stays. Clearing the file ends it cleanly through the same
+// confirmation.
+func TestBisectUIEndFailureKeepsState(t *testing.T) {
+	repo := newGitRepo(t, "bisect-end-failure")
+	hashes := bisectLinearFixture(t, repo, 8)
+	tip, oldest := hashes[7], hashes[0]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+	if got := h.app.session.Snapshot().Bisect.Phase; got != git.BisectSearching {
+		t.Fatalf("fixture: phase = %q, want searching", got)
+	}
+	midHead := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+
+	// f.txt differs at every revision, so a local edit of it blocks the
+	// checkout the reset needs back to the branch.
+	repo.WriteFile("f.txt", "local edit blocking the way back\n")
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm End Bisect"); err != nil {
+		t.Fatalf("click Confirm End Bisect: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+
+	err := h.app.session.ActionErr()
+	if err == nil {
+		t.Fatal("no action error: the reset was forced past the local changes")
+	}
+	if !strings.Contains(err.Error(), "local changes") && !strings.Contains(err.Error(), "overwritten") {
+		t.Fatalf("action error missing git's own wording: %q", err)
+	}
+	assertFileBytes(t, repo, "f.txt", "local edit blocking the way back\n")
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != midHead {
+		t.Fatalf("HEAD moved by the refused reset: %q, want %q", head, midHead)
+	}
+	if refs := bisectRefs(t, repo); !strings.Contains(refs, "refs/bisect/bad") {
+		t.Fatalf("bisect refs gone after the refused reset: %q", refs)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "bisect" {
+		t.Fatalf("state after the refused reset = %q, want bisect", got)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Bisect in progress"); !ok {
+		t.Fatalf("bisect banner gone after the refused reset; texts=%q", h.ui.Texts())
+	}
+
+	// Clearing the file ends the bisect through the same confirmation.
+	repo.Git("checkout", "--", "f.txt")
+	h.app.session.Reload()
+	h.drain()
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect again: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm End Bisect"); err != nil {
+		t.Fatalf("click Confirm End Bisect again: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("ending the cleared bisect failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD after the cleared end = %q, want %q", head, tip)
+	}
+	assertNoBisectBanner(t, h)
+}
+
+// The banner is the bisect's home on both pages it tops: on the Local
+// Changes page it shows the same progress and its End Bisect opens the
+// confirmation there, because the page mounts it outside the History page's
+// modal root.
+func TestBisectUIBannerOnChangesPage(t *testing.T) {
+	repo := newGitRepo(t, "bisect-changes-page")
+	hashes := bisectLinearFixture(t, repo, 8)
+	tip, oldest := hashes[7], hashes[0]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes: %v", err)
+	}
+	h.ui.Frame()
+	if !h.ui.HasText("Testing ") {
+		t.Fatalf("searching copy missing on the Changes page; texts=%q", h.ui.Texts())
+	}
+	assertBisectBanner(t, h, "Bisect Mark Good", "Bisect Mark Bad", "Bisect Skip", "End Bisect")
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect on the Changes page: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "End bisect?") {
+		t.Fatalf("end confirmation missing on the Changes page; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+	if hasExactText(h.ui, "End bisect?") {
+		t.Fatal("end confirmation survived its Cancel")
+	}
+	if refs := bisectRefs(t, repo); !strings.Contains(refs, "refs/bisect/bad") {
+		t.Fatalf("bisect refs gone after Cancel: %q", refs)
+	}
+
+	// Cleanup: end the bisect in the terminal.
+	repo.Git("bisect", "reset")
+	h.app.session.Reload()
+	h.drain()
 }
 
 // remoteBisectFixture builds the linear revision history on the server,
