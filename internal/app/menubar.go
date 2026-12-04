@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo"
 
 	"github.com/zhdsmy/branchline/internal/store"
@@ -37,7 +39,14 @@ const (
 	menuIDShowInFinder       = "menu.repository.show-in-finder"
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
+	menuIDCustomCommands     = "menu.repository.custom-commands"
 	menuIDRepoSettings       = "menu.repository.settings"
+
+	// menuIDCustomCommandPrefix starts the ID of every command item of the
+	// Custom Commands submenu: the items are dynamic, so their index inside
+	// the submenu — never the command name, which commands may share — is
+	// what keeps the IDs unique.
+	menuIDCustomCommandPrefix = "menu.repository.custom-command."
 )
 
 // appMenuBar builds the whole application menu bar: the application menu with
@@ -153,10 +162,97 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			cmd(menuIDOpenInTerminal),
 			cmd(menuIDOpenInEditor),
 			mygo.Separator(),
+			customCommandsMenuItem(getApp),
+			mygo.Separator(),
 			cmd(menuIDRepoSettings),
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
+}
+
+// customCommandsMenuItem builds the Custom Commands submenu of the
+// Repository menu: the supported repository-targeted commands in the order
+// the settings hold them, or exactly one disabled placeholder when there are
+// none, so the menu's shape never depends on the settings. The items enable
+// and act through the same conditions the frame sync applies — an open and
+// loaded repository with no write in flight and no dialog of the main
+// window — and the click re-reads them, because a native menu click can
+// arrive a frame after the state changed. The repository path is read at
+// click time: the menu the user opens may be frames older than the
+// repository it runs against.
+func customCommandsMenuItem(getApp func() *app) *mygo.MenuItem {
+	var cmds []store.CustomCommand
+	if a := getApp(); a != nil && a.store != nil {
+		cmds = customCommandsForTarget(a.store.Settings().Commands, "repository")
+	}
+	items := make([]*mygo.MenuItem, 0, len(cmds)+1)
+	if len(cmds) == 0 {
+		items = append(items, &mygo.MenuItem{Label: "No Custom Commands", Disabled: true})
+	}
+	for i, c := range cmds {
+		name := c.Name
+		items = append(items, &mygo.MenuItem{
+			ID:    menuIDCustomCommandPrefix + strconv.Itoa(i),
+			Label: name,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if a := getApp(); a != nil {
+					a.menuCustomCommandChosen(name)
+				}
+			},
+		})
+	}
+	return &mygo.MenuItem{ID: menuIDCustomCommands, Label: "Custom Commands", Submenu: items}
+}
+
+// customCommandsMenuEnabled is the one enabled condition of the repository
+// custom commands, in the menu bar and the Quick Launch palette alike: a
+// repository is open and finished loading, and no operation is in flight.
+// The main window's dialog gate is not part of it — the menu bar sync and
+// the menu click apply that on top, the palette exempts itself — exactly as
+// the command table entries treat it.
+func (a *app) customCommandsMenuEnabled() bool {
+	return a.session.HasRepo() && a.session.Loaded() && !a.session.Busy()
+}
+
+// menuCustomCommandChosen runs the repository custom command the menu item
+// stands for, with the gates of the click re-checked at click time: a click
+// arriving through a disabled item — the native menu can answer one a frame
+// before the state reached it — or on top of an open dialog does nothing.
+// The repository is the one open now, never the one the menu was built
+// against.
+func (a *app) menuCustomCommandChosen(name string) {
+	if a.dialogOpen || !a.customCommandsMenuEnabled() {
+		return
+	}
+	values := customCommandValues("repository", a.session.Meta().Path, "", "", "")
+	a.customCommandChosen("repository", name, values)
+	a.redraw()
+}
+
+// syncCustomCommandsMenuBar rebuilds the menu bar when the settings moved
+// past the revision the installed one was built at. mygo menus mutate only
+// at their own layer — a submenu's items cannot be swapped in place — so the
+// whole bar is built again, as the Dock menu's revision sync reinstalls the
+// Dock menu. The comparison reads the revision alone, never the settings:
+// the clone of them happens exactly once per rebuild, in appMenuBar. The
+// rebuilt items start enabled by template, so the enabled-state memory is
+// cleared and the frame's syncMenuBarEnabled applies every state again.
+// menubarRev is the revision the installed bar was built at, advanced by
+// one so the zero value can never match — the first frame with a sink
+// always rebuilds, replacing the startup bar the app was not yet part of.
+func (a *app) syncCustomCommandsMenuBar() {
+	if a.menubarSink == nil || a.store == nil || a.menubarAppFn == nil {
+		return
+	}
+	rev := a.store.SettingsRev()
+	if rev+1 == a.menubarRev {
+		return
+	}
+	a.menubarRev = rev + 1
+	bar := appMenuBar(a.menubarAppFn)
+	a.menubar = bar
+	a.menubarEnabled = nil
+	a.menubarSink(bar)
 }
 
 // menuShowPage switches the main page from the View menu. The items are
@@ -254,9 +350,21 @@ func (a *app) commandEnabledStates() map[string]bool {
 // window over it, so a frame that drew a dialog disables every managed
 // item and nothing a menu click would do — opening a second dialog over
 // the first, starting a git operation, moving the page under the dialog —
-// runs while one is open.
+// runs while one is open. The dynamic items of the Custom Commands submenu
+// join the table by their shared condition, so the managed set the tests
+// read covers them too.
 func (a *app) menuBarEnabledStates() map[string]bool {
 	states := a.commandEnabledStates()
+	if a.menubar != nil {
+		if parent := a.menubar.ItemByID(menuIDCustomCommands); parent != nil {
+			enabled := a.customCommandsMenuEnabled()
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					states[it.ID] = enabled
+				}
+			}
+		}
+	}
 	if a.dialogOpen {
 		for id := range states {
 			states[id] = false
@@ -300,6 +408,27 @@ func (a *app) syncMenuBarEnabled() {
 		a.menubarEnabled[c.ID] = want
 		if it := a.menubar.ItemByID(c.ID); it != nil {
 			apply(it, want)
+		}
+	}
+
+	// The dynamic items of the Custom Commands submenu share one enabled
+	// state, so the parent item's ID keys it in the same memory: the item
+	// itself is a submenu and never greys, but the ID is constant across
+	// rebuilds, which the command items' index-keyed ones are not. Only a
+	// change applies, exactly as for the table items, and the rebuild's
+	// cleared memory applies it once per rebuild.
+	if parent := a.menubar.ItemByID(menuIDCustomCommands); parent != nil {
+		want := a.customCommandsMenuEnabled()
+		if a.dialogOpen {
+			want = false
+		}
+		if got, ok := a.menubarEnabled[menuIDCustomCommands]; !ok || got != want {
+			a.menubarEnabled[menuIDCustomCommands] = want
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					apply(it, want)
+				}
+			}
 		}
 	}
 }

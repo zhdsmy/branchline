@@ -79,7 +79,11 @@ func (a *app) view(c *ui.Context) {
 	// The menu bar's enabled state and Dock menu sync once the whole frame
 	// is built, reading the final dialog count and any repository list
 	// changes made during the frame (such as Quick Launch choosing one).
+	// The menu bar rebuild runs first: a rebuild resets the enabled-state
+	// memory, and applying the states in the same frame keeps the rebuilt
+	// items honest without a stale frame in between.
 	a.noteResetDialogFrame(c)
+	a.syncCustomCommandsMenuBar()
 	a.syncMenuBarEnabled()
 	a.syncDockMenu()
 }
