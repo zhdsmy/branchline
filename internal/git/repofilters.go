@@ -141,18 +141,7 @@ func splitFilterKey(key string) (string, bool) {
 // case where the scope is only another name for the local file, so the
 // refusal is an empty answer too.
 func (r *Repo) filterConfigValues(scope ...string) (map[string]string, error) {
-	return r.filterConfigValuesIn("", scope...)
-}
-
-// filterConfigValuesIn is filterConfigValues inside the repository at dir
-// relative to this repository's directory — a submodule's own configuration
-// — or this repository itself when dir is empty.
-func (r *Repo) filterConfigValuesIn(dir string, scope ...string) (map[string]string, error) {
-	args := []string{}
-	if dir != "" {
-		args = append(args, "-C", dir)
-	}
-	args = append(args, "config", "--includes", "--null")
+	args := []string{"config", "--includes", "--null"}
 	args = append(args, scope...)
 	args = append(args, "--get-regexp", `^filter\..*\.(clean|process)$`)
 	out, err := r.run(quick, args...)
