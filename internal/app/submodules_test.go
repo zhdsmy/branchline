@@ -426,7 +426,10 @@ func TestSubmoduleSidebarStates(t *testing.T) {
 }
 
 // Only the first fifty submodules of the section read their state: with
-// fifty-one recorded, the state read measures exactly fifty.
+// fifty-one recorded, the fifty-first's path never reaches any batch, and
+// the whole read is the fixed three invocations of one batch — the ls-files
+// of every measured path at once and the two scripts — whatever the number
+// of submodules.
 func TestSubmoduleSidebarStateLimit(t *testing.T) {
 	allowFileProtocol(t)
 	sub := newGitRepo(t, "sm-limit-src")
@@ -462,19 +465,34 @@ func TestSubmoduleSidebarStateLimit(t *testing.T) {
 	if got := submoduleRowKeys(h); len(got) != 51 {
 		t.Fatalf("submodule rows = %d, want 51", len(got))
 	}
-	// The state read measures a submodule with ls-files -s -- <path>:
-	// exactly fifty ran, one per measured submodule. The snapshot's own
-	// ls-files runs answer different arguments and count for nothing here.
-	measured := 0
 	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	batchLsFiles, scripts := 0, 0
 	for _, args := range rec.cmds {
-		if len(args) == 4 && args[0] == "ls-files" && args[1] == "-s" && args[2] == "--" {
-			measured++
+		if len(args) >= 4 && args[0] == "ls-files" && args[1] == "-s" && args[2] == "-z" && args[3] == "--" {
+			batchLsFiles++
+		}
+		for _, arg := range args {
+			// Other features script through the same alias — the tracker
+			// rules read it too — so only the state read's own scripts
+			// count, told by the temporary directory their texts share.
+			if strings.HasPrefix(arg, "alias.branchlinescript=") && strings.Contains(arg, "branchline-substate") {
+				scripts++
+			}
+			// The fifty-first submodule's path must never reach the state
+			// read: not as an argument of the batch ls-files, not inside a
+			// script's text. A plain "m50" substring cannot false-positive
+			// here — no command of the reload names it for another reason.
+			if strings.Contains(arg, "m50") {
+				t.Fatalf("the fifty-first submodule's path reached the state read in %q", args)
+			}
 		}
 	}
-	rec.mu.Unlock()
-	if measured != 50 {
-		t.Fatalf("the state read measured %d submodules, want exactly 50", measured)
+	if batchLsFiles != 1 {
+		t.Fatalf("the state read ran %d batch ls-files invocations, want exactly 1", batchLsFiles)
+	}
+	if scripts != 2 {
+		t.Fatalf("the state read ran %d batch scripts, want exactly 2", scripts)
 	}
 }
 

@@ -11,8 +11,10 @@ package app
 // touched, and the real global configuration is never used.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,4 +96,82 @@ func TestSubmoduleSidebarFilterNeverRuns(t *testing.T) {
 	if !filterMarkerPresent(t, marker) {
 		t.Fatal("control: plain git status in the submodule did not run the filter, the fixture is broken")
 	}
+}
+
+// Update Submodules reads the states of more than fifty targets in batches
+// of fifty: the pre-write read is two batches for fifty-one submodules, and
+// the plan it builds is still exact — the one risky submodule, last in the
+// order and so read in the second batch, reaches the confirmation with its
+// counts.
+func TestSubmoduleUpdateBatchesBeyondFifty(t *testing.T) {
+	allowFileProtocol(t)
+	sub := newGitRepo(t, "sm-ubatch-src")
+	sub.CommitFile("subfile.txt", "sub one\n", "sub one")
+
+	super := newGitRepo(t, "sm-ubatch")
+	super.CommitFile("main.txt", "main\n", "main commit")
+	// Fifty registered-but-never-cloned submodules first, then one real
+	// clone last: the order .gitmodules records decides which batch reads
+	// it, and the risky one belongs in the second batch.
+	subHead := strings.TrimSpace(sub.Git("rev-parse", "HEAD"))
+	var gitmodules strings.Builder
+	for i := 0; i < 50; i++ {
+		name := fmt.Sprintf("m%02d", i)
+		gitmodules.WriteString("[submodule \"" + name + "\"]\n\tpath = " + name + "\n\turl = " + sub.Path() + "\n")
+		super.Git("update-index", "--add", "--cacheinfo", "160000,"+subHead+","+name)
+	}
+	gitmodules.WriteString("[submodule \"m50\"]\n\tpath = m50\n\turl = " + sub.Path() + "\n")
+	super.Git("clone", "-q", "--", sub.Path(), "m50")
+	super.Git("update-index", "--add", "--cacheinfo", "160000,"+subHead+",m50")
+	super.WriteFile(".gitmodules", gitmodules.String())
+	super.Git("add", ".gitmodules")
+	super.Git("commit", "-q", "-m", "add 51 submodules")
+
+	// m50 moves one commit ahead of the recorded one: it is the plan's only
+	// risky target.
+	submoduleGit(t, super, "m50", "commit", "-q", "--allow-empty", "-m", "ahead one")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	rec := installRecordingExecutor(t, h)
+	clickMenuItem(t, rig, testMenuIDUpdateSubmodules)
+	h.drain()
+	h.ui.Frame()
+
+	if !confirmDialogOpen(h) {
+		t.Fatalf("the confirmation dialog did not open; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("m50") || !h.ui.HasText("1 commit ahead") {
+		t.Fatalf("the dialog does not name the risky submodule of the second batch with its count; texts=%q", h.ui.Texts())
+	}
+	for _, text := range h.ui.Texts() {
+		if strings.Contains(text, "commit ahead") && text != "1 commit ahead" {
+			t.Fatalf("unexpected ahead count %q in the dialog; texts=%q", text, h.ui.Texts())
+		}
+	}
+
+	// The pre-write read of fifty-one targets is exactly two batches: two
+	// batch ls-files invocations and two pairs of scripts.
+	rec.mu.Lock()
+	batchLsFiles, scripts := 0, 0
+	for _, args := range rec.cmds {
+		if len(args) >= 4 && args[0] == "ls-files" && args[1] == "-s" && args[2] == "-z" && args[3] == "--" {
+			batchLsFiles++
+		}
+		for _, arg := range args {
+			if strings.HasPrefix(arg, "alias.branchlinescript=") && strings.Contains(arg, "branchline-substate") {
+				scripts++
+			}
+		}
+	}
+	rec.mu.Unlock()
+	if batchLsFiles != 2 || scripts != 4 {
+		t.Fatalf("the pre-write read ran %d batch ls-files and %d scripts, want 2 and 4 (two batches)", batchLsFiles, scripts)
+	}
+
+	mustClick(t, h, "Cancel")
+	h.drain()
 }
