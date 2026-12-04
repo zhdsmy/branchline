@@ -24,6 +24,9 @@ const (
 	// rows: 16 DIP leaves 4 DIP of air above and below inside the 24 DIP
 	// rows.
 	authorAvatarRowSize = 16.0
+	// authorAvatarDetailSize is the side in the commit detail, where the
+	// author line stands alone and reads larger.
+	authorAvatarDetailSize = 20.0
 	// authorAvatarCellGap is the gap between the circle and the name in the
 	// commit rows.
 	authorAvatarCellGap = 5.0
@@ -115,4 +118,13 @@ func (a *app) authorCell(c *ui.Context, name string, color ui.Color) {
 		}
 		ui.Text(c, name).FontSize(11.5).TextColor(color).SingleLine().Width(authorNameWidth).Shrink(0).Ellipsis("…")
 	})
+}
+
+// authorDetailAvatar draws the initials circle of the commit detail's
+// Author row, larger than the rows' where the line stands alone, and
+// nothing for a name without initials.
+func (a *app) authorDetailAvatar(c *ui.Context, name string) {
+	if authorHasInitials(name) {
+		authorAvatar(c, &a.authorAvatars().themes, name, authorAvatarDetailSize)
+	}
 }

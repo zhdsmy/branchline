@@ -661,6 +661,7 @@ func (a *app) historyCommitInfo(c *ui.Context, p palette) {
 				})
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "Author").FontSize(11).TextColor(p.faint).SingleLine().Width(52).Shrink(0)
+					a.authorDetailAvatar(c, d.Author)
 					ui.Text(c, d.Author+" <"+d.AuthorEmail+">").FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				})
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
