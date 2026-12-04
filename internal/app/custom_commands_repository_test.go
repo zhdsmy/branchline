@@ -190,7 +190,7 @@ func TestCustomCommandRepositorySettingsForm(t *testing.T) {
 	}
 
 	// Editing the hand-written command opens the form primed with the
-	// Repository target.
+	// Repository target, and saving it unchanged keeps it valid.
 	if err := tt.Click("Edit Handwritten"); err != nil {
 		t.Fatalf("click Edit Handwritten: %v; texts=%q", err, tt.Texts())
 	}
@@ -201,6 +201,38 @@ func TestCustomCommandRepositorySettingsForm(t *testing.T) {
 			value = field.Value
 		}
 		t.Fatalf("edit form target = %q (found=%v), want Repository", value, ok)
+	}
+	if err := tt.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+
+	// Duplicate names on the Repository target are rejected — whether the
+	// existing command declared target "repository" or used the empty
+	// repository default.
+	for _, dupName := range []string{"Mark repo", "Handwritten"} {
+		if err := tt.Click("Add Command…"); err != nil {
+			t.Fatalf("click Add Command… for duplicate %q: %v; texts=%q", dupName, err, tt.Texts())
+		}
+		tt.Frame()
+		chooseCommandFormSelect(t, tt, "Command target", "Repository")
+		setCommandField(t, tt, "Command name", dupName)
+		setCommandField(t, tt, "Command text", "status")
+		if err := tt.Click("Add Command"); err != nil {
+			t.Fatalf("confirm duplicate %q: %v; texts=%q", dupName, err, tt.Texts())
+		}
+		tt.Frame()
+		wantErr := `another command of the Repository target is already named "` + dupName + `"`
+		if !tt.HasText(wantErr) {
+			t.Fatalf("duplicate %q error %q missing; texts=%q", dupName, wantErr, tt.Texts())
+		}
+		if err := tt.Click("Cancel"); err != nil {
+			t.Fatalf("cancel duplicate %q: %v; texts=%q", dupName, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if got := len(h.store.Settings().Commands); got != 4 {
+		t.Fatalf("duplicate drafts altered store commands: count = %d, want 4", got)
 	}
 }
 
@@ -401,6 +433,12 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	items = customCommandsSubmenuItems(t, h)
 	if len(items) != 1 || items[0].Label != "No Custom Commands" {
 		t.Fatalf("submenu after the delete holds %d items, want the placeholder alone", len(items))
+	}
+	if items[0].IsEnabled() || items[0].Click != nil {
+		t.Errorf("placeholder after delete with an idle repository open: enabled=%v click=%v, want disabled with no Click", items[0].IsEnabled(), items[0].Click != nil)
+	}
+	if allocs := testing.AllocsPerRun(50, h.app.syncCustomCommandsMenuBar); allocs != 0 {
+		t.Fatalf("syncCustomCommandsMenuBar on a quiet frame allocates %.2f, want 0", allocs)
 	}
 
 	// The enabled state is re-applied after a rebuild: turning the session
@@ -951,11 +989,14 @@ func TestCustomCommandRepositoryQuickLaunchFollowsSettings(t *testing.T) {
 	// the same — misses. The repository list's revision advancing on every
 	// store save would rebuild the rows either way, so this comparison is
 	// the only honest proof the key covers the commands.
-	if !st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev, st.keyActiveID, st.keyHasRepo, st.keyLoaded, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
+	if !st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev, st.keyActiveID, st.keyHasRepo, st.keyCustomEnabled, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
 		t.Fatal("the cache misses its own exact inputs; the freshness comparison itself is broken")
 	}
-	if st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev+1, st.keyActiveID, st.keyHasRepo, st.keyLoaded, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
+	if st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev+1, st.keyActiveID, st.keyHasRepo, st.keyCustomEnabled, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
 		t.Fatal("the cache hits with the settings revision moved alone: the command list is not part of the key")
+	}
+	if st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev, st.keyActiveID, st.keyHasRepo, !st.keyCustomEnabled, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
+		t.Fatal("the cache hits with customEnabled flipped alone: custom command enablement is not part of the key")
 	}
 
 	// Renaming the command in the settings rebuilds once with the new name.
@@ -1031,5 +1072,213 @@ func TestCustomCommandRepositoryLoopbackSSH(t *testing.T) {
 	}
 	if got := string(srv.ReadFile(t, repo.Path, "cc-ssh-stamp.txt")); got != moved {
 		t.Fatalf("remote cc-ssh-stamp.txt = %q, want the server path %q byte for byte", got, moved)
+	}
+}
+
+// Adding, renaming, retargeting and deleting commands in the Settings window
+// updates the Repository menu bar right away — without waiting for the main
+// window to paint another frame — and subsequent quiet frames of the main
+// window do not rebuild the menu bar again.
+func TestCustomCommandRepositorySettingsFormSyncsMenuBar(t *testing.T) {
+	repo := newGitRepo(t, "cc-settings-menubar")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := newTestApp(t)
+	installMenuBar(h)
+	rec := installMenuBarRecorder(h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	h.ui.Frame()
+	calls := rec.calls
+
+	tt := openCustomCommandsPage(t, h)
+
+	// Add a repository command through the Settings form: the Repository menu
+	// updates immediately without a main-window frame, enabled for the open
+	// idle repository.
+	addCommandThroughForm(t, tt, "Form sweep", "Repository", "Git", "config branchline.form ${repo}", false)
+	if rec.calls != calls+1 {
+		t.Fatalf("adding through Settings rebuilt menu bar %d time(s) before a main-window frame, want 1", rec.calls-calls)
+	}
+	calls = rec.calls
+	if it := customCommandMenuItem(t, h, "Form sweep"); it == nil || !it.IsEnabled() {
+		t.Fatalf("Form sweep missing or disabled right after Settings save: item=%v", it)
+	}
+
+	// Quiet main-window frames after the Settings save must not rebuild again.
+	for i := 0; i < 3; i++ {
+		h.ui.Frame()
+	}
+	if rec.calls != calls {
+		t.Fatalf("quiet main-window frames after Settings save rebuilt %d time(s), want 0", rec.calls-calls)
+	}
+
+	// Rename the command through the Settings form.
+	if err := tt.Click("Edit Form sweep"); err != nil {
+		t.Fatalf("click Edit Form sweep: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	setCommandField(t, tt, "Command name", "Form renamed")
+	if err := tt.Click("Save Command"); err != nil {
+		t.Fatalf("save renamed command: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if rec.calls != calls+1 {
+		t.Fatalf("renaming through Settings rebuilt menu bar %d time(s), want 1", rec.calls-calls)
+	}
+	calls = rec.calls
+	if customCommandMenuItem(t, h, "Form renamed") == nil || customCommandMenuItem(t, h, "Form sweep") != nil {
+		t.Fatalf("submenu did not reflect Settings rename immediately")
+	}
+
+	// Retarget the command from Repository to Commit: it leaves the submenu
+	// and the disabled placeholder returns while the idle repository is open.
+	if err := tt.Click("Edit Form renamed"); err != nil {
+		t.Fatalf("click Edit Form renamed: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	chooseCommandFormSelect(t, tt, "Command target", "Commit")
+	if err := tt.Click("Save Command"); err != nil {
+		t.Fatalf("save retargeted command: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if rec.calls != calls+1 {
+		t.Fatalf("retargeting to Commit rebuilt menu bar %d time(s), want 1", rec.calls-calls)
+	}
+	calls = rec.calls
+	items := customCommandsSubmenuItems(t, h)
+	if len(items) != 1 || items[0].Label != "No Custom Commands" || items[0].IsEnabled() {
+		t.Fatalf("submenu after retargeting to Commit = %+v, want disabled placeholder", items)
+	}
+
+	// Retarget back to Repository: the item returns, enabled.
+	if err := tt.Click("Edit Form renamed"); err != nil {
+		t.Fatalf("click Edit Form renamed to retarget back: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	chooseCommandFormSelect(t, tt, "Command target", "Repository")
+	if err := tt.Click("Save Command"); err != nil {
+		t.Fatalf("save command back to Repository: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if rec.calls != calls+1 {
+		t.Fatalf("retargeting back to Repository rebuilt menu bar %d time(s), want 1", rec.calls-calls)
+	}
+	calls = rec.calls
+	if it := customCommandMenuItem(t, h, "Form renamed"); it == nil || !it.IsEnabled() {
+		t.Fatalf("Form renamed missing or disabled after retargeting back to Repository: item=%v", it)
+	}
+
+	// Delete the command through the Settings list: placeholder returns right away.
+	if err := tt.Click("Delete Form renamed"); err != nil {
+		t.Fatalf("click Delete Form renamed: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if rec.calls != calls+1 {
+		t.Fatalf("deleting through Settings rebuilt menu bar %d time(s), want 1", rec.calls-calls)
+	}
+	items = customCommandsSubmenuItems(t, h)
+	if len(items) != 1 || items[0].Label != "No Custom Commands" || items[0].IsEnabled() {
+		t.Fatalf("submenu after Settings delete = %+v, want disabled placeholder", items)
+	}
+}
+
+// In an open, loaded repository, flipping the session busy greys the custom
+// command row in Quick Launch and blocks choosing it, and clearing busy
+// enables it again; while a repository is still loading the row stays grey
+// and silent too.
+func TestCustomCommandRepositoryQuickLaunchBusyAndLoading(t *testing.T) {
+	repo := newGitRepo(t, "cc-ql-busy-load")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Zzzql busy", Command: "config branchline.qlbusy ${repo}", Kind: "git", Target: "repository"},
+	)
+
+	findCustomRow := func() (bool, bool) {
+		for _, it := range quickLaunchStateOf(h).items {
+			if strings.HasPrefix(it.ID, "custom:") && it.Title == "Zzzql busy" {
+				return true, it.Disabled
+			}
+		}
+		return false, false
+	}
+
+	// While loading (!Loaded()), the palette row is grey and choosing it does nothing.
+	h.queue.PauseWorkers()
+	h.openRepo(repo.StoreRepo())
+	loadWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if h.app.session.Loaded() {
+		t.Fatal("repository loaded while workers were paused")
+	}
+	openQuickLaunchThroughMenu(t, h, rig)
+	if found, disabled := findCustomRow(); !found || !disabled {
+		t.Fatalf("loading custom row: found=%v disabled=%v, want found=true disabled=true", found, disabled)
+	}
+	escapeCloses(t, h, func() bool { return !quickLaunchStateOf(h).palette.Open })
+	h.ui.Frame()
+	if framedDialogs != 0 {
+		t.Fatalf("fixture: framedDialogs = %d after palette closed while loading, want 0", framedDialogs)
+	}
+	h.app.chooseQuickLaunch("custom:0:Zzzql busy")
+	if h.app.session.Busy() {
+		t.Fatal("choosing custom command while loading started an operation")
+	}
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(loadWorker)
+	h.drain()
+	if !h.app.session.Loaded() {
+		t.Fatal("repository never finished loading")
+	}
+
+	// Open and loaded: row is enabled. Flipping busy alone while the palette
+	// stays open must flip Disabled to true, and clearing busy must flip it
+	// back to false.
+	openQuickLaunchThroughMenu(t, h, rig)
+	if found, disabled := findCustomRow(); !found || disabled {
+		t.Fatalf("idle custom row: found=%v disabled=%v, want found=true disabled=false", found, disabled)
+	}
+	builds := quickLaunchStateOf(h).builds
+	h.app.session.busy = true
+	h.app.session.busyLabel = "Busy for test"
+	h.ui.Frame()
+	if quickLaunchStateOf(h).builds != builds+1 {
+		t.Fatalf("turning busy rebuilt palette %d time(s), want 1", quickLaunchStateOf(h).builds-builds)
+	}
+	if found, disabled := findCustomRow(); !found || !disabled {
+		t.Fatalf("busy custom row: found=%v disabled=%v, want found=true disabled=true", found, disabled)
+	}
+	// Close the palette so framedDialogs == 0 and verify a stale choice is
+	// still refused by customCommandsMenuEnabled() alone.
+	escapeCloses(t, h, func() bool { return !quickLaunchStateOf(h).palette.Open })
+	h.ui.Frame()
+	if framedDialogs != 0 {
+		t.Fatalf("fixture: framedDialogs = %d after palette closed while busy, want 0", framedDialogs)
+	}
+	h.app.chooseQuickLaunch("custom:0:Zzzql busy")
+	if ran := h.queue.Drain(t); ran != 0 {
+		t.Fatalf("choosing custom command while busy posted %d callback(s), want 0", ran)
+	}
+
+	openQuickLaunchThroughMenu(t, h, rig)
+	h.app.session.busy = false
+	h.app.session.busyLabel = ""
+	h.ui.Frame()
+	if found, disabled := findCustomRow(); !found || disabled {
+		t.Fatalf("unbusy custom row: found=%v disabled=%v, want found=true disabled=false", found, disabled)
+	}
+
+	// Choosing after busy clears runs the command.
+	chooseQuickLaunchQuery(t, h, "zzzql busy")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("Zzzql busy failed after busy cleared: %v", err)
+	}
+	if got := gitOutTrim(t, repo.Path(), "config", "branchline.qlbusy"); got != h.app.session.Meta().Path {
+		t.Fatalf("branchline.qlbusy = %q, want %q", got, h.app.session.Meta().Path)
 	}
 }

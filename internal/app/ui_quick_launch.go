@@ -27,16 +27,16 @@ type quickLaunchState struct {
 	builds int
 	built  bool
 
-	keyRepoRev     uint64
-	keySettingsRev uint64
-	keyActiveID    string
-	keyHasRepo     bool
-	keyLoaded      bool
-	keyBranch      string
-	keyLocal       []git.Branch
-	keyRemote      []git.Branch
-	keyRemotes     []string
-	keyCmdSnap     commandEnableSnap
+	keyRepoRev       uint64
+	keySettingsRev   uint64
+	keyActiveID      string
+	keyHasRepo       bool
+	keyCustomEnabled bool
+	keyBranch        string
+	keyLocal         []git.Branch
+	keyRemote        []git.Branch
+	keyRemotes       []string
+	keyCmdSnap       commandEnableSnap
 }
 
 // quickLaunchUI returns the app's Quick Launch state, creating it on first
@@ -86,14 +86,14 @@ func (a *app) quickLaunchView(c *ui.Context) {
 // that one on every save today, which would cover the commands by accident,
 // but a cache correct only through another key's over-invalidation is not
 // correct at all.
-func (st *quickLaunchState) quickLaunchCacheHit(repoRev, settingsRev uint64, activeID string, hasRepo, loaded bool, branch string, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap) bool {
+func (st *quickLaunchState) quickLaunchCacheHit(repoRev, settingsRev uint64, activeID string, hasRepo, customEnabled bool, branch string, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap) bool {
 	return st.built &&
 		st.keyCmdSnap == cmdSnap &&
 		st.keyRepoRev == repoRev &&
 		st.keySettingsRev == settingsRev &&
 		st.keyActiveID == activeID &&
 		st.keyHasRepo == hasRepo &&
-		st.keyLoaded == loaded &&
+		st.keyCustomEnabled == customEnabled &&
 		st.keyBranch == branch &&
 		sameBackingSlice(st.keyLocal, localSorted) &&
 		sameBackingSlice(st.keyRemote, remoteSorted) &&
@@ -113,7 +113,7 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	remoteSorted := a.sortedRemoteBranches(snap.Refs.Remote)
 	activeID := a.activeRepoID()
 	hasRepo := a.session.HasRepo()
-	loaded := a.session.Loaded()
+	customEnabled := a.customCommandsMenuEnabled()
 	branch := snap.Status.Branch
 
 	var rev, settingsRev uint64
@@ -126,11 +126,12 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	// everywhere in exactly the frames this list is needed. Comparing the
 	// stack snapshot against the cached one allocates nothing on quiet frames.
 	// The settings revision joins the key so a command added, renamed or
-	// deleted in the settings rebuilds the rows, and the loaded flag joins
-	// it because the custom command rows grey while the repository loads —
+	// deleted in the settings rebuilds the rows, and customEnabled joins it
+	// directly so a repository loading or turning busy invalidates the custom
+	// rows on its own rather than riding on another command's snapshot field —
 	// neither read copies anything.
 	cmdSnap := a.commandEnableSnapshot()
-	if st.quickLaunchCacheHit(rev, settingsRev, activeID, hasRepo, loaded, branch, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap) {
+	if st.quickLaunchCacheHit(rev, settingsRev, activeID, hasRepo, customEnabled, branch, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap) {
 		return st.items
 	}
 
@@ -144,7 +145,6 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 		repos, rev = a.store.ReposWithRev()
 		cmds, settingsRev = a.store.CommandsWithRev()
 	}
-	customEnabled := a.customCommandsMenuEnabled()
 	st.items = buildQuickLaunchItems(repos, activeID, hasRepo, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap, cmds, customEnabled)
 	st.builds++
 	st.built = true
@@ -152,7 +152,7 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	st.keySettingsRev = settingsRev
 	st.keyActiveID = activeID
 	st.keyHasRepo = hasRepo
-	st.keyLoaded = loaded
+	st.keyCustomEnabled = customEnabled
 	st.keyBranch = branch
 	st.keyLocal = localSorted
 	st.keyRemote = remoteSorted

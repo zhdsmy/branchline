@@ -322,6 +322,12 @@ func (a *app) saveCommandForm() {
 	}
 	st.formErr = ""
 	st.formOpen = false
+	// Settings lives in its own window, so a save does not paint a main-window
+	// frame: sync the menu bar now and invalidate the main window so the
+	// Repository menu and an open Quick Launch palette update immediately.
+	a.syncCustomCommandsMenuBar()
+	a.syncMenuBarEnabled()
+	a.redraw()
 }
 
 // deleteCustomCommand takes a command off the list: out of the settings it
@@ -346,6 +352,9 @@ func (a *app) deleteCustomCommand(cmd store.CustomCommand) {
 		return
 	}
 	st.listErr = ""
+	a.syncCustomCommandsMenuBar()
+	a.syncMenuBarEnabled()
+	a.redraw()
 }
 
 // commandFormView renders the inline form: the name, target, type and
