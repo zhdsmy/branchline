@@ -1343,13 +1343,30 @@ func TestWorktreeRemoveDialogCancelEscapeReturnAndBusy(t *testing.T) {
 		t.Fatalf("detached worktree dialog mentioned a branch; texts=%q", h.ui.Texts())
 	}
 
-	// Enter must not trigger the destructive confirmation.
+	// Enter with the focus in the body's force checkbox must not trigger the
+	// destructive confirmation nor close the dialog: the key is the toggle,
+	// never the confirm the destructive frame registers no shortcut for.
+	// The dialog opens with the focus on cancel — where Enter is the cancel
+	// click dialog_focus_test.go pins — so the click on the box moves it
+	// there first, ticking the answer on; Enter toggles it back off.
+	if err := h.ui.Click("Also delete uncommitted changes and untracked files"); err != nil {
+		t.Fatalf("click the force checkbox: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Also delete uncommitted changes and untracked files"); !ok || !box.Focused || !box.Checked {
+		t.Fatalf("force checkbox after its click = %+v found=%v, want focused and checked", box, ok)
+	}
 	h.ui.Key(0, ui.KeyEnter)
 	h.drain()
 	if !hasExactText(h.ui, "Remove Worktree") {
 		t.Fatalf("Enter closed or submitted the destructive remove dialog; texts=%q", h.ui.Texts())
 	}
 	assertNoRemoveAction("after Enter")
+	if worktreeUI(h.app).remForce {
+		// Enter's toggle off is what the box means now: the removal must
+		// never carry the force the ticked box stood for.
+		t.Fatal("the force answer stayed ticked although Enter toggles the focused box")
+	}
 
 	// While a write runs, the Confirm button is disabled.
 	h.queue.PauseWorkers()
