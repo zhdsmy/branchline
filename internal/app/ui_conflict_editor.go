@@ -76,6 +76,7 @@ type conflictEditorState struct {
 	resultDecorDark   bool
 	resultDecorValid  bool
 	resultBackgrounds []editor.LineBackground
+	resultBlocks      []editor.Block
 
 	// hunkList is the place of the merge view's conflict block list, which
 	// draws only the blocks in view.

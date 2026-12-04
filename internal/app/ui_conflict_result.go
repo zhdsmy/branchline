@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
@@ -10,9 +11,10 @@ import (
 )
 
 // The merge result is a code editor over the draft: the conflict blocks of
-// the draft carry their line washes. The draft string stays the bytes a save
-// writes; the editor is its view, synchronized in both directions through the
-// buffer's version.
+// the draft carry their line washes, and each block has an action bar above
+// its opening marker that resolves it in place. The draft string stays the
+// bytes a save writes; the editor is its view, synchronized in both
+// directions through the buffer's version.
 
 // resultEditorState returns the editor of the merge result, creating its
 // buffer from the draft on first use. The initial version 0 matches the zero
@@ -39,10 +41,10 @@ func (st *conflictEditorState) writeResultDraft(text string) {
 }
 
 // syncResultDraft folds edits of the result editor into the draft: when the
-// buffer's version moved since the last sync — typing or undo — the draft
-// becomes exactly the bytes the buffer holds, endings restored per line, so
-// a save writes what the editor shows. A frame whose version is unchanged
-// compares two numbers and allocates nothing.
+// buffer's version moved since the last sync — typing, undo, an action bar
+// edit — the draft becomes exactly the bytes the buffer holds, endings
+// restored per line, so a save writes what the editor shows. A frame whose
+// version is unchanged compares two numbers and allocates nothing.
 func (st *conflictEditorState) syncResultDraft() {
 	buf := st.resultEditor.Buffer
 	if buf == nil {
@@ -61,10 +63,91 @@ func (st *conflictEditorState) syncResultDraft() {
 	st.draft = b.String()
 }
 
-// resultDecorations recomputes the line washes of the draft's conflict
-// blocks when the buffer's version — or the theme's polarity, which picks
-// their colors — changed since they were computed. The parse is the draft's
-// own: manual edits move, split and drop the blocks exactly as it reads.
+// conflictResultHunkEdits returns the buffer edits resolving hunk hk to side
+// — "ours", "theirs" or "both" — as pure deletions of whole lines: the lines
+// the resolution keeps are the ones the conflict already carries, endings
+// untouched byte for byte, exactly as git.ApplyConflictHunk composes them.
+// startOf maps a line to its byte offset in the text the lines were counted
+// on, the end of the text past the last line. Applying the edits at once is
+// one step of the buffer's undo.
+func conflictResultHunkEdits(hk git.ConflictHunk, side string, startOf func(line int) int) []editor.Edit {
+	cut := func(first, last int) editor.Edit {
+		return editor.Edit{Start: startOf(first), End: startOf(last + 1)}
+	}
+	oursEnd := hk.Mid
+	if hk.BaseStart >= 0 {
+		oursEnd = hk.BaseStart
+	}
+	var cuts []editor.Edit
+	switch side {
+	case "ours":
+		// Delete the opening marker and everything from the base or
+		// separator marker through the closing one.
+		cuts = append(cuts, cut(hk.Start, hk.Start), cut(oursEnd, hk.End-1))
+	case "theirs":
+		// Delete the opening marker through the separator — the base section
+		// with it — and the closing marker.
+		cuts = append(cuts, cut(hk.Start, hk.Mid), cut(hk.End-1, hk.End-1))
+	case "both":
+		// Delete the marker lines only, keeping both sides' lines.
+		cuts = append(cuts, cut(hk.Start, hk.Start))
+		if hk.BaseStart >= 0 {
+			cuts = append(cuts, cut(hk.BaseStart, hk.Mid))
+		} else {
+			cuts = append(cuts, cut(hk.Mid, hk.Mid))
+		}
+		cuts = append(cuts, cut(hk.End-1, hk.End-1))
+	default:
+		return nil
+	}
+	out := cuts[:0]
+	for _, e := range cuts {
+		if e.End > e.Start {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// applyConflictResolution replaces the index-th conflict block of the
+// current draft with side through the buffer, one undoable step. The block
+// is parsed out of the draft as it is now — manual edits renumber the blocks
+// the same way — so the click resolves exactly the block the bar named when
+// it rendered. Nothing is written to the file: the edit is a manual edit of
+// the draft, dirtying it for Save & Mark Resolved.
+func (a *app) applyConflictResolution(st *conflictEditorState, index int, side string) {
+	st.syncResultDraft()
+	buf := st.resultEditor.Buffer
+	if buf == nil {
+		return
+	}
+	hunks := git.ParseConflictHunks(st.draft)
+	if index < 0 || index >= len(hunks) {
+		return
+	}
+	hk := hunks[index]
+	snap := buf.Snapshot()
+	count := snap.LineCount()
+	startOf := func(line int) int {
+		if line >= count {
+			return snap.Len()
+		}
+		return snap.LineStart(line)
+	}
+	edits := conflictResultHunkEdits(hk, side, startOf)
+	if len(edits) == 0 {
+		return
+	}
+	buf.Edit(edits...)
+	st.syncResultDraft()
+	st.userEditSynced()
+}
+
+// resultDecorations recomputes the line washes and the action bars of the
+// draft's conflict blocks when the buffer's version — or the theme's
+// polarity, which picks their colors — changed since they were computed.
+// The parse is the draft's own: manual edits move, split and drop the blocks
+// exactly as it reads.
 func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	buf := st.resultEditor.Buffer
 	if buf == nil {
@@ -103,12 +186,69 @@ func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	}
 	st.resultBackgrounds = backgrounds
 	st.resultEditor.LineBackgrounds = backgrounds
+
+	blocks := st.resultBlocks[:0]
+	for i, hk := range hunks {
+		n := i + 1
+		blocks = append(blocks, editor.Block{
+			Line:        hk.Start,
+			Above:       true,
+			Interactive: true,
+			Label:       fmt.Sprintf("Conflict %d actions", n),
+			Height:      30,
+			Content:     a.conflictActionBarContent(st, n),
+		})
+	}
+	st.resultBlocks = blocks
+	st.resultEditor.SetBlocks(blocks)
+}
+
+// conflictActionBarContent builds the action bar of conflict block n —
+// 1-based, in the order the draft carries the blocks — with its three
+// resolution buttons. The buttons resolve the block through the buffer when
+// clicked, disabled while a write runs. KeepFocus keeps the typing in the
+// editor: the undo of the resolution is the editor's own.
+func (a *app) conflictActionBarContent(st *conflictEditorState, n int) func(c *ui.Context, e ui.Element, b editor.Block) {
+	return func(c *ui.Context, e ui.Element, b editor.Block) {
+		busy := a.session.Busy()
+		p := paletteForTheme(c.Theme())
+		e.FillWidth().Background(p.bg).Children(func() {
+			ui.Row(c.Key(fmt.Sprintf("conflict-block-actions-%d", n))).
+				Height(26).
+				FillWidth().
+				PaddingX(6).
+				Gap(6).
+				AlignItems(ui.Center).
+				Children(func() {
+					sides := []struct {
+						name  string
+						label string
+					}{
+						{"ours", fmt.Sprintf("Use Ours %d", n)},
+						{"theirs", fmt.Sprintf("Use Theirs %d", n)},
+						{"both", fmt.Sprintf("Use Both %d", n)},
+					}
+					for _, side := range sides {
+						side := side
+						btn := ui.Button(c.Key(fmt.Sprintf("conflict-block-action-%s-%d", side.name, n)), side.label).
+							Label(side.label).
+							FontSize(11).
+							Padding(2, 7).
+							Disabled(busy).
+							KeepFocus()
+						if btn.Clicked() && !busy {
+							a.applyConflictResolution(st, n-1, side.name)
+						}
+					}
+				})
+		})
+	}
 }
 
 // conflictResultEditor renders the editable merge result: a code editor over
 // the draft, byte for byte what a save writes. The draft synchronizes back
-// right after the editor builds so the edits of this very frame — typing or
-// undo — are in it before the frame ends.
+// right after the editor builds so the edits of this very frame — typing,
+// undo, an action bar click — are in it before the frame ends.
 func (a *app) conflictResultEditor(c *ui.Context, st *conflictEditorState, p palette) {
 	ui.Column(c.Key("conflict-result-pane")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Padding(8, 10, 10, 10).Gap(6).Children(func() {
 		ui.Text(c, "Result").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(0)

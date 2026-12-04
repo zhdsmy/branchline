@@ -63,6 +63,22 @@ func twoHunkEOLMergeFixture(t *testing.T, repo *gitRepoFixture, eol string, mixe
 	}
 }
 
+// resolveExpected computes the bytes resolving every conflict block of raw
+// with side produces, resolving the last block first so the indices of the
+// earlier ones stand, the same bytes git.ApplyConflictHunk composes.
+func resolveExpected(t *testing.T, raw string, side string) string {
+	t.Helper()
+	text := raw
+	for n := git.CountConflictHunks(text); n > 0; n-- {
+		applied, ok := git.ApplyConflictHunk(text, n-1, side)
+		if !ok {
+			t.Fatalf("ApplyConflictHunk(%d, %q) refused", n-1, side)
+		}
+		text = applied
+	}
+	return text
+}
+
 // saveAndAssertBytes clicks through Save & Mark Resolved and compares the
 // working-tree file byte for byte with want, checking the unmerged entries
 // are gone.
@@ -94,9 +110,37 @@ func conflictResultBytes(t *testing.T, h *testHarness) string {
 	return buf.String()
 }
 
-// TestConflictResultEditorByteFidelityLF loads an LF conflict without
-// touching the editor: the draft the save writes is byte for byte the
-// conflict the merge left in the worktree.
+// resolveBothBlocks clicks the action bar button of both blocks, the second
+// block first so the first block's number stands: after the resolution the
+// remaining block is renumbered to 1.
+func resolveBothBlocks(t *testing.T, h *testHarness, side string) {
+	t.Helper()
+	revealConflictHunk(t, h, 2)
+	mustClick(t, h, side+" 2")
+	h.ui.Frame()
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, side+" 1")
+	h.ui.Frame()
+}
+
+// revealConflictHunk scrolls the result editor so the action bar of the
+// draft's n-th conflict block — 1-based — is on screen for the click. The
+// bar sits above the block's opening marker, so the caret line centers it.
+func revealConflictHunk(t *testing.T, h *testHarness, n int) {
+	t.Helper()
+	st := editorState(t, h)
+	hunks := git.ParseConflictHunks(st.draft)
+	if n < 1 || n > len(hunks) {
+		t.Fatalf("reveal: draft carries %d blocks, want block %d", len(hunks), n)
+	}
+	st.resultEditor.GoTo(editor.Pos{Line: hunks[n-1].Start, Col: 0})
+	h.ui.Frame()
+}
+
+// TestConflictResultEditorByteFidelityLF resolves both blocks of an LF
+// conflict through the action bars and saves: the bytes on disk are byte for
+// byte what git.ApplyConflictHunk composes of the raw conflict, and the
+// untouched load already carried the raw bytes exactly.
 func TestConflictResultEditorByteFidelityLF(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-bytes-lf")
 	twoHunkEOLMergeFixture(t, repo, "\n", false)
@@ -105,6 +149,7 @@ func TestConflictResultEditorByteFidelityLF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture: read conflicted f.txt: %v", err)
 	}
+	want := resolveExpected(t, string(raw), "ours")
 
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
@@ -117,10 +162,14 @@ func TestConflictResultEditorByteFidelityLF(t *testing.T) {
 	if got := conflictResultBytes(t, h); got != string(raw) {
 		t.Fatalf("editor buffer does not round-trip the raw bytes:\ngot  %q\nwant %q", got, raw)
 	}
+
+	resolveBothBlocks(t, h, "Use Ours")
+	saveAndAssertBytes(t, h, repo, want)
 }
 
-// TestConflictResultEditorByteFidelityCRLF is the CRLF load: the buffer
-// remembers the carriage returns of every line and writes them back exactly.
+// TestConflictResultEditorByteFidelityCRLF is the CRLF run: a replacement of
+// the whole text would lose the carriage returns, so only deletion edits of
+// the blocks' own lines can reproduce them.
 func TestConflictResultEditorByteFidelityCRLF(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-bytes-crlf")
 	twoHunkEOLMergeFixture(t, repo, "\r\n", false)
@@ -132,6 +181,7 @@ func TestConflictResultEditorByteFidelityCRLF(t *testing.T) {
 	if !bytes.Contains(raw, []byte("\r\n")) {
 		t.Fatalf("fixture: conflict file carries no CRLF: %q", raw)
 	}
+	want := resolveExpected(t, string(raw), "theirs")
 
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
@@ -139,11 +189,14 @@ func TestConflictResultEditorByteFidelityCRLF(t *testing.T) {
 	if got := conflictResultBytes(t, h); got != string(raw) {
 		t.Fatalf("editor buffer does not round-trip the CRLF bytes:\ngot  %q\nwant %q", got, raw)
 	}
+
+	resolveBothBlocks(t, h, "Use Theirs")
+	saveAndAssertBytes(t, h, repo, want)
 }
 
-// TestConflictResultEditorByteFidelityMixed is the mixed-endings load: git
-// writes the markers in one ending while the sides keep the other, and the
-// buffer holds each line's own.
+// TestConflictResultEditorByteFidelityMixed is the mixed-endings run: git
+// writes the markers in LF while the side content keeps its CRLF, so an edit
+// inferring endings from either side of the file corrupts the other.
 func TestConflictResultEditorByteFidelityMixed(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-bytes-mixed")
 	twoHunkEOLMergeFixture(t, repo, "\n", true)
@@ -166,6 +219,7 @@ func TestConflictResultEditorByteFidelityMixed(t *testing.T) {
 	if !loneLF || !crlf {
 		t.Fatalf("fixture: conflict file is not mixed-endings: %q", raw)
 	}
+	want := resolveExpected(t, string(raw), "both")
 
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
@@ -173,10 +227,14 @@ func TestConflictResultEditorByteFidelityMixed(t *testing.T) {
 	if got := conflictResultBytes(t, h); got != string(raw) {
 		t.Fatalf("editor buffer does not round-trip the mixed bytes:\ngot  %q\nwant %q", got, raw)
 	}
+
+	resolveBothBlocks(t, h, "Use Both")
+	saveAndAssertBytes(t, h, repo, want)
 }
 
-// TestConflictResultEditorByteFidelityNoEOL is the no-trailing-newline load:
-// the file ends in the closing marker's content without a line break.
+// TestConflictResultEditorByteFidelityNoEOL is the no-trailing-newline run:
+// the last line of the file is the closing marker's content, ending without
+// a line break.
 func TestConflictResultEditorByteFidelityNoEOL(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-bytes-noeol")
 	twoHunkEOLMergeFixture(t, repo, "", false)
@@ -188,6 +246,7 @@ func TestConflictResultEditorByteFidelityNoEOL(t *testing.T) {
 	if len(raw) == 0 || raw[len(raw)-1] == '\n' {
 		t.Fatalf("fixture: conflict file ends in a newline: %q", raw)
 	}
+	want := resolveExpected(t, string(raw), "ours")
 
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
@@ -195,6 +254,9 @@ func TestConflictResultEditorByteFidelityNoEOL(t *testing.T) {
 	if got := conflictResultBytes(t, h); got != string(raw) {
 		t.Fatalf("editor buffer does not round-trip the no-EOL bytes:\ngot  %q\nwant %q", got, raw)
 	}
+
+	resolveBothBlocks(t, h, "Use Ours")
+	saveAndAssertBytes(t, h, repo, want)
 }
 
 // TestConflictResultEditorToolbarBytesUnaffected composes the resolution with
@@ -318,3 +380,351 @@ func gitHunkText(text string, index int) string {
 	return b.String()
 }
 
+// TestConflictResultEditorActionButtons exercises each action bar button on
+// the second block only: the first block keeps its markers and lines byte for
+// byte, and the draft outside it matches git.ApplyConflictHunk of index 1.
+func TestConflictResultEditorActionButtons(t *testing.T) {
+	for _, side := range []struct {
+		name   string
+		button string
+	}{
+		{"ours", "Use Ours 2"},
+		{"theirs", "Use Theirs 2"},
+		{"both", "Use Both 2"},
+	} {
+		t.Run(side.name, func(t *testing.T) {
+			repo := newGitRepo(t, "ceditor-actions-"+side.name)
+			twoHunkMergeFixture(t, repo)
+
+			raw, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
+			if err != nil {
+				t.Fatalf("fixture: read conflicted f.txt: %v", err)
+			}
+			want, ok := git.ApplyConflictHunk(string(raw), 1, side.name)
+			if !ok {
+				t.Fatalf("fixture: ApplyConflictHunk(1, %q) refused", side.name)
+			}
+
+			h := openConflictedMerge(t, repo)
+			selectConflictRow(t, h, "f.txt")
+			openMergeHunks(t, h)
+
+			revealConflictHunk(t, h, 2)
+			mustClick(t, h, side.button)
+			h.ui.Frame()
+			st := editorState(t, h)
+			if st.draft != want {
+				t.Fatalf("draft after %s:\ngot  %q\nwant %q", side.button, st.draft, want)
+			}
+			if !st.draftDirty {
+				t.Fatalf("%s did not count as a manual edit", side.button)
+			}
+			// The first block is untouched: one conflict remains, and the
+			// action bar it carried is renumbered — no block 2 exists anymore.
+			if git.CountConflictHunks(st.draft) != 1 {
+				t.Fatalf("draft carries %d blocks after %s, want 1", git.CountConflictHunks(st.draft), side.button)
+			}
+			revealConflictHunk(t, h, 1)
+			if _, ok := h.ui.AccessByRole(ui.RoleButton, "Use Ours 2"); ok {
+				t.Fatalf("stale block-2 button survived %s", side.button)
+			}
+			if _, ok := h.ui.AccessByRole(ui.RoleButton, "Use Ours 1"); !ok {
+				t.Fatal("remaining block not renumbered to 1")
+			}
+			if btn := saveButton(t, h); !btn.Disabled {
+				t.Fatalf("save enabled with the first block unresolved after %s", side.button)
+			}
+		})
+	}
+}
+
+// TestConflictResultEditorActionAfterManualEdit numbers the action bars by
+// the draft's own blocks, not by the inspection's: typing the first block
+// away renumbers the second one to 1, and its bar resolves exactly it.
+func TestConflictResultEditorActionAfterManualEdit(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-action-manual")
+	twoHunkMergeFixture(t, repo)
+
+	raw, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
+	if err != nil {
+		t.Fatalf("fixture: read conflicted f.txt: %v", err)
+	}
+	// The hand edit drops the first block entirely: what the draft keeps is
+	// the second block alone, now its first. Resolving it to ours is
+	// ApplyConflictHunk of the hand-edited draft at index 0.
+	edited := "resolved one\nresolved two\nresolved three\n" + gitHunkText(string(raw), 1)
+	want, ok := git.ApplyConflictHunk(edited, 0, "ours")
+	if !ok {
+		t.Fatal("fixture: apply ours on the hand-edited draft refused")
+	}
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	mustClick(t, h, "Conflict result")
+	h.ui.Command("selectAll")
+	h.ui.Type(edited)
+	h.ui.Frame()
+	st := editorState(t, h)
+	if git.CountConflictHunks(st.draft) != 1 {
+		t.Fatalf("hand-edited draft carries %d blocks, want 1", git.CountConflictHunks(st.draft))
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Use Ours 2"); ok {
+		t.Fatal("stale block-2 button survived the renumbering hand edit")
+	}
+
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Ours 1")
+	h.ui.Frame()
+	st = editorState(t, h)
+	if st.draft != want {
+		t.Fatalf("draft after Use Ours 1 of the renumbered block:\ngot  %q\nwant %q", st.draft, want)
+	}
+	if git.HasConflictMarkers(st.draft) {
+		t.Fatalf("markers survived the resolution of the only block: %q", st.draft)
+	}
+	if btn := saveButton(t, h); btn.Disabled {
+		t.Fatal("save disabled after resolving the renumbered block")
+	}
+}
+
+// TestConflictResultEditorActionUndo resolves a block through its action bar
+// and takes it back with the editor's undo: the raw conflict returns byte for
+// byte in one step.
+func TestConflictResultEditorActionUndo(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-action-undo")
+	twoHunkMergeFixture(t, repo)
+
+	raw, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
+	if err != nil {
+		t.Fatalf("fixture: read conflicted f.txt: %v", err)
+	}
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	// Focus the editor, then resolve block 1: undo is the editor's own.
+	mustClick(t, h, "Conflict result")
+	h.ui.Frame()
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Both 1")
+	h.ui.Frame()
+	st := editorState(t, h)
+	if git.CountConflictHunks(st.draft) != 1 {
+		t.Fatalf("Use Both 1 left %d blocks, want 1", git.CountConflictHunks(st.draft))
+	}
+
+	h.ui.Command("undo")
+	h.ui.Frame()
+	st = editorState(t, h)
+	if st.draft != string(raw) {
+		t.Fatalf("undo did not restore the raw conflict:\ngot  %q\nwant %q", st.draft, raw)
+	}
+	if git.CountConflictHunks(st.draft) != 2 {
+		t.Fatalf("undo left %d blocks, want 2", git.CountConflictHunks(st.draft))
+	}
+	if got := conflictResultBytes(t, h); got != string(raw) {
+		t.Fatalf("undo bytes do not round-trip:\ngot  %q\nwant %q", got, raw)
+	}
+}
+
+// TestConflictResultEditorActionDisabledBusy disables the action bar buttons
+// while a write runs, exactly as the save of the same toolbar is.
+func TestConflictResultEditorActionDisabledBusy(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-action-busy")
+	twoHunkMergeFixture(t, repo)
+	repo.WriteFile("other.txt", "other\n")
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	revealConflictHunk(t, h, 1)
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Stage other.txt")
+	worker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if !h.app.session.Busy() {
+		h.queue.ReleaseWorker(worker)
+		h.drain()
+		t.Fatal("session not busy while the stage worker is held")
+	}
+	for _, label := range []string{"Use Ours 1", "Use Theirs 1", "Use Both 1"} {
+		if btn, ok := h.ui.AccessByRole(ui.RoleButton, label); !ok || !btn.Disabled {
+			t.Fatalf("busy action button %q = %+v found=%v, want present and disabled", label, btn, ok)
+		}
+	}
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(worker)
+	h.drain()
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Use Ours 1"); !ok || btn.Disabled {
+		t.Fatalf("action button after busy = %+v found=%v, want enabled", btn, ok)
+	}
+}
+
+// TestConflictResultEditorDraftSync checks the two directions of the draft
+// synchronization: the checkboxes' recomposed draft shows in the editor, and
+// typing into the editor lands in the draft and marks it dirty.
+func TestConflictResultEditorDraftSync(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-sync")
+	twoHunkMergeFixture(t, repo)
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	mustClick(t, h, "Ours 1")
+	h.ui.Frame()
+	st := editorState(t, h)
+	if got := conflictResultBytes(t, h); got != st.draft {
+		t.Fatalf("editor content diverged from the composed draft:\neditor %q\ndraft  %q", got, st.draft)
+	}
+
+	mustClick(t, h, "Conflict result")
+	h.ui.Command("selectAll")
+	h.ui.Type("hand written\n")
+	h.ui.Frame()
+	st = editorState(t, h)
+	if st.draft != "hand written\n" {
+		t.Fatalf("typed draft = %q, want hand written", st.draft)
+	}
+	if !st.draftDirty {
+		t.Fatal("typing did not mark the draft dirty")
+	}
+	if got := conflictResultBytes(t, h); got != st.draft {
+		t.Fatalf("editor content diverged after typing:\neditor %q\ndraft  %q", got, st.draft)
+	}
+}
+
+// TestConflictResultEditorActionSaveEndToEnd resolves every block through
+// the action bars and saves: the conflict leaves the index and the committed
+// resolution is exactly what the editor held.
+func TestConflictResultEditorActionSaveEndToEnd(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-action-save")
+	twoHunkMergeFixture(t, repo)
+
+	raw, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
+	if err != nil {
+		t.Fatalf("fixture: read conflicted f.txt: %v", err)
+	}
+	first, ok := git.ApplyConflictHunk(string(raw), 1, "both")
+	if !ok {
+		t.Fatal("fixture: apply both on block 2 refused")
+	}
+	want, ok := git.ApplyConflictHunk(first, 0, "ours")
+	if !ok {
+		t.Fatal("fixture: apply ours on block 1 refused")
+	}
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+	if !h.ui.HasText("The result still contains conflict markers.") {
+		t.Fatalf("marker hint missing before resolution; texts=%q", h.ui.Texts())
+	}
+
+	revealConflictHunk(t, h, 2)
+	mustClick(t, h, "Use Both 2")
+	h.ui.Frame()
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Ours 1")
+	h.ui.Frame()
+	if h.ui.HasText("The result still contains conflict markers.") {
+		t.Fatalf("marker hint survived the last resolution; texts=%q", h.ui.Texts())
+	}
+	if btn := saveButton(t, h); btn.Disabled {
+		t.Fatal("save disabled with every block resolved")
+	}
+	saveAndAssertBytes(t, h, repo, want)
+	if status := repo.Git("status", "--porcelain"); !strings.HasPrefix(strings.TrimSpace(status), "M  f.txt") &&
+		!strings.Contains(status, "M  f.txt") {
+		t.Fatalf("f.txt not staged modified after the save: %q", status)
+	}
+}
+
+// --- SSH loopback ---
+
+// TestConflictResultEditorActionBarMergeLoopbackSSH runs the action bar and
+// the save over the wire: the remote working tree carries exactly the bytes
+// the resolution composed.
+func TestConflictResultEditorActionBarMergeLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	remoteTwoHunkConflictFixture(t, srv, repo.Path)
+
+	raw := srv.ReadFile(t, repo.Path, "m.txt")
+	first, ok := git.ApplyConflictHunk(string(raw), 1, "theirs")
+	if !ok {
+		t.Fatal("fixture: apply theirs on block 2 refused")
+	}
+	want, ok := git.ApplyConflictHunk(first, 0, "ours")
+	if !ok {
+		t.Fatal("fixture: apply ours on block 1 refused")
+	}
+
+	h := openSSHConflict(t, repo)
+	selectConflictRow(t, h, "m.txt")
+	openMergeHunks(t, h)
+
+	revealConflictHunk(t, h, 2)
+	mustClick(t, h, "Use Theirs 2")
+	h.ui.Frame()
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Ours 1")
+	h.ui.Frame()
+	if btn := saveButton(t, h); btn.Disabled {
+		t.Fatal("SSH save disabled with every block resolved")
+	}
+	mustClick(t, h, "Save and Mark Resolved")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("SSH save and mark resolved failed: %v", err)
+	}
+	if got := srv.ReadFile(t, repo.Path, "m.txt"); string(got) != want {
+		t.Fatalf("SSH m.txt after save:\ngot  %q\nwant %q", string(got), want)
+	}
+	if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); strings.TrimSpace(out) != "" {
+		t.Fatalf("SSH unmerged entries survived the save: %q", out)
+	}
+}
+
+// TestConflictResultEditorActionBarPickLoopbackSSH runs the same flow over
+// the cherry-pick conflict, where the operation banner is in progress.
+func TestConflictResultEditorActionBarPickLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	remoteTwoHunkPickConflictFixture(t, srv, repo.Path)
+
+	raw := srv.ReadFile(t, repo.Path, "m.txt")
+	first, ok := git.ApplyConflictHunk(string(raw), 1, "ours")
+	if !ok {
+		t.Fatal("fixture: apply ours on block 2 refused")
+	}
+	want, ok := git.ApplyConflictHunk(first, 0, "both")
+	if !ok {
+		t.Fatal("fixture: apply both on block 1 refused")
+	}
+
+	h := openSSHConflict(t, repo)
+	selectConflictRow(t, h, "m.txt")
+	openMergeHunks(t, h)
+
+	revealConflictHunk(t, h, 2)
+	mustClick(t, h, "Use Ours 2")
+	h.ui.Frame()
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Both 1")
+	h.ui.Frame()
+	mustClick(t, h, "Save and Mark Resolved")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("SSH save and mark resolved failed: %v", err)
+	}
+	if got := srv.ReadFile(t, repo.Path, "m.txt"); string(got) != want {
+		t.Fatalf("SSH m.txt after save:\ngot  %q\nwant %q", string(got), want)
+	}
+	if out := srv.RunGit(t, repo.Path, "ls-files", "-u"); strings.TrimSpace(out) != "" {
+		t.Fatalf("SSH unmerged entries survived the save: %q", out)
+	}
+}
