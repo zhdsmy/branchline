@@ -112,7 +112,7 @@ func TestFlowConfigNoKeys(t *testing.T) {
 // full name is the configured prefix ahead of the typed name.
 func TestFlowStartFeatureFromDevelop(t *testing.T) {
 	dir := flowFixtureRepo(t)
-	gitRun(t, dir, "checkout", "-q", "-b", "develop")
+	gitRun(t, dir, "checkout", "-q", "develop")
 	writeFile(t, dir, "dev.txt", "dev\n")
 	gitRun(t, dir, "add", "dev.txt")
 	gitRun(t, dir, "commit", "-q", "-m", "develop work")
