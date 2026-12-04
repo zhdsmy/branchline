@@ -26,16 +26,27 @@ const defaultGitHubHost = "https://github.com"
 // githubTokenUIState is the GitHub section of the Git settings page: the
 // input's draft, the busy flag of the keychain write in flight — which
 // disables both buttons — and the raw error of the last failed write.
-// errRevealed is the error text the page already scrolled into view: the
-// reveal fires once for an error as it appears or changes, and never again
-// while it stands, so scrolling away from it is never undone. Every field
-// is owned by the UI thread; the background write receives the token and
-// the store by capture only and publishes through post.
+// errSeq increments every time an error is recorded and errRevealedSeq tracks
+// the sequence already scrolled into view: the reveal fires once per recorded
+// error — including when the same validation error is triggered again after
+// scrolling away — and never again while it stands untouched. Every field is
+// owned by the UI thread; the background write receives the token and the
+// store by capture only and publishes through post.
 type githubTokenUIState struct {
-	draft       string
-	busy        bool
-	err         string
-	errRevealed string
+	draft          string
+	busy           bool
+	err            string
+	errSeq         uint64
+	errRevealedSeq uint64
+}
+
+// setErr records the section's error text and advances errSeq when non-empty
+// so the next render brings the error into view once.
+func (st *githubTokenUIState) setErr(msg string) {
+	st.err = msg
+	if msg != "" {
+		st.errSeq++
+	}
 }
 
 // githubTokenStateOf returns the app's GitHub token section state, creating
@@ -128,12 +139,12 @@ func (a *app) saveGitHubToken() {
 	}
 	token, problem := trimmedGitHubToken(st.draft)
 	if token == "" {
-		st.err = problem
+		st.setErr(problem)
 		return
 	}
 	secrets := a.secrets
 	st.busy = true
-	st.err = ""
+	st.setErr("")
 	a.githubTokenGen++
 	gen := a.githubTokenGen
 	a.spawn(func() {
@@ -147,11 +158,11 @@ func (a *app) saveGitHubToken() {
 				defer a.settingsWin.Invalidate()
 			}
 			if err != nil {
-				st.err = "Could not save the token to the keychain: " + git.RedactText(err.Error())
+				st.setErr("Could not save the token to the keychain: " + git.RedactText(err.Error()))
 				return
 			}
 			if err := a.setGitHubTokenMarker(true); err != nil {
-				st.err = git.RedactText(err.Error())
+				st.setErr(git.RedactText(err.Error()))
 				return
 			}
 			a.githubToken = token
@@ -170,7 +181,7 @@ func (a *app) removeGitHubToken() {
 	}
 	secrets := a.secrets
 	st.busy = true
-	st.err = ""
+	st.setErr("")
 	a.githubTokenGen++
 	gen := a.githubTokenGen
 	a.spawn(func() {
@@ -184,11 +195,11 @@ func (a *app) removeGitHubToken() {
 				defer a.settingsWin.Invalidate()
 			}
 			if err != nil {
-				st.err = "Could not remove the token from the keychain: " + git.RedactText(err.Error())
+				st.setErr("Could not remove the token from the keychain: " + git.RedactText(err.Error()))
 				return
 			}
 			if err := a.setGitHubTokenMarker(false); err != nil {
-				st.err = git.RedactText(err.Error())
+				st.setErr(git.RedactText(err.Error()))
 				return
 			}
 			a.githubToken = ""
@@ -232,17 +243,18 @@ func (a *app) githubTokenSection(c *ui.Context, p palette) {
 	}
 	if st.err != "" {
 		errText := ui.Text(c.Key("github-token-error"), st.err).FontSize(11.5).TextColor(p.danger).MaxWidth(400)
-		if st.err != st.errRevealed {
+		if st.errSeq != st.errRevealedSeq {
 			// The section sits at the bottom of the page's scroll container,
 			// so an error appearing under the buttons is out of view at the
 			// window's default size — the validation error of a click as much
 			// as the failure the background write reports later. Bring it in
-			// once, as it arrives: the user scrolling away afterwards scrolls
-			// away for good, because an unchanged error never asks again.
+			// once each time an error is recorded: the user scrolling away
+			// afterwards scrolls away for good, while triggering an error
+			// again brings it back into view.
 			errText.ScrollIntoView()
-			st.errRevealed = st.err
+			st.errRevealedSeq = st.errSeq
 		}
 	} else {
-		st.errRevealed = ""
+		st.errRevealedSeq = st.errSeq
 	}
 }

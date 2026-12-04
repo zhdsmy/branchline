@@ -99,7 +99,7 @@ func TestRebaseInteractiveRowAlignmentAuthorColumn(t *testing.T) {
 		}
 	}
 
-	// The button still opens the message editor of its row.
+	// The button still opens and closes the message editor of its row.
 	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
 		t.Fatalf("click Edit Message of the drafted reword row: %v; texts=%q", err, h.ui.Texts())
 	}
@@ -110,6 +110,16 @@ func TestRebaseInteractiveRowAlignmentAuthorColumn(t *testing.T) {
 	}
 	if !hasExactText(h.ui, "Message for "+irShort(hashes[2])) {
 		t.Fatalf("editor title missing; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
+		t.Fatalf("click Edit Message again to close editor: %v; texts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if ms.editingHash != "" {
+		t.Fatalf("editor target after second Edit Message click = %q, want closed", ms.editingHash)
+	}
+	if hasExactText(h.ui, "Message for "+irShort(hashes[2])) {
+		t.Fatalf("editor title still shown after second Edit Message click; texts=%q", h.ui.Texts())
 	}
 	if err := h.ui.Click("Cancel"); err != nil {
 		t.Fatalf("click Cancel: %v", err)

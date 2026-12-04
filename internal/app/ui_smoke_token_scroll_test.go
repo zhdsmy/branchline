@@ -215,3 +215,77 @@ func TestGitHubTokenErrorScrolledIntoView(t *testing.T) {
 		}
 	}
 }
+
+// Clicking Save Token again with the same invalid draft after scrolling the
+// error out of view brings the error back into view even though no empty-error
+// frame occurred in between, and scrolling away again still stays away.
+func TestGitHubTokenRepeatedErrorRescrollsIntoView(t *testing.T) {
+	h := newTestApp(t)
+	h.app.secrets = newFakeSecretStore()
+	h.app.githubHostURL = "https://github.com"
+	h.app.loadGitHubToken()
+	h.drain()
+
+	installSettingsHooks(h)
+	h.ui.Key(ui.Cmd, ui.KeyComma)
+	h.ui.Frame()
+	tt := ui.NewTester(h.app.settingsView, 560, 420)
+	tt.Frame()
+	clickSettingsTab(t, tt, "Git")
+	drainSettings(t, h, tt)
+
+	scrollSettingsToBottom(t, tt)
+	typeInSettingsField(t, tt, "GitHub personal access token", "ghp_0000 00000000000000000000000000000000")
+
+	if err := tt.Click("Save Token"); err != nil {
+		t.Fatalf("first click Save Token: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	errInfo, ok := accessByTextPrefix(tt, "The token cannot contain spaces or line breaks.")
+	if !ok || !settingsNodeVisible(t, tt, errInfo) {
+		t.Fatalf("validation error not visible after first click: ok=%v info=%+v", ok, errInfo)
+	}
+
+	// Scroll up just enough that the error drops below the scroll viewport
+	// while Save Token stays clickable near the bottom edge.
+	scrolledAway := false
+	for i := 0; i < 20; i++ {
+		tt.Scroll(280, 210, 0, -10)
+		tt.Frame()
+		cur, found := accessByTextPrefix(tt, "The token cannot contain spaces or line breaks.")
+		if !found {
+			t.Fatalf("validation error vanished during scroll step %d; texts=%q", i, tt.Texts())
+		}
+		if !settingsNodeVisible(t, tt, cur) {
+			scrolledAway = true
+			break
+		}
+	}
+	if !scrolledAway {
+		t.Fatal("could not scroll validation error out of viewport while keeping Save Token reachable")
+	}
+
+	// Clicking Save Token a second time records the same error message again
+	// with no empty-error frame in between; the error must return to view.
+	if err := tt.Click("Save Token"); err != nil {
+		t.Fatalf("second click Save Token: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	errInfo, ok = accessByTextPrefix(tt, "The token cannot contain spaces or line breaks.")
+	if !ok || !settingsNodeVisible(t, tt, errInfo) {
+		t.Fatalf("repeated validation error did not scroll back into view: ok=%v info=%+v", ok, errInfo)
+	}
+
+	// Scrolling away after the second reveal is still respected across frames.
+	scrollSettingsToTop(t, tt)
+	for i := 0; i < 3; i++ {
+		tt.Frame()
+		cur, found := accessByTextPrefix(tt, "The token cannot contain spaces or line breaks.")
+		if !found {
+			t.Fatalf("validation error text vanished after second scroll away; texts=%q", tt.Texts())
+		}
+		if settingsNodeVisible(t, tt, cur) {
+			t.Fatalf("frame %d pulled the repeated validation error back into view", i)
+		}
+	}
+}

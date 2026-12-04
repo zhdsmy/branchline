@@ -35,6 +35,13 @@ var pickLocalFolderFn = func(parent *mygo.Window) (string, error) {
 	return paths[0], nil
 }
 
+const (
+	repoRowHeightSingle float32 = 30
+	repoRowHeightDouble float32 = 44
+	repoListRowGap      float32 = 2
+	repoListMaxHeight   float32 = 300
+)
+
 // reposUIState is the repository switcher's UI state of one app instance:
 // the popup flag, the Add SSH form draft with its connection-check generation,
 // the not-a-git-repository notice and the remove failure notice. The popup's
@@ -43,7 +50,10 @@ var pickLocalFolderFn = func(parent *mygo.Window) (string, error) {
 // zero value can never match, and repoList keeps the virtual list's place.
 // reposNameCounts is the census of the row names taken with the same copy —
 // rows whose name another repository shares carry their location so the rows
-// can be told apart — computed once per list change, never per frame.
+// can be told apart — and reposListHeight is the exact clamped height of all
+// cached rows so the virtual list opens at its real height on its first frame
+// instead of clipping two-line rows against the default row height estimate;
+// both are computed once per list change, never per frame.
 type reposUIState struct {
 	popupOpen bool
 
@@ -102,6 +112,7 @@ type reposUIState struct {
 	reposCache      []store.Repo
 	reposCacheRev   uint64
 	reposNameCounts map[string]int
+	reposListHeight float32
 	repoList        ui.ListState
 }
 
@@ -133,6 +144,18 @@ func (a *app) repoSwitcher(c *ui.Context) {
 			counts[r.Name]++
 		}
 		st.reposNameCounts = counts
+		var listH float32
+		for i, r := range st.reposCache {
+			if i > 0 {
+				listH += repoListRowGap
+			}
+			if r.Kind == store.SSH || counts[r.Name] > 1 {
+				listH += repoRowHeightDouble
+			} else {
+				listH += repoRowHeightSingle
+			}
+		}
+		st.reposListHeight = min(listH, repoListMaxHeight)
 	}
 	repos := st.reposCache
 	title := "No Repository"
@@ -204,7 +227,7 @@ func (a *app) repoSwitcher(c *ui.Context) {
 				// rows coming and going around it keep its state.
 				st.repoList.Key = func(row int) any { return repos[row].ID }
 				ui.List(c.Key("repo-switcher-scroll"), &st.repoList, len(repos)).
-					MaxHeight(300).Gap(2).
+					Height(st.reposListHeight).Gap(repoListRowGap).
 					Rows(func(row ui.ListRow) {
 						repoRow(row.Context, a, repos[row.Index], st, p)
 					})
@@ -246,12 +269,12 @@ func repoRow(c *ui.Context, a *app, r store.Repo, st *reposUIState, p palette) {
 		label += " — " + r.Location()
 	}
 	ui.Row(c.Key("repo-row-" + r.ID)).Gap(2).AlignItems(ui.Center).Children(func() {
-		rowHeight := 30
+		rowHeight := repoRowHeightSingle
 		if r.Kind == store.SSH || duplicated {
-			rowHeight = 44
+			rowHeight = repoRowHeightDouble
 		}
 		b := ui.ButtonBase(c.Key("repo-open-" + r.ID)).
-			Height(float32(rowHeight)).
+			Height(rowHeight).
 			PaddingX(8).
 			Gap(8).
 			Radius(6).
