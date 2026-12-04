@@ -539,10 +539,15 @@ func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactive
 	short := irShort(row.hash)
 	ui.Row(c.Key("ir-row-" + row.hash)).Height(irRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
-		ui.Text(c, row.subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+		// The subject and its message button share one flexible stretch: the
+		// subject keeps growing into whatever the button leaves of it, so the
+		// button's presence never narrows the row's fixed columns and every
+		// row's author text starts at the same x.
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+			ui.Text(c, row.subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+			a.interactiveRebaseRowMessageButton(c, p, st, display, pos)
+		})
 		ui.Text(c, row.author).FontSize(11.5).TextColor(p.muted).SingleLine().Ellipsis("…").Width(96).Shrink(0)
-
-		a.interactiveRebaseRowMessageButton(c, p, st, display, pos)
 
 		upDisabled := pos == len(display)-1
 		a.interactiveRebaseMoveButton(c, p, st, row, "up", upDisabled)
