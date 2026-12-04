@@ -607,3 +607,117 @@ func TestDialogFocusBodyAutoFocusKeepsFocus(t *testing.T) {
 		}
 	})
 }
+
+// Pressing Space at open on a destructive dialog with a discard checkbox
+// activates the focused Cancel button instead of toggling the checkbox: the
+// dialog closes, the discard option stays unticked, and no git write runs.
+func TestDialogFocusDeinitSubmoduleSpaceCancels(t *testing.T) {
+	super, _ := newSubmoduleFixture(t, "df-deinit-space")
+	super.WriteFile("lib/dirty.txt", "dirty bytes\n")
+
+	h := newTestApp(t)
+	openSyncRepo(t, h, super.StoreRepo())
+	h.drain()
+
+	menu := openSubmoduleMenu(t, h, "lib")
+	if err := h.ui.ChooseMenuItem("Deinit Submodule…"); err != nil {
+		t.Fatalf("choose Deinit Submodule…: %v; menu=%q", err, menu)
+	}
+	h.drain()
+	h.ui.Frame()
+	requireDeinitDialog(t, h)
+
+	box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Also discard uncommitted changes and untracked files")
+	if !ok {
+		t.Fatalf("the discard checkbox missing; texts=%q", h.ui.Texts())
+	}
+	if box.Checked || box.Focused {
+		t.Fatalf("the discard checkbox at open = %+v, want unchecked and unfocused", box)
+	}
+	requireCancelFocused(t, h)
+
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+
+	requireDialogClosed(t, h, "the deinit confirmation")
+	if st := submoduleUI(h.app); st.deinitOpen || st.deinitDiscard {
+		t.Fatalf("deinit dialog state after Space = open:%v discard:%v, want both false", st.deinitOpen, st.deinitDiscard)
+	}
+	for _, e := range activityEntries(h) {
+		if strings.Contains(e.label, "Deinit submodule") {
+			t.Fatalf("Space ran the destructive write %q", e.label)
+		}
+		commands, _ := e.commands()
+		for _, cmd := range commands {
+			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
+				t.Fatalf("git submodule deinit ran although Space must cancel; entry %q commands %v", e.label, commands)
+			}
+		}
+	}
+	assertFileBytes(t, super, "lib/dirty.txt", "dirty bytes\n")
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("the cancel produced an action error: %v", err)
+	}
+}
+
+// A dialog that opens non-destructive and turns destructive mid-flight keeps
+// the keyboard focus on the control the user just interacted with instead of
+// jumping to Cancel. Opening Push starts non-destructive without focusing
+// Cancel; ticking Force push flips the dialog to destructive on a later
+// frame, and the focus stays on the Force checkbox so Space toggles it back
+// off rather than pressing Cancel.
+func TestDialogFocusPushMidFlightDestructiveKeepsFocus(t *testing.T) {
+	repo, bareDir, _ := aheadFixture(t, "df-push-midflight")
+	pushPeerCommit(t, bareDir, "main", "peer.txt", "peer\n", "peer diverging commit")
+	before := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main"))
+
+	h := newTestApp(t)
+	openSyncRepo(t, h, repo.StoreRepo())
+
+	openToolbarPushDialog(t, h)
+	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok {
+		t.Fatalf("Cancel missing at Push open; texts=%q", h.ui.Texts())
+	} else if cancel.Focused {
+		t.Fatal("Cancel took the focus at open of the non-destructive Push dialog")
+	}
+
+	if err := h.ui.Click("Force push (with lease)"); err != nil {
+		t.Fatalf("click Force push (with lease): %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Force Push"); !ok {
+		t.Fatalf("Confirm Force Push missing after ticking Force; texts=%q", h.ui.Texts())
+	} else if btn.Focused {
+		t.Fatal("the destructive Confirm Force Push button took the focus when Force was ticked")
+	}
+	if cancel, ok := h.ui.AccessByRole(ui.RoleButton, "Cancel"); !ok {
+		t.Fatalf("Cancel missing after ticking Force; texts=%q", h.ui.Texts())
+	} else if cancel.Focused {
+		t.Fatal("Cancel stole the focus when Push turned destructive mid-flight")
+	}
+	box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Force push (with lease)")
+	if !ok || !box.Checked || !box.Focused {
+		t.Fatalf("Force push checkbox after click = %+v found=%v, want checked and focused; focus is on %s", box, ok, focusedElement(h.ui))
+	}
+
+	// Space acts on the still-focused checkbox rather than closing via Cancel.
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+
+	if !pushDialogUI(h.app).open || !h.app.dialogOpen {
+		t.Fatal("Space closed the Push dialog instead of unticking the focused Force checkbox")
+	}
+	box, ok = h.ui.AccessByRole(ui.RoleCheckBox, "Force push (with lease)")
+	if !ok || box.Checked || !box.Focused {
+		t.Fatalf("Force push checkbox after Space = %+v found=%v, want unchecked and focused; focus is on %s", box, ok, focusedElement(h.ui))
+	}
+	if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main")); got != before {
+		t.Fatalf("bare refs/heads/main = %q, want unchanged %q", got, before)
+	}
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("unexpected action error: %v", err)
+	}
+}

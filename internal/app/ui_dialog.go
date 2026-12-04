@@ -84,16 +84,17 @@ func destructiveButtonTheme(theme *ui.Theme) *ui.Theme {
 // and Enter there is the control's own — a focused checkbox or radio
 // toggles under it, the destructive frame registering no shortcut that
 // could stand between the key and the toggle — arming in passing the very
-// operation the dialog exists to gate. Focused on cancel, Enter and Space
-// are the cancel click: the dialog closes and nothing is armed, while Tab
-// still reaches the body's controls for the keyboard user choosing them
-// on purpose. One exception, and it is the caller's to declare: a body
-// taking the focus itself with an AutoFocus — a field the user must type
-// into before answering — keeps it, because the frame cannot tell the
-// body's focus grab apart from the default it is undoing: both are the
-// focus moving inside the body before the footer exists. Such a dialog
-// sets keepBodyFocus on its cancel action — one line, in the one place
-// that knows — and every other dialog passes nothing.
+// operation the dialog exists to gate. AutoFocus acts only on the frame
+// cancel first appears, so a dialog turning destructive mid-flight keeps
+// the focus on the control the user just touched. Focused on cancel, Enter
+// and Space are the cancel click: the dialog closes and nothing is armed,
+// while Tab still reaches the body's controls for the keyboard user
+// choosing them on purpose. One exception, and it is the caller's to
+// declare: a body taking the focus itself with an AutoFocus — a field the
+// user must type into before answering — keeps it, because the frame
+// cannot observe during build whether a body control claimed the focus.
+// Such a dialog sets keepBodyFocus on its cancel action — one line, in the
+// one place that knows — and every other dialog passes nothing.
 //
 // A primary action with no key is a dialog with one button, the cancel's:
 // the footer draws it alone, the frame autofocuses it itself so Enter and
