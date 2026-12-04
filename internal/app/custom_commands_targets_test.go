@@ -211,8 +211,11 @@ func TestCustomCommandStashMovedRefuses(t *testing.T) {
 	repo := setupStashRepo(t, "cc-stash-moved")
 
 	h := newTestApp(t)
+	// The file carries the sha placeholder: the one value that differs
+	// between the captured entry and the one shifted into its place, so the
+	// file's content tells the right entry's run from the wrong one's.
 	seedCommands(t, h,
-		store.CustomCommand{Name: "Write stash file", Command: `printf '%s' "${stash}" > out-stash-moved.txt`, Kind: "bash", Target: "stash"},
+		store.CustomCommand{Name: "Write stash file", Command: `printf '%s' "${sha}" > out-stash-moved.txt`, Kind: "bash", Target: "stash"},
 	)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
