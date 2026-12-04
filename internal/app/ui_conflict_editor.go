@@ -70,8 +70,12 @@ type conflictEditorState struct {
 	// key the cached line washes and action bars, recomputed when the text
 	// or the theme's polarity changes; resultBackgrounds and resultBlocks
 	// reuse their backing memory between those recomputations.
-	resultEditor    editor.State
-	resultEditorVer uint64
+	resultEditor      editor.State
+	resultEditorVer   uint64
+	resultDecorVer    uint64
+	resultDecorDark   bool
+	resultDecorValid  bool
+	resultBackgrounds []editor.LineBackground
 
 	// hunkList is the place of the merge view's conflict block list, which
 	// draws only the blocks in view.

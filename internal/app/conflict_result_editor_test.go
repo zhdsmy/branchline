@@ -4,8 +4,12 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
@@ -226,3 +230,91 @@ func TestConflictResultEditorToolbarBytesUnaffected(t *testing.T) {
 	}
 	saveAndAssertBytes(t, h, repo, want)
 }
+
+// TestConflictResultEditorBlockColors checks the line washes the draft's
+// conflict blocks carry: ours, the diff3 base, theirs and the marker lines,
+// recomputed against the draft's own parse — typing one block away drops its
+// colors and renumbers nothing.
+func TestConflictResultEditorBlockColors(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-colors")
+	twoHunkDiff3MergeFixture(t, repo)
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	st := editorState(t, h)
+	p := paletteForTheme(nil)
+	hunks := git.ParseConflictHunks(st.draft)
+	if len(hunks) != 2 {
+		t.Fatalf("draft parse = %d hunks, want 2", len(hunks))
+	}
+	var want []editor.LineBackground
+	for _, hk := range hunks {
+		want = append(want, expectedWashLines(hk, p)...)
+	}
+	if got := st.resultEditor.LineBackgrounds; !slices.Equal(got, want) {
+		t.Fatalf("line backgrounds:\ngot  %+v\nwant %+v", got, want)
+	}
+
+	// Typing the first block's markers away drops exactly its colors.
+	mustClick(t, h, "Conflict result")
+	h.ui.Command("selectAll")
+	h.ui.Type("resolved one\n" + gitHunkText(st.draft, 1))
+	h.ui.Frame()
+	st = editorState(t, h)
+	remaining := git.ParseConflictHunks(st.draft)
+	if len(remaining) != 1 {
+		t.Fatalf("draft after manual edit = %d hunks, want 1", len(remaining))
+	}
+	wantAfter := expectedWashLines(remaining[0], p)
+	if got := st.resultEditor.LineBackgrounds; !slices.Equal(got, wantAfter) {
+		t.Fatalf("line backgrounds after manual edit:\ngot  %+v\nwant %+v", got, wantAfter)
+	}
+}
+
+// expectedWashLines is the line washes a conflict block must carry in the
+// light palette: the marker lines, ours, the diff3 base and theirs, in the
+// order the editor paints them.
+func expectedWashLines(hk git.ConflictHunk, p palette) []editor.LineBackground {
+	line := func(first, last int, color ui.Color) editor.LineBackground {
+		return editor.LineBackground{First: first, Last: last, Color: color}
+	}
+	var out []editor.LineBackground
+	out = append(out, line(hk.Start, hk.Start, p.conflictMarker))
+	oursEnd := hk.Mid
+	if hk.BaseStart >= 0 {
+		oursEnd = hk.BaseStart
+	}
+	if hk.Start+1 <= oursEnd-1 {
+		out = append(out, line(hk.Start+1, oursEnd-1, p.conflictOurs))
+	}
+	if hk.BaseStart >= 0 {
+		out = append(out, line(hk.BaseStart, hk.BaseStart, p.conflictMarker))
+		if hk.BaseStart+1 <= hk.Mid-1 {
+			out = append(out, line(hk.BaseStart+1, hk.Mid-1, p.conflictBase))
+		}
+	}
+	out = append(out, line(hk.Mid, hk.Mid, p.conflictMarker))
+	if hk.Mid+1 <= hk.End-2 {
+		out = append(out, line(hk.Mid+1, hk.End-2, p.conflictTheirs))
+	}
+	out = append(out, line(hk.End-1, hk.End-1, p.conflictMarker))
+	return out
+}
+
+// gitHunkText rewrites text to the conflict hunk index alone: every line but
+// the block's dropped, so a draft typed from it carries exactly that block.
+func gitHunkText(text string, index int) string {
+	hunks := git.ParseConflictHunks(text)
+	if index < 0 || index >= len(hunks) {
+		return ""
+	}
+	lines := strings.SplitAfter(text, "\n")
+	var b strings.Builder
+	for i := hunks[index].Start; i < hunks[index].End && i < len(lines); i++ {
+		b.WriteString(lines[i])
+	}
+	return b.String()
+}
+

@@ -5,11 +5,14 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
+
+	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// The merge result is a code editor over the draft. The draft string stays
-// the bytes a save writes; the editor is its view, synchronized in both
-// directions through the buffer's version.
+// The merge result is a code editor over the draft: the conflict blocks of
+// the draft carry their line washes. The draft string stays the bytes a save
+// writes; the editor is its view, synchronized in both directions through the
+// buffer's version.
 
 // resultEditorState returns the editor of the merge result, creating its
 // buffer from the draft on first use. The initial version 0 matches the zero
@@ -36,10 +39,10 @@ func (st *conflictEditorState) writeResultDraft(text string) {
 }
 
 // syncResultDraft folds edits of the result editor into the draft: when the
-// buffer's version moved since the last sync — typing, undo, an action bar
-// edit — the draft becomes exactly the bytes the buffer holds, endings
-// restored per line, so a save writes what the editor shows. A frame whose
-// version is unchanged compares two numbers and allocates nothing.
+// buffer's version moved since the last sync — typing or undo — the draft
+// becomes exactly the bytes the buffer holds, endings restored per line, so
+// a save writes what the editor shows. A frame whose version is unchanged
+// compares two numbers and allocates nothing.
 func (st *conflictEditorState) syncResultDraft() {
 	buf := st.resultEditor.Buffer
 	if buf == nil {
@@ -58,6 +61,50 @@ func (st *conflictEditorState) syncResultDraft() {
 	st.draft = b.String()
 }
 
+// resultDecorations recomputes the line washes of the draft's conflict
+// blocks when the buffer's version — or the theme's polarity, which picks
+// their colors — changed since they were computed. The parse is the draft's
+// own: manual edits move, split and drop the blocks exactly as it reads.
+func (a *app) resultDecorations(st *conflictEditorState, p palette) {
+	buf := st.resultEditor.Buffer
+	if buf == nil {
+		return
+	}
+	version := buf.Version()
+	if st.resultDecorValid && version == st.resultDecorVer && p.dark == st.resultDecorDark {
+		return
+	}
+	st.resultDecorValid = true
+	st.resultDecorVer = version
+	st.resultDecorDark = p.dark
+
+	hunks := git.ParseConflictHunks(st.draft)
+	backgrounds := st.resultBackgrounds[:0]
+	for _, hk := range hunks {
+		oursEnd := hk.Mid
+		if hk.BaseStart >= 0 {
+			oursEnd = hk.BaseStart
+		}
+		fill := func(first, last int, color ui.Color) {
+			if first > last || color.A == 0 {
+				return
+			}
+			backgrounds = append(backgrounds, editor.LineBackground{First: first, Last: last, Color: color})
+		}
+		fill(hk.Start, hk.Start, p.conflictMarker)
+		fill(hk.Start+1, oursEnd-1, p.conflictOurs)
+		if hk.BaseStart >= 0 {
+			fill(hk.BaseStart, hk.BaseStart, p.conflictMarker)
+			fill(hk.BaseStart+1, hk.Mid-1, p.conflictBase)
+		}
+		fill(hk.Mid, hk.Mid, p.conflictMarker)
+		fill(hk.Mid+1, hk.End-2, p.conflictTheirs)
+		fill(hk.End-1, hk.End-1, p.conflictMarker)
+	}
+	st.resultBackgrounds = backgrounds
+	st.resultEditor.LineBackgrounds = backgrounds
+}
+
 // conflictResultEditor renders the editable merge result: a code editor over
 // the draft, byte for byte what a save writes. The draft synchronizes back
 // right after the editor builds so the edits of this very frame — typing or
@@ -67,8 +114,10 @@ func (a *app) conflictResultEditor(c *ui.Context, st *conflictEditorState, p pal
 		ui.Text(c, "Result").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(0)
 		ed := st.resultEditorState()
 		// Input reaches the editor outside the frame build, so the buffer can
-		// already be ahead of the draft here: sync before the frame reads it.
+		// already be ahead of the draft here: sync before the decorations
+		// parse, or they would cache the stale text at the new version.
 		st.syncResultDraft()
+		a.resultDecorations(st, p)
 		ed.Font = ui.Font{Family: "monospace", Size: 12}
 		ed.LineNumbers = editor.LineNumbersOff
 		ed.NoFolding = true

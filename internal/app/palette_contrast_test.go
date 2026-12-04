@@ -130,6 +130,30 @@ func TestPaletteContrastTextOnRowWashes(t *testing.T) {
 	}
 }
 
+// The merge result's conflict washes — ours, theirs, the diff3 base and the
+// marker lines — keep the body text readable at WCAG AA once composited over
+// the editor background, in both themes.
+func TestPaletteContrastConflictResultWashes(t *testing.T) {
+	for theme, p := range palettes() {
+		var pairs []contrastPair
+		for _, wash := range []struct {
+			name string
+			over ui.Color
+		}{
+			{"conflict ours", p.conflictOurs},
+			{"conflict theirs", p.conflictTheirs},
+			{"conflict base", p.conflictBase},
+			{"conflict marker", p.conflictMarker},
+		} {
+			comp := overOp(wash.over, p.bg)
+			pairs = append(pairs,
+				contrastPair{"text on " + wash.name, p.text, comp, 4.6, "merge result conflict block lines (ui_conflict_result.go)"},
+			)
+		}
+		checkContrastPairs(t, theme, pairs)
+	}
+}
+
 // The accent works as text and icon color on every background, and white
 // button labels read on the accent and danger fills — the fills are their
 // own palette entries because in the dark theme no single shade can do
