@@ -24,6 +24,8 @@ import (
 // the order a script's prefix exports them.
 func customCommandTargetVars(target string) []string {
 	switch target {
+	case "repository":
+		return []string{"repo"}
 	case "commit":
 		return []string{"sha", "repo"}
 	case "branch":

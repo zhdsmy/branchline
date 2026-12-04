@@ -54,6 +54,7 @@ var commandTargetChoices = []struct {
 }{
 	{"Commit", "commit"},
 	{"Branch", "branch"},
+	{"Repository", "repository"},
 }
 
 // commandKindChoices are the kinds this step edits, in the pop-up's order,
@@ -119,10 +120,11 @@ func displayCommandKind(wire string) string {
 }
 
 // commandSupported reports whether this step can edit and run the command:
-// the Git and shell kinds against a commit or a branch, without a dialog of
-// their own, a repository scope or a Windows restriction. Commands read from
-// a hand-written settings file that fail any of these list as unsupported:
-// they can be deleted but not edited, and no menu offers them.
+// the Git and shell kinds against the repository, a commit or a branch,
+// without a dialog of their own, a repository scope or a Windows
+// restriction. Commands read from a hand-written settings file that fail any
+// of these list as unsupported: they can be deleted but not edited, and no
+// menu offers them.
 func commandSupported(cmd store.CustomCommand) bool {
 	if cmd.Shared {
 		return false
@@ -133,7 +135,7 @@ func commandSupported(cmd store.CustomCommand) bool {
 		return false
 	}
 	switch commandTargetOf(cmd.Target) {
-	case "commit", "branch":
+	case "repository", "commit", "branch":
 	default:
 		return false
 	}
@@ -175,7 +177,7 @@ func (a *app) settingsCommandsPage(c *ui.Context, p palette) {
 		}
 		ui.Column(c.Key("settings-commands")).FillWidth().Gap(10).Padding(0, 0, 8, 0).Children(func() {
 			if len(prefs.Commands) == 0 {
-				ui.Text(c, "No custom commands yet. Add one with Add Command… and run it from the context menu of a commit or a branch.").FontSize(12).TextColor(p.muted).MaxWidth(400)
+				ui.Text(c, "No custom commands yet. Add one with Add Command… and run it from the Repository menu or Quick Launch, or from the context menu of a commit or a branch.").FontSize(12).TextColor(p.muted).MaxWidth(400)
 			}
 			for i := range prefs.Commands {
 				a.commandRowView(c, p, i, prefs.Commands[i])

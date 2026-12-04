@@ -458,6 +458,13 @@ type Store struct {
 	// rolled-back save only costs the cache one extra copy. It is
 	// runtime-only: a store read back from disk starts at zero again.
 	reposRev uint64
+	// settingsRev advances on every write of the settings — SetSettings,
+	// SetDiffFont and SetDiffTabWidth are the only ones — saves that roll
+	// back included, so a reader caching the settings can tell they went
+	// stale without comparing or cloning them. Writes of anything else
+	// leave it alone: the settings did not change, so the cache is still
+	// fresh. It is runtime-only, as reposRev is.
+	settingsRev uint64
 }
 
 type file struct {
@@ -764,6 +771,26 @@ func (s *Store) Settings() Settings {
 	return s.settingsLocked()
 }
 
+// SettingsRev returns the revision of the settings, which every settings
+// write advances. Reading it copies nothing, so a view can ask every frame
+// and clone the settings only when the revision moved.
+func (s *Store) SettingsRev() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settingsRev
+}
+
+// CommandsWithRev returns the custom commands of the settings with the
+// revision they were copied at in the same lock, as ReposWithRev pairs the
+// repository list with its revision: a reader rebuilding a view of the
+// commands keys on the newer revision when a write lands between the cheap
+// revision read and this copy, so the next comparison reads the truth.
+func (s *Store) CommandsWithRev() ([]CustomCommand, uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return CloneCommands(s.data.Settings.Commands), s.settingsRev
+}
+
 func (s *Store) settingsLocked() Settings {
 	out := cloneSettings(s.data.Settings)
 	if !validDiffTabWidth(out.DiffTabWidth) {
@@ -831,6 +858,7 @@ func (s *Store) SetSettings(v Settings) error {
 	previous, saved := s.data.Settings, s.data.SettingsSaved
 	s.data.Settings = cloneSettings(v)
 	s.data.SettingsSaved = true
+	s.settingsRev++
 	if err := s.save(); err != nil {
 		s.data.Settings, s.data.SettingsSaved = previous, saved
 		return err
@@ -852,6 +880,7 @@ func (s *Store) SetDiffFont(font string, size float64) error {
 	s.data.Settings.DiffFont = strings.TrimSpace(font)
 	s.data.Settings.DiffFontSize = size
 	s.data.SettingsSaved = true
+	s.settingsRev++
 	if err := s.save(); err != nil {
 		s.data.Settings, s.data.SettingsSaved = previous, saved
 		return err
@@ -880,6 +909,7 @@ func (s *Store) SetDiffTabWidth(width int) error {
 	}
 	s.data.Settings.DiffTabWidth = width
 	s.data.SettingsSaved = true
+	s.settingsRev++
 	if err := s.save(); err != nil {
 		s.data.Settings, s.data.SettingsSaved = previous, saved
 		return err

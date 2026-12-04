@@ -349,7 +349,7 @@ func TestSettingsCustomCommandsUnsupportedPreserved(t *testing.T) {
 	unsupported := []store.CustomCommand{
 		{Name: "Process one", Command: "open .", Kind: "process", Target: "commit"},
 		{Name: "Web one", Command: "https://example.com/${sha}", Kind: "url", Target: "commit"},
-		{Name: "Repo one", Command: "status", Kind: "git", Target: "repository"},
+		{Name: "File one", Command: "status", Kind: "git", Target: "file"},
 		{Name: "Dialog one", Command: "log", Kind: "git", Target: "commit", UI: &store.CommandUI{Title: "Ask"}},
 		{Name: "Scoped one", Command: "log", Kind: "git", Target: "commit", Scope: "repository", Repo: "/tmp/x"},
 		{Name: "Windows one", Command: "log", Kind: "git", Target: "commit", OS: "windows"},

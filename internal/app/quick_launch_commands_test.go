@@ -76,7 +76,9 @@ var menuBarShapeSpec = []struct {
 		"19|normal||menu.repository.open-in-terminal|Open in Terminal|Ctrl+CmdOrCtrl+T",
 		"20|normal||menu.repository.open-in-editor|Open in Editor|",
 		"21|separator||||",
-		"22|normal||menu.repository.settings|Repository Settings…|",
+		"22|submenu||menu.repository.custom-commands|Custom Commands|",
+		"23|separator||||",
+		"24|normal||menu.repository.settings|Repository Settings…|",
 	}},
 }
 
@@ -261,11 +263,13 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 
 	// Every command row's shortcut matches the exact expected modifiers and
 	// key of the menu specification, and every non-accelerated item draws
-	// none. (Quick Launch… is no row.)
+	// none. (Quick Launch… is no row, and the Custom Commands submenu is no
+	// command-table entry — the palette lists the commands inside it under
+	// their own custom: IDs instead.)
 	specAccel := map[string]string{}
 	for _, group := range menuBarSpec {
 		for _, w := range group.items {
-			if w.id == menuIDQuickLaunch {
+			if w.id == menuIDQuickLaunch || w.id == menuIDCustomCommands {
 				continue
 			}
 			specAccel["cmd:"+w.id] = w.accel

@@ -95,6 +95,18 @@ type app struct {
 	dockMenuSink func(*mygo.Menu)
 	dockMenuRev  uint64
 
+	// menubarSink installs the rebuilt menu bar when the settings revision
+	// moves: in production it is mygo.App.SetMenu, assigned in Run once the
+	// app exists; tests substitute a recorder. nil means no rebuilds — the
+	// menu bar stays the one attached at startup — and the per-frame
+	// revision check skips entirely. menubarRev is the settings revision
+	// the installed bar was built at, advanced by one so the zero value
+	// can never match. menubarAppFn resolves the app the rebuilt bar's
+	// clicks act on, as the startup bar's getter does.
+	menubarSink  func(*mygo.Menu)
+	menubarRev   uint64
+	menubarAppFn func() *app
+
 	// secrets is the login keychain the GitHub token lives in. Nil turns the
 	// whole feature off: nothing is read or written, no credential is bound,
 	// and the settings section says the keychain is not available. The token
@@ -137,6 +149,7 @@ func newApp(s *store.Store) *app {
 		route:         route{page: pageChanges},
 		githubHostURL: defaultGitHubHost,
 	}
+	a.menubarAppFn = func() *app { return a }
 	a.session = newRepoSession(a.post, a.spawn, a.buildGitRepo)
 	a.openSettingsWindowFn = a.createSettingsWindow
 	a.openActivityWindowFn = a.createActivityWindow
@@ -360,6 +373,8 @@ func Run() error {
 		})
 		mainApp = a
 		a.dockMenuSink = mygo.App.Dock.SetMenu
+		a.menubarSink = mygo.App.SetMenu
+		a.menubarAppFn = func() *app { return mainApp }
 		mygo.App.OnQuit(a.closeSyncUI)
 		a.loadGitHubToken()
 		startAutoRefresh(a)

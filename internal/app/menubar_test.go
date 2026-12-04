@@ -179,6 +179,7 @@ var menuBarSpec = []struct {
 		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
 		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
 		{menuIDOpenInEditor, "Open in Editor", ""},
+		{menuIDCustomCommands, "Custom Commands", ""},
 		{menuIDRepoSettings, "Repository Settings…", ""},
 	}},
 	{menu: "Window", items: nil},
@@ -265,7 +266,7 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 			if it.Accelerator != w.accel {
 				t.Errorf("item %q accelerator = %q, want %q", w.id, it.Accelerator, w.accel)
 			}
-			if it.Click == nil {
+			if it.Click == nil && len(it.Submenu) == 0 {
 				t.Errorf("item %q has no Click handler", w.id)
 			}
 		}
