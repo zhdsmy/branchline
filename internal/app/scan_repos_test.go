@@ -1993,8 +1993,10 @@ func TestScanReposResolveSkipsServerNotInListLoopbackSSH(t *testing.T) {
 }
 
 // When the resolution of the list's paths fails, the scan's results show
-// exactly as before, just without the extra comparison: no error text, rows
-// checked and addable, nothing marked In list.
+// without an error, and the row of a local repository the list already
+// holds is still marked In list: the comparison reads the folders
+// themselves, so a resolution that never answered loses no recognition on
+// this machine.
 func TestScanReposResolveFailureKeepsResults(t *testing.T) {
 	real, link := scanReposSymlinkFixture(t, "alpha")
 	scanReposStubScanResolve(t, func(ctx context.Context, ex git.Executor, paths []string) (map[string]string, error) {
@@ -2016,21 +2018,20 @@ func TestScanReposResolveFailureKeepsResults(t *testing.T) {
 		t.Fatalf("the resolution's failure surfaced as a scan error %q", st.err)
 	}
 	box := scanReposCheck(t, h, "alpha")
-	if !box.Checked || box.Disabled {
-		t.Fatalf("row alpha = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	if box.Checked || !box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v after a failed resolution, want In list: the folders themselves compare", box.Checked, box.Disabled)
 	}
-	if h.ui.HasText("In list") {
-		t.Fatalf("an unresolved row is marked In list; texts=%q", h.ui.Texts())
-	}
-	if !h.ui.HasText("Add 1 Repository") {
-		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
 	}
 	closeDialog(t, h)
 }
 
 // The path resolution shares the scan's timeout context: when the scan
 // succeeds and the shared deadline expires during resolution, the results
-// still appear without any error or timeout message.
+// still appear without any error or timeout message — and the row of the
+// repository the list already holds is still marked In list, because the
+// comparison of local folders never needed the resolution.
 func TestScanReposResolveTimeoutKeepsResults(t *testing.T) {
 	real, link := scanReposSymlinkFixture(t, "alpha")
 	scanReposStubTimeout(t, 50*time.Millisecond)
@@ -2069,14 +2070,11 @@ func TestScanReposResolveTimeoutKeepsResults(t *testing.T) {
 		t.Fatalf("timeout guidance shown after a successful scan; texts=%q", h.ui.Texts())
 	}
 	box := scanReposCheck(t, h, "alpha")
-	if !box.Checked || box.Disabled {
-		t.Fatalf("row alpha = checked %v disabled %v, want a checked addable row", box.Checked, box.Disabled)
+	if box.Checked || !box.Disabled {
+		t.Fatalf("row alpha = checked %v disabled %v after a timed-out resolution, want In list: the folders themselves compare", box.Checked, box.Disabled)
 	}
-	if h.ui.HasText("In list") {
-		t.Fatalf("an unresolved row is marked In list; texts=%q", h.ui.Texts())
-	}
-	if !h.ui.HasText("Add 1 Repository") {
-		t.Fatalf("the primary button does not count the one addable row; texts=%q", h.ui.Texts())
+	if !h.ui.HasText("In list") {
+		t.Fatalf("the In list mark is missing; texts=%q", h.ui.Texts())
 	}
 	closeDialog(t, h)
 }

@@ -371,8 +371,12 @@ func scanReposRealRowPath(realRoot, root, rowPath string) string {
 // scan reported and the physical one it re-roots them at; the list's paths
 // compare as written and as the physical spellings the scan resolved them
 // to, so an entry written along a symbolic link is recognized however the
-// scan was pointed at the tree. They cannot be checked.
+// scan was pointed at the tree. A local row the spellings cannot place is
+// still recognized as the store recognizes a re-add: Dedupe reads the
+// folders themselves, catching a spelling that differs only in case and a
+// scan whose resolution never answered. They cannot be checked.
 func (a *app) scanReposMarkInList(st *scanReposUIState) {
+	dedupe := &store.Dedupe{}
 	for i := range st.rows {
 		row := &st.rows[i]
 		row.inList = false
@@ -395,7 +399,7 @@ func (a *app) scanReposMarkInList(st *scanReposUIState) {
 				for _, rp := range rowPaths {
 					candidate := st.conn
 					candidate.Path = rp
-					if listed.Same(candidate) {
+					if dedupe.Same(listed, candidate) {
 						row.inList = true
 						row.checked = false
 						break outer

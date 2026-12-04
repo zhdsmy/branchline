@@ -65,25 +65,27 @@ func (s *Store) AddMany(paths []string) (int, error) {
 
 // AddRepos adds the repositories not already in the list — and not
 // repeating one earlier in rs — and returns how many it added. Duplicates
-// are judged by Same, so an SSH repository repeats only one on the same
-// host with the same user, port and path. They are not marked opened, the
-// whole batch saves in one write, and a failed save rolls the list back:
-// either every new repository is in the list or none is. The local paths
-// added come out of the paths RemoveDeleted remembered, so a rescan of
-// the source folders finds them again.
+// are judged as Dedupe judges them: an SSH repository repeats only one on
+// the same host with the same user, port and path, and a local repository
+// repeats the entry whose path spells the same folder. They are not
+// marked opened, the whole batch saves in one write, and a failed save
+// rolls the list back: either every new repository is in the list or none
+// is. The local paths added come out of the paths RemoveDeleted
+// remembered, so a rescan of the source folders finds them again.
 func (s *Store) AddRepos(rs []Repo) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	previousRepos := append([]Repo(nil), s.data.Repos...)
 	previousDeleted := append([]string(nil), s.data.Deleted...)
 	added := 0
+	dedupe := &Dedupe{}
 	for _, r := range rs {
 		if r.Name == "" {
 			r.Name = DefaultName(r.Path)
 		}
 		known := false
 		for _, o := range s.data.Repos {
-			if o.Same(r) {
+			if dedupe.Same(o, r) {
 				known = true
 				break
 			}
