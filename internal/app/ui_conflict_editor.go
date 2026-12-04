@@ -296,6 +296,7 @@ func (a *app) conflictEditorPane(c *ui.Context, f git.FileChange, p palette) {
 		st.path = f.Path
 	}
 	a.syncConflictEditor(st, f)
+	st.syncResultDraft()
 	st.userEditSynced()
 
 	ins := st.inspection

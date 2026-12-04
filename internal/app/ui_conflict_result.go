@@ -203,41 +203,59 @@ func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	st.resultEditor.SetBlocks(blocks)
 }
 
+// conflictActionSides lists the three resolution actions shown above every
+// conflict block, in display order.
+var conflictActionSides = [...]struct {
+	name   string
+	prefix string
+}{
+	{"ours", "Use Ours"},
+	{"theirs", "Use Theirs"},
+	{"both", "Use Both"},
+}
+
+type conflictActionButton struct {
+	side  string
+	label string
+	key   string
+}
+
 // conflictActionBarContent builds the action bar of conflict block n —
 // 1-based, in the order the draft carries the blocks — with its three
-// resolution buttons. The buttons resolve the block through the buffer when
-// clicked, disabled while a write runs. KeepFocus keeps the typing in the
-// editor: the undo of the resolution is the editor's own.
+// resolution buttons. The row key and per-button labels and keys are computed
+// once when the decorations rebuild, so rendering a visible bar allocates no
+// strings or slices per frame. KeepFocus keeps the typing in the editor: the
+// undo of the resolution is the editor's own.
 func (a *app) conflictActionBarContent(st *conflictEditorState, n int) func(c *ui.Context, e ui.Element, b editor.Block) {
+	rowKey := fmt.Sprintf("conflict-block-actions-%d", n)
+	var buttons [len(conflictActionSides)]conflictActionButton
+	for i, s := range conflictActionSides {
+		buttons[i] = conflictActionButton{
+			side:  s.name,
+			label: fmt.Sprintf("%s %d", s.prefix, n),
+			key:   fmt.Sprintf("conflict-block-action-%s-%d", s.name, n),
+		}
+	}
 	return func(c *ui.Context, e ui.Element, b editor.Block) {
 		busy := a.session.Busy()
-		p := paletteForTheme(c.Theme())
-		e.FillWidth().Background(p.bg).Children(func() {
-			ui.Row(c.Key(fmt.Sprintf("conflict-block-actions-%d", n))).
+		e.FillWidth().Background(a.pal.bg).Children(func() {
+			ui.Row(c.Key(rowKey)).
 				Height(26).
 				FillWidth().
 				PaddingX(6).
 				Gap(6).
 				AlignItems(ui.Center).
 				Children(func() {
-					sides := []struct {
-						name  string
-						label string
-					}{
-						{"ours", fmt.Sprintf("Use Ours %d", n)},
-						{"theirs", fmt.Sprintf("Use Theirs %d", n)},
-						{"both", fmt.Sprintf("Use Both %d", n)},
-					}
-					for _, side := range sides {
-						side := side
-						btn := ui.Button(c.Key(fmt.Sprintf("conflict-block-action-%s-%d", side.name, n)), side.label).
-							Label(side.label).
+					for i := range buttons {
+						btnInfo := buttons[i]
+						btn := ui.Button(c.Key(btnInfo.key), btnInfo.label).
+							Label(btnInfo.label).
 							FontSize(11).
 							Padding(2, 7).
 							Disabled(busy).
 							KeepFocus()
 						if btn.Clicked() && !busy {
-							a.applyConflictResolution(st, n-1, side.name)
+							a.applyConflictResolution(st, n-1, btnInfo.side)
 						}
 					}
 				})
@@ -267,5 +285,6 @@ func (a *app) conflictResultEditor(c *ui.Context, st *conflictEditorState, p pal
 		ed.Label = "Conflict result"
 		editor.View(c, ed).Grow(1).Basis(0).FillWidth().MinHeight(80)
 		st.syncResultDraft()
+		st.userEditSynced()
 	})
 }

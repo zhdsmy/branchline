@@ -728,3 +728,325 @@ func TestConflictResultEditorActionBarPickLoopbackSSH(t *testing.T) {
 		t.Fatalf("SSH unmerged entries survived the save: %q", out)
 	}
 }
+
+// TestConflictResultHunkEditsByteEquivalence compares the buffer's line-deletion
+// edits directly against git.ApplyConflictHunk across every side, diff3 vs
+// two-way blocks, empty sides, mixed line endings, and closing markers sitting
+// on the last line without a trailing newline, plus single-step undo and
+// untouched buffer round-trips including the empty file.
+func TestConflictResultHunkEditsByteEquivalence(t *testing.T) {
+	bufferBytes := func(t *testing.T, buf *editor.Buffer) string {
+		t.Helper()
+		var out bytes.Buffer
+		if _, err := buf.WriteTo(&out); err != nil {
+			t.Fatalf("buffer WriteTo: %v", err)
+		}
+		return out.String()
+	}
+
+	// Untouched round-trips through NewBuffer and Reset preserve bytes exactly.
+	for _, sample := range []struct {
+		name string
+		text string
+	}{
+		{"empty", ""},
+		{"lf", "a\nb\n"},
+		{"crlf", "a\r\nb\r\n"},
+		{"mixed", "a\r\nb\nc\r\n"},
+		{"noeol", "a\r\nb\nc"},
+	} {
+		t.Run("roundtrip/"+sample.name, func(t *testing.T) {
+			buf := editor.NewBuffer(sample.text)
+			if got := bufferBytes(t, buf); got != sample.text {
+				t.Fatalf("NewBuffer round-trip = %q, want %q", got, sample.text)
+			}
+			buf.Reset("other\r\n")
+			buf.Reset(sample.text)
+			if got := bufferBytes(t, buf); got != sample.text {
+				t.Fatalf("Reset round-trip = %q, want %q", got, sample.text)
+			}
+		})
+	}
+
+	cases := []struct {
+		name string
+		text string
+	}{
+		{
+			name: "lf-2way",
+			text: "top\n<<<<<<< HEAD\nours1\nours2\n=======\ntheirs1\n>>>>>>> side\ntail\n",
+		},
+		{
+			name: "lf-diff3",
+			text: "top\n<<<<<<< HEAD\nours1\n||||||| base\nbase1\nbase2\n=======\ntheirs1\ntheirs2\n>>>>>>> side\ntail\n",
+		},
+		{
+			name: "crlf-2way",
+			text: "top\r\n<<<<<<< HEAD\r\nours1\r\n=======\r\ntheirs1\r\n>>>>>>> side\r\ntail\r\n",
+		},
+		{
+			name: "crlf-diff3",
+			text: "top\r\n<<<<<<< HEAD\r\nours1\r\n||||||| base\r\nbase1\r\n=======\r\ntheirs1\r\n>>>>>>> side\r\ntail\r\n",
+		},
+		{
+			name: "mixed-markers-lf-body-crlf",
+			text: "top\r\n<<<<<<< HEAD\nours1\r\nours2\n=======\ntheirs1\r\n>>>>>>> side\ntail\r\n",
+		},
+		{
+			name: "mixed-markers-crlf-body-lf-diff3",
+			text: "top\n<<<<<<< HEAD\r\nours1\n||||||| base\r\nbase1\r\nbase2\n=======\r\ntheirs1\n>>>>>>> side\r\ntail\n",
+		},
+		{
+			name: "noeol-closing-marker-last-lf-2way",
+			text: "top\n<<<<<<< HEAD\nours1\n=======\ntheirs1\n>>>>>>> side",
+		},
+		{
+			name: "noeol-closing-marker-last-crlf-2way",
+			text: "top\r\n<<<<<<< HEAD\r\nours1\r\n=======\r\ntheirs1\r\n>>>>>>> side",
+		},
+		{
+			name: "noeol-closing-marker-last-mixed-diff3",
+			text: "top\r\n<<<<<<< HEAD\nours1\r\n||||||| base\r\nbase1\n=======\r\ntheirs1\n>>>>>>> side",
+		},
+		{
+			name: "noeol-closing-marker-last-empty-ours-zero-bytes",
+			text: "<<<<<<< HEAD\r\n=======\r\ntheirs1\n>>>>>>> side",
+		},
+		{
+			name: "noeol-closing-marker-last-empty-theirs-zero-bytes",
+			text: "<<<<<<< HEAD\nours1\r\n=======\n>>>>>>> side",
+		},
+		{
+			name: "noeol-closing-marker-last-empty-ours-diff3",
+			text: "<<<<<<< HEAD\n||||||| base\nbase1\n=======\ntheirs1\n>>>>>>> side",
+		},
+		{
+			name: "empty-base-diff3",
+			text: "top\n<<<<<<< HEAD\nours1\n||||||| base\n=======\ntheirs1\n>>>>>>> side\ntail",
+		},
+		{
+			name: "empty-both-diff3",
+			text: "top\r\n<<<<<<< HEAD\r\n||||||| base\r\nbase1\r\n=======\r\n>>>>>>> side\r\ntail",
+		},
+		{
+			name: "multi-hunk-mixed-noeol",
+			text: "<<<<<<< HEAD\r\na1\n=======\nb1\r\n>>>>>>> side\nmid\r\n<<<<<<< HEAD\na2\r\n||||||| base\nbase2\n=======\nb2\n>>>>>>> side",
+		},
+	}
+
+	for _, tc := range cases {
+		hunks := git.ParseConflictHunks(tc.text)
+		if len(hunks) == 0 {
+			t.Fatalf("case %s parsed 0 hunks", tc.name)
+		}
+		for idx, hk := range hunks {
+			for _, side := range []string{"ours", "theirs", "both"} {
+				name := tc.name + "/" + side
+				if len(hunks) > 1 {
+					name += "/" + string(rune('1'+idx))
+				}
+				t.Run(name, func(t *testing.T) {
+					want, ok := git.ApplyConflictHunk(tc.text, idx, side)
+					if !ok {
+						t.Fatalf("ApplyConflictHunk(%d, %q) returned false", idx, side)
+					}
+					buf := editor.NewBuffer(tc.text)
+					snap := buf.Snapshot()
+					count := snap.LineCount()
+					startOf := func(line int) int {
+						if line >= count {
+							return snap.Len()
+						}
+						return snap.LineStart(line)
+					}
+					edits := conflictResultHunkEdits(hk, side, startOf)
+					if len(edits) == 0 {
+						t.Fatal("conflictResultHunkEdits returned no edits")
+					}
+					buf.Edit(edits...)
+					if got := bufferBytes(t, buf); got != want {
+						t.Fatalf("resolved bytes:\ngot  %q\nwant %q", got, want)
+					}
+					if !buf.Undo() {
+						t.Fatal("single-step undo refused")
+					}
+					if restored := bufferBytes(t, buf); restored != tc.text {
+						t.Fatalf("undo bytes:\ngot  %q\nwant %q", restored, tc.text)
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestConflictResultEditorSameFrameSyncAndRefresh checks that typing or undoing
+// in the code editor synchronizes the draft, dirty state, progress badge,
+// marker warning, and Save button enablement in the very same frame without
+// waiting for a follow-up frame, and that a background status refresh landing
+// right after typing never overwrites what the user typed.
+func TestConflictResultEditorSameFrameSyncAndRefresh(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-same-frame")
+	twoHunkMergeFixture(t, repo)
+
+	raw, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
+	if err != nil {
+		t.Fatalf("fixture: read conflicted f.txt: %v", err)
+	}
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	st := editorState(t, h)
+	if st.draftDirty {
+		t.Fatal("fresh merge view started dirty")
+	}
+	if btn := saveButton(t, h); !btn.Disabled {
+		t.Fatal("save enabled before resolving markers")
+	}
+
+	// Typing a clean resolution updates every consumer on the input's own frame
+	// (no extra h.ui.Frame call).
+	mustClick(t, h, "Conflict result")
+	h.ui.Command("selectAll")
+	h.ui.Type("clean manual result\n")
+	st = editorState(t, h)
+	if st.draft != "clean manual result\n" {
+		t.Fatalf("same-frame draft after typing = %q", st.draft)
+	}
+	if !st.draftDirty {
+		t.Fatal("same-frame typing did not mark draft dirty")
+	}
+	if h.ui.HasText("The result still contains conflict markers.") {
+		t.Fatalf("same-frame marker warning survived clean typing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("All conflicts resolved") {
+		t.Fatalf("same-frame header did not switch to All conflicts resolved; texts=%q", h.ui.Texts())
+	}
+	if btn := saveButton(t, h); btn.Disabled {
+		t.Fatal("same-frame save stayed disabled after clean typing")
+	}
+
+	// Undoing restores the markers and disables Save on that very same frame.
+	h.ui.Command("undo")
+	st = editorState(t, h)
+	if st.draft != string(raw) {
+		t.Fatalf("same-frame draft after undo:\ngot  %q\nwant %q", st.draft, raw)
+	}
+	if !h.ui.HasText("The result still contains conflict markers.") {
+		t.Fatalf("same-frame marker warning missing after undo; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("2 conflicts") {
+		t.Fatalf("same-frame header missing 2 conflicts after undo; texts=%q", h.ui.Texts())
+	}
+	if btn := saveButton(t, h); !btn.Disabled {
+		t.Fatal("same-frame save stayed enabled after undo restored markers")
+	}
+
+	// Typing while a background status refresh is in flight must survive the
+	// refresh completion without being overwritten.
+	repo2 := newGitRepo(t, "ceditor-refresh-race")
+	twoHunkMergeFixture(t, repo2)
+	h2 := openConflictedMerge(t, repo2)
+	selectConflictRow(t, h2, "f.txt")
+	openMergeHunks(t, h2)
+	beforeRev := editorState(t, h2).loadedRev
+	mustClick(t, h2, "Conflict result")
+
+	repo2.WriteFile("unrelated.txt", "bump status rev\n")
+	h2.app.session.Reload()
+	h2.queue.Drain(t)
+	h2.queue.PauseWorkers()
+	h2.ui.Frame()
+	worker := h2.queue.WaitWorker(t)
+	h2.ui.Command("selectAll")
+	h2.ui.Type("typed-during-refresh\n")
+	h2.queue.ResumeWorkers()
+	h2.queue.ReleaseWorker(worker)
+	h2.drain()
+
+	st2 := editorState(t, h2)
+	if st2.draft != "typed-during-refresh\n" || !st2.draftDirty {
+		t.Fatalf("background refresh overwrote typed draft: draft=%q dirty=%v", st2.draft, st2.draftDirty)
+	}
+	if st2.loadedRev <= beforeRev {
+		t.Fatalf("background refresh did not renew inspection: before=%d after=%d", beforeRev, st2.loadedRev)
+	}
+}
+
+// TestConflictResultEditorResetClearsUndo verifies that recomposing the draft
+// through a hunk checkbox resets the editor's undo history, and that undoing a
+// subsequent action-bar edit stops at that recomposed state without crossing
+// the Reset.
+func TestConflictResultEditorResetClearsUndo(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-reset-undo")
+	twoHunkMergeFixture(t, repo)
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	mustClick(t, h, "Conflict result")
+	revealConflictHunk(t, h, 2)
+	mustClick(t, h, "Use Both 2")
+	h.ui.Frame()
+	if !editorState(t, h).resultEditor.Buffer.CanUndo() {
+		t.Fatal("action bar edit did not record an undo step")
+	}
+
+	// Checkbox recompute resets the buffer and clears prior undo history.
+	mustClick(t, h, "Ours 1")
+	h.ui.Frame()
+	st := editorState(t, h)
+	composed := st.draft
+	if st.resultEditor.Buffer.CanUndo() {
+		t.Fatal("checkbox recompute left undo history across Reset")
+	}
+	mustClick(t, h, "Conflict result")
+	h.ui.Command("undo")
+	if st = editorState(t, h); st.draft != composed {
+		t.Fatalf("undo right after Reset altered draft:\ngot  %q\nwant %q", st.draft, composed)
+	}
+
+	// Resolving the remaining block via its action bar can be undone back to
+	// the recomposed draft, and a second undo does not cross the Reset.
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Theirs 1")
+	h.ui.Frame()
+	st = editorState(t, h)
+	if git.HasConflictMarkers(st.draft) {
+		t.Fatalf("markers remained after Use Theirs 1: %q", st.draft)
+	}
+	h.ui.Command("undo")
+	if st = editorState(t, h); st.draft != composed {
+		t.Fatalf("first undo after action bar did not return to composed draft:\ngot  %q\nwant %q", st.draft, composed)
+	}
+	h.ui.Command("undo")
+	if st = editorState(t, h); st.draft != composed {
+		t.Fatalf("second undo crossed Reset:\ngot  %q\nwant %q", st.draft, composed)
+	}
+}
+
+// TestConflictResultEditorSteadyStateNoAlloc verifies that when the buffer
+// version and theme polarity are unchanged, syncResultDraft and
+// resultDecorations allocate nothing.
+func TestConflictResultEditorSteadyStateNoAlloc(t *testing.T) {
+	repo := newGitRepo(t, "ceditor-noalloc")
+	twoHunkMergeFixture(t, repo)
+
+	h := openConflictedMerge(t, repo)
+	selectConflictRow(t, h, "f.txt")
+	openMergeHunks(t, h)
+
+	st := editorState(t, h)
+	p := paletteForTheme(nil)
+	st.syncResultDraft()
+	h.app.resultDecorations(st, p)
+	allocs := testing.AllocsPerRun(20, func() {
+		st.syncResultDraft()
+		h.app.resultDecorations(st, p)
+	})
+	if allocs != 0 {
+		t.Fatalf("steady-state syncResultDraft+resultDecorations allocated %v times, want 0", allocs)
+	}
+}
