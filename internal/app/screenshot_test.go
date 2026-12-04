@@ -176,6 +176,7 @@ func screenshotStates() []screenshotState {
 		{name: "rebase-dialog", setup: setupScreenshotBatchRebaseDialog, crop: screenshotCropDialog},
 		{name: "batch-delete-branches", setup: setupScreenshotBatchBatchDeleteBranches, crop: screenshotCropDialog},
 		{name: "remote-manage-dialog", setup: setupScreenshotBatchRemoteManageDialog, crop: screenshotCropDialog},
+		{name: "statistics", setup: setupScreenshotStatistics, crop: screenshotCropDialog},
 	}
 }
 

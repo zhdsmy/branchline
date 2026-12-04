@@ -223,6 +223,11 @@ var appCommands = []appCommand{
 			a.openInEditor(a.session.Meta())
 		}
 	}},
+	{ID: menuIDStatistics, Title: "Statistics…", Menu: "Repository", Enable: cmdEnableHasRepo, Run: func(a *app) {
+		if a.session.HasRepo() {
+			a.openStatisticsDialog()
+		}
+	}},
 	{ID: menuIDRepoSettings, Title: "Repository Settings…", Menu: "Repository", Enable: cmdEnableHasRepo, Run: func(a *app) {
 		if a.session.HasRepo() {
 			a.openRepoSettingsDialog()

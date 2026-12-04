@@ -167,6 +167,7 @@ var wantCommandRows = [][3]string{
 	{"cmd:menu.repository.show-in-finder", "Show in Finder", "Repository menu"},
 	{"cmd:menu.repository.open-in-terminal", "Open in Terminal", "Repository menu"},
 	{"cmd:menu.repository.open-in-editor", "Open in Editor", "Repository menu"},
+	{"cmd:menu.repository.statistics", "Statistics…", "Repository menu"},
 	{"cmd:menu.repository.settings", "Repository Settings…", "Repository menu"},
 }
 
@@ -814,6 +815,7 @@ var wantCommandShortcuts = map[string]command.Shortcut{
 	menuIDShowInFinder:       {Mods: ui.Ctrl | ui.Cmd, Key: ui.KeyO},
 	menuIDOpenInTerminal:     {Mods: ui.Ctrl | ui.Cmd, Key: ui.KeyT},
 	menuIDOpenInEditor:       {},
+	menuIDStatistics:         {},
 	menuIDRepoSettings:       {},
 }
 

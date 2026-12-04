@@ -40,6 +40,7 @@ const (
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
 	menuIDCustomCommands     = "menu.repository.custom-commands"
+	menuIDStatistics         = "menu.repository.statistics"
 	menuIDRepoSettings       = "menu.repository.settings"
 
 	// menuIDCustomCommandPrefix starts the ID of every command item of the
@@ -164,6 +165,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			mygo.Separator(),
 			customCommandsMenuItem(getApp),
 			mygo.Separator(),
+			cmd(menuIDStatistics),
 			cmd(menuIDRepoSettings),
 		}},
 		{Role: mygo.RoleWindowMenu},
