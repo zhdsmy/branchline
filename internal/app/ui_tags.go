@@ -209,6 +209,7 @@ func (a *app) tagRowContextMenu(m *ui.Menu, tag git.Tag) {
 		a.openDeleteTagDialog(tag.Name)
 	}
 	a.tagMenuTailItems(m, tag)
+	a.customCommandTagMenuItems(m, tag)
 }
 
 // openNewTagDialog opens the New Tag dialog. rev pre-fills the target when

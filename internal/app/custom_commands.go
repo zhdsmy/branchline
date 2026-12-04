@@ -30,6 +30,10 @@ func customCommandTargetVars(target string) []string {
 		return []string{"sha", "repo"}
 	case "branch":
 		return []string{"branch", "ref", "sha", "repo"}
+	case "tag":
+		return []string{"tag", "ref", "sha", "repo"}
+	case "stash":
+		return []string{"stash", "sha", "repo"}
 	default:
 		return nil
 	}
@@ -311,12 +315,18 @@ func findCustomCommand(cmds []store.CustomCommand, target, name string) (store.C
 // the branch's name, ref and hash for a branch, and the repository's
 // top-level path as it is stored for both.
 func customCommandValues(target, repoPath, branchName, branchRef, sha string) [][2]string {
-	vals := map[string]string{
+	return customCommandValuesFromMap(target, map[string]string{
 		"branch": branchName,
 		"ref":    branchRef,
 		"sha":    sha,
 		"repo":   repoPath,
-	}
+	})
+}
+
+// customCommandValuesFromMap orders the given placeholder values in the
+// order customCommandTargetVars fixes for the target, dropping the entries
+// the target does not offer.
+func customCommandValuesFromMap(target string, vals map[string]string) [][2]string {
 	vars := customCommandTargetVars(target)
 	out := make([][2]string, 0, len(vars))
 	for _, name := range vars {
@@ -363,6 +373,35 @@ func (a *app) customCommandCommitMenuItems(m *ui.Menu, cm git.Commit) {
 func (a *app) customCommandBranchMenuItems(m *ui.Menu, br git.Branch) {
 	values := customCommandValues("branch", a.session.Meta().Path, br.Name, br.FullName, br.Hash)
 	a.customCommandMenuItems(m, "branch", values)
+}
+
+// customCommandTagMenuItems adds the Custom Commands submenu to the context
+// menu of the tag: its name, its full ref and the commit it points at are
+// its placeholders. The hash the scan peeled is the commit an annotated tag
+// names, never the tag object — the target's ${sha} is the commit either
+// way.
+func (a *app) customCommandTagMenuItems(m *ui.Menu, tag git.Tag) {
+	values := customCommandValuesFromMap("tag", map[string]string{
+		"tag":  tag.Name,
+		"ref":  "refs/tags/" + tag.Name,
+		"sha":  tag.Hash,
+		"repo": a.session.Meta().Path,
+	})
+	a.customCommandMenuItems(m, "tag", values)
+}
+
+// customCommandStashMenuItems adds the Custom Commands submenu to the
+// context menu of the stash entry s: its reflog name, its commit and the
+// repository's path are its placeholders. The reflog name is positional —
+// a newer stash moves every position behind it — so the run re-verifies it
+// still names the same entry before anything executes.
+func (a *app) customCommandStashMenuItems(m *ui.Menu, s git.Stash) {
+	values := customCommandValuesFromMap("stash", map[string]string{
+		"stash": s.Name,
+		"sha":   s.Hash,
+		"repo":  a.session.Meta().Path,
+	})
+	a.customCommandMenuItems(m, "stash", values)
 }
 
 // customCommandChosen is what choosing one item of the submenu does. A

@@ -347,6 +347,7 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 		if m.Item("Drop…").Disabled(busy).Chosen() {
 			a.openDropStashDialog(s)
 		}
+		a.customCommandStashMenuItems(m, s)
 	})
 	if row.Clicked() {
 		if st.selectedKey == key {

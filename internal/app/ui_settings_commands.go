@@ -135,7 +135,7 @@ func commandSupported(cmd store.CustomCommand) bool {
 		return false
 	}
 	switch commandTargetOf(cmd.Target) {
-	case "repository", "commit", "branch":
+	case "repository", "commit", "branch", "tag", "stash":
 	default:
 		return false
 	}
