@@ -47,11 +47,11 @@ func gitFlowDeconfigure(repo *gitRepoFixture) {
 	}
 }
 
-// gitFlowFeatureCommit adds feature/pay with a real commit of its own and
-// returns the branch's tip.
+// gitFlowFeatureCommit adds the branch from develop — where a flow branch
+// starts — with a real commit of its own, and returns the branch's tip.
 func gitFlowFeatureCommit(t *testing.T, repo *gitRepoFixture, branch, file string) string {
 	t.Helper()
-	repo.CheckoutNewBranch(branch)
+	repo.Git("checkout", "-q", "-b", branch, "develop")
 	tip := repo.CommitFile(file, branch+"\n", branch+" work")
 	repo.Checkout("main")
 	return tip
@@ -273,8 +273,9 @@ func TestGitFlowMenuDisabledStates(t *testing.T) {
 	if !h.app.session.Busy() {
 		t.Fatal("session not busy while the checkout worker is held")
 	}
-	refuseHeader("Start Feature…")
-	refuseHeader("Initialize Git Flow…")
+	for _, item := range []string{"Start Feature…", "Start Release…", "Start Hotfix…", "Deinitialize Git Flow…"} {
+		refuseHeader(item)
+	}
 	h.queue.ReleaseWorker(write)
 	h.queue.ResumeWorkers()
 	h.drain()
@@ -434,8 +435,6 @@ func TestGitFlowInitDialogDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("cancel Initialize: %v", err)
 	}
 	h.ui.Frame()
-	out := repo.Git("config", "--get-regexp", "^gitflow\\.")
-	_ = out
 	if got, err := tryGitCommand(repo.Path(), "config", "--get-regexp", "^gitflow\\."); err == nil && strings.TrimSpace(got) != "" {
 		t.Fatalf("canceled initialize wrote config: %q", got)
 	}
@@ -457,9 +456,7 @@ func TestGitFlowInitializeWritesConfigAndCreatesDevelop(t *testing.T) {
 
 	chooseGitFlowItem(t, h, "Initialize Git Flow…")
 	typeField(t, h, "Version tag prefix", "v", true)
-	if err := h.ui.Click("Initialize"); err != nil {
-		t.Fatalf("click Initialize: %v", err)
-	}
+	clickDialogButton(t, h, "Initialize")
 	h.drain()
 
 	if err := h.app.session.ActionErr(); err != nil {
@@ -514,9 +511,7 @@ func TestGitFlowInitializeKeepsExistingDevelop(t *testing.T) {
 	if h.ui.HasText("created from main") {
 		t.Fatalf("existing develop announced as created; texts=%q", h.ui.Texts())
 	}
-	if err := h.ui.Click("Initialize"); err != nil {
-		t.Fatalf("click Initialize: %v", err)
-	}
+	clickDialogButton(t, h, "Initialize")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("initialize errored: %v", err)
@@ -566,9 +561,7 @@ func TestGitFlowStartFeatureDialogAndResult(t *testing.T) {
 
 	// A free name starts the branch.
 	typeField(t, h, "Feature name", "login", true)
-	if err := h.ui.Click("Start Feature"); err != nil {
-		t.Fatalf("click Start Feature: %v", err)
-	}
+	clickDialogButton(t, h, "Start Feature")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("start feature errored: %v", err)
@@ -606,9 +599,7 @@ func TestGitFlowStartReleaseAndHotfixBases(t *testing.T) {
 		t.Fatalf("release start note wrong; texts=%q", h.ui.Texts())
 	}
 	typeField(t, h, "Release name", "1.2.0", false)
-	if err := h.ui.Click("Start Release"); err != nil {
-		t.Fatalf("click Start Release: %v", err)
-	}
+	clickDialogButton(t, h, "Start Release")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("start release errored: %v", err)
@@ -629,9 +620,7 @@ func TestGitFlowStartReleaseAndHotfixBases(t *testing.T) {
 		t.Fatalf("hotfix start note wrong; texts=%q", h.ui.Texts())
 	}
 	typeField(t, h, "Hotfix name", "crash", false)
-	if err := h.ui.Click("Start Hotfix"); err != nil {
-		t.Fatalf("click Start Hotfix: %v", err)
-	}
+	clickDialogButton(t, h, "Start Hotfix")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("start hotfix errored: %v", err)
@@ -671,9 +660,7 @@ func TestGitFlowStartBlockedByLocalChanges(t *testing.T) {
 	h.app.session.Reload()
 	h.drain()
 
-	if err := h.ui.Click("Start Feature"); err != nil {
-		t.Fatalf("click Start Feature: %v", err)
-	}
+	clickDialogButton(t, h, "Start Feature")
 	h.drain()
 	if err := h.app.session.ActionErr(); err == nil {
 		t.Fatal("blocked start produced no error")
@@ -733,9 +720,7 @@ func TestGitFlowFinishFeatureFastForward(t *testing.T) {
 	// Untick everything but delete off: keep the branch, fast-forward merge.
 	clickBox(t, h, "Create a merge commit even when a fast-forward is possible")
 	clickBox(t, h, "Delete feature/pay after finishing")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("finish errored: %v", err)
@@ -768,9 +753,7 @@ func TestGitFlowFinishFeatureNoFFDeleteAndRemembered(t *testing.T) {
 	h.drain()
 
 	openFinishFeatureDialog(t, h, "pay", "feature/pay")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("finish errored: %v", err)
@@ -841,9 +824,7 @@ func TestGitFlowFinishFeatureRebase(t *testing.T) {
 	clickBox(t, h, "Rebase onto develop first")
 	// Merge commit off and delete on: the rebased linear branch fast-forwards.
 	clickBox(t, h, "Create a merge commit even when a fast-forward is possible")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("rebase finish errored: %v", err)
@@ -912,9 +893,7 @@ func TestGitFlowFinishReleaseTagBackmergeDelete(t *testing.T) {
 	if !checkboxState(t, h, "Delete release/1.2.0 after finishing") {
 		t.Fatal("delete checkbox unticked by default")
 	}
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("release finish errored: %v", err)
@@ -961,9 +940,7 @@ func TestGitFlowFinishReleaseAnnotatedNoTagNoBackmerge(t *testing.T) {
 	h.drain()
 	openFinishReleaseDialog(t, h, "release", "release/1.0")
 	typeField(t, h, "Tag message", "release one notes", false)
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("annotated release finish errored: %v", err)
@@ -982,9 +959,7 @@ func TestGitFlowFinishReleaseAnnotatedNoTagNoBackmerge(t *testing.T) {
 	openFinishReleaseDialog(t, h, "release", "release/2.0")
 	typeField(t, h, "Tag", "", true)
 	clickBox(t, h, "Merge main back into develop")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("tagless release finish errored: %v", err)
@@ -1050,9 +1025,7 @@ func TestGitFlowFinishHotfix(t *testing.T) {
 	if field, ok := h.ui.AccessByRole(ui.RoleTextField, "Tag"); !ok || field.Value != "vcrash" {
 		t.Fatalf("hotfix tag prefill = %q found=%v, want vcrash", field.Value, ok)
 	}
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("hotfix finish errored: %v", err)
@@ -1095,9 +1068,7 @@ func TestGitFlowFinishConflictStopsAndListsSteps(t *testing.T) {
 	h.app.session.Reload()
 	h.drain()
 	openFinishReleaseDialog(t, h, "release", "release/1.2.0")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 
 	// The dialog stays open and explains the stop: which step, and every
@@ -1180,9 +1151,7 @@ func TestGitFlowFinishGuardBranchMoved(t *testing.T) {
 		t.Fatal("fixture: the external move did not move feature/pay")
 	}
 
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 
 	err := h.app.session.ActionErr()
@@ -1216,9 +1185,7 @@ func TestGitFlowFinishGuardBranchMoved(t *testing.T) {
 	h.app.session.Reload()
 	h.drain()
 	openFinishFeatureDialog(t, h, "pay", "feature/pay")
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("control finish errored: %v", err)
@@ -1243,9 +1210,7 @@ func TestGitFlowFinishGuardConfigChanged(t *testing.T) {
 	// The develop branch of the configuration changes externally.
 	repo.Git("config", "gitflow.branch.develop", "trunk")
 
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 
 	err := h.app.session.ActionErr()
@@ -1295,9 +1260,7 @@ func TestGitFlowDeinitConfirmAndCancel(t *testing.T) {
 
 	// Confirm: the keys go, the branches stay.
 	chooseGitFlowItem(t, h, "Deinitialize Git Flow…")
-	if err := h.ui.Click("Deinitialize"); err != nil {
-		t.Fatalf("click Deinitialize: %v", err)
-	}
+	clickDialogButton(t, h, "Deinitialize")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("deinitialize errored: %v", err)
@@ -1346,9 +1309,7 @@ func TestGitFlowFeatureCycleLoopbackSSH(t *testing.T) {
 
 	// Initialize through the dialog's defaults.
 	chooseGitFlowItem(t, h, "Initialize Git Flow…")
-	if err := h.ui.Click("Initialize"); err != nil {
-		t.Fatalf("click Initialize: %v", err)
-	}
+	clickDialogButton(t, h, "Initialize")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("SSH initialize errored: %v", err)
@@ -1360,9 +1321,7 @@ func TestGitFlowFeatureCycleLoopbackSSH(t *testing.T) {
 	// Start a feature.
 	chooseGitFlowItem(t, h, "Start Feature…")
 	typeField(t, h, "Feature name", "pay", false)
-	if err := h.ui.Click("Start Feature"); err != nil {
-		t.Fatalf("click Start Feature: %v", err)
-	}
+	clickDialogButton(t, h, "Start Feature")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("SSH start errored: %v", err)
@@ -1388,9 +1347,7 @@ func TestGitFlowFeatureCycleLoopbackSSH(t *testing.T) {
 		t.Fatalf("choose Finish Feature: %v\nmenu=%q", err, h.ui.Menu())
 	}
 	h.ui.Frame()
-	if err := h.ui.Click("Finish"); err != nil {
-		t.Fatalf("click Finish: %v", err)
-	}
+	clickDialogButton(t, h, "Finish")
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("SSH finish errored: %v", err)

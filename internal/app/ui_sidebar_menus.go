@@ -19,6 +19,7 @@ func (a *app) branchesSectionContextMenu(m *ui.Menu) {
 		a.openNewBranchDialog()
 	}
 	a.branchesSortMenuItems(m)
+	a.branchesGitFlowMenu(m)
 }
 
 // openNewBranchDialog opens the New Branch dialog with the same fresh draft

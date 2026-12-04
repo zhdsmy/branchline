@@ -28,9 +28,7 @@ func TestConfiguredLinuxGitFlow(t *testing.T) {
 
 		// Initialize through the dialog's defaults.
 		chooseGitFlowItem(t, h, "Initialize Git Flow…")
-		if err := h.ui.Click("Initialize"); err != nil {
-			t.Fatalf("click Initialize: %v", err)
-		}
+		clickDialogButton(t, h, "Initialize")
 		h.drain()
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("initialize errored: %v", err)
@@ -64,9 +62,7 @@ func TestConfiguredLinuxGitFlow(t *testing.T) {
 		// Start the release: the branch starts at the develop tip.
 		chooseGitFlowItem(t, h, "Start Release…")
 		typeField(t, h, "Release name", "1.2.0", false)
-		if err := h.ui.Click("Start Release"); err != nil {
-			t.Fatalf("click Start Release: %v", err)
-		}
+		clickDialogButton(t, h, "Start Release")
 		h.drain()
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("start release errored: %v", err)
@@ -91,9 +87,7 @@ func TestConfiguredLinuxGitFlow(t *testing.T) {
 		if !hasExactText(h.ui, "Finish Release") {
 			t.Fatalf("Finish Release dialog did not open; texts=%q", h.ui.Texts())
 		}
-		if err := h.ui.Click("Finish"); err != nil {
-			t.Fatalf("click Finish: %v", err)
-		}
+		clickDialogButton(t, h, "Finish")
 		h.drain()
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("finish release errored: %v", err)
