@@ -109,8 +109,17 @@ func TestSettingsA11yArrowKeysSwitchPages(t *testing.T) {
 		t.Fatalf("the test wants at least 4 settings pages, got %q", titles)
 	}
 	first, second, last := titles[0], titles[1], titles[len(titles)-1]
-	if last != "Git" {
-		t.Fatalf("the last settings page = %q, want Git (the load probe below is its)", last)
+	// The Git page carries the load probe below. Its place among the tabs is
+	// not fixed — pages may join after it — so after the End assertions the
+	// focus walks back to it with Left.
+	gitIndex := -1
+	for i, title := range titles {
+		if title == "Git" {
+			gitIndex = i
+		}
+	}
+	if gitIndex < 0 {
+		t.Fatalf("no Git page among the settings pages %q", titles)
 	}
 
 	a11yFocusTab(t, tt, ui.RoleTab, first)
@@ -149,9 +158,16 @@ func TestSettingsA11yArrowKeysSwitchPages(t *testing.T) {
 	}
 	// Entering the Git page runs its priming once: the identity load it
 	// starts shows, and it completes with one drain instead of restarting
-	// every frame.
+	// every frame. Left walks back to it from the last tab.
+	for i := len(titles) - 1; i > gitIndex; i-- {
+		tt.Key(0, ui.KeyLeft)
+		tt.Frame()
+	}
+	if _, ok := tt.AccessByRole(ui.RoleTabPanel, "Git"); !ok {
+		t.Fatalf("no Git tab panel after walking back from the last tab; texts=%q", tt.Texts())
+	}
 	if !tt.HasText("Loading global Git identity…") {
-		t.Fatalf("the Git page's priming did not start the identity load after End; texts=%q", tt.Texts())
+		t.Fatalf("the Git page's priming did not start the identity load after entering it; texts=%q", tt.Texts())
 	}
 	drainSettings(t, h, tt)
 	if tt.HasText("Loading global Git identity…") {
