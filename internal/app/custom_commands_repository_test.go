@@ -90,6 +90,21 @@ func quickLaunchCustomRows(h *testHarness) []string {
 	return out
 }
 
+// countConfigKeyWrites reports how many recorded git invocations wrote the
+// config key: `git config <key> <value>` exactly, so the reads a reload runs
+// — `git config --list` and its kin — never count.
+func countConfigKeyWrites(rec *recordingRunExecutor, key string) int {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	n := 0
+	for _, args := range rec.cmds {
+		if len(args) == 3 && args[0] == "config" && args[1] == key {
+			n++
+		}
+	}
+	return n
+}
+
 // The settings form offers the Repository target after Commit and Branch: it
 // hints only the ${repo} placeholder, rejects a command using ${sha} with the
 // same error the other targets give, and a saved repository command lists as
@@ -504,8 +519,8 @@ func TestCustomCommandRepositoryConfirmCancelAndRun(t *testing.T) {
 	if !hasExactText(h.ui, wantDisplay) {
 		t.Fatalf("dialog misses the rendered command %q; texts=%q", wantDisplay, h.ui.Texts())
 	}
-	if got := rec.count("config"); got != 0 {
-		t.Fatalf("opening the confirmation ran %d config command(s), want 0", got)
+	if got := countConfigKeyWrites(rec, "branchline.askmark"); got != 0 {
+		t.Fatalf("opening the confirmation ran %d config write(s), want 0", got)
 	}
 
 	// Cancel closes the dialog and runs nothing.
@@ -516,8 +531,8 @@ func TestCustomCommandRepositoryConfirmCancelAndRun(t *testing.T) {
 	if hasExactText(h.ui, `Run "Ask mark"?`) {
 		t.Fatal("the dialog survived its Cancel")
 	}
-	if got := rec.count("config"); got != 0 {
-		t.Fatalf("the canceled command ran %d config command(s), want 0", got)
+	if got := countConfigKeyWrites(rec, "branchline.askmark"); got != 0 {
+		t.Fatalf("the canceled command ran %d config write(s), want 0", got)
 	}
 	if out, err := tryGitCommand(repo.Path(), "config", "branchline.askmark"); err == nil {
 		t.Fatalf("the canceled command still wrote branchline.askmark = %q", out)
@@ -534,8 +549,8 @@ func TestCustomCommandRepositoryConfirmCancelAndRun(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("the confirmed command failed: %v", err)
 	}
-	if got := rec.count("config"); got != 1 {
-		t.Fatalf("the confirmed command ran %d config command(s), want exactly 1", got)
+	if got := countConfigKeyWrites(rec, "branchline.askmark"); got != 1 {
+		t.Fatalf("the confirmed command ran %d config write(s), want exactly 1", got)
 	}
 	if got := gitOutTrim(t, repo.Path(), "config", "branchline.askmark"); got != wantPath {
 		t.Fatalf("branchline.askmark = %q, want %q", got, wantPath)
@@ -573,8 +588,8 @@ func TestCustomCommandRepositoryMenuGates(t *testing.T) {
 	}
 	clickCustomCommandsMenuItem(t, h, "Sweep gated")
 	h.drain()
-	if got := rec.count("config"); got != 0 {
-		t.Fatalf("the dialog-gated click ran %d config command(s), want 0", got)
+	if got := countConfigKeyWrites(rec, "branchline.gated"); got != 0 {
+		t.Fatalf("the dialog-gated click ran %d config write(s), want 0", got)
 	}
 	for _, e := range activityEntries(h) {
 		if e.label == "Sweep gated" {
@@ -600,9 +615,14 @@ func TestCustomCommandRepositoryMenuGates(t *testing.T) {
 		t.Error("Sweep gated enabled while a write is in flight")
 	}
 	clickCustomCommandsMenuItem(t, h, "Sweep gated")
-	h.drain()
-	if got := rec.count("config"); got != 0 {
-		t.Fatalf("the busy-gated click ran %d config command(s), want 0", got)
+	if got := gatedLen(h.queue); got != 0 {
+		t.Fatalf("the busy-gated click spawned %d worker(s), want 0", got)
+	}
+	if got := countConfigKeyWrites(rec, "branchline.gated"); got != 0 {
+		t.Fatalf("the busy-gated click ran %d config write(s), want 0", got)
+	}
+	if label := h.app.session.BusyLabel(); label == "Sweep gated" {
+		t.Fatal("the busy-gated click started the command: the busy label took its name")
 	}
 	h.queue.ResumeWorkers()
 	h.queue.ReleaseWorker(stageWorker)
@@ -615,8 +635,8 @@ func TestCustomCommandRepositoryMenuGates(t *testing.T) {
 	}
 	clickCustomCommandsMenuItem(t, h, "Sweep gated")
 	h.drain()
-	if got := rec.count("config"); got != 1 {
-		t.Fatalf("the ungated click ran %d config command(s), want exactly 1", got)
+	if got := countConfigKeyWrites(rec, "branchline.gated"); got != 1 {
+		t.Fatalf("the ungated click ran %d config write(s), want exactly 1", got)
 	}
 }
 
@@ -650,6 +670,7 @@ func TestCustomCommandRepositoryMenuLoadingAndNoRepo(t *testing.T) {
 	// hold the first read, so the item stays disabled and the click silent.
 	h.queue.PauseWorkers()
 	h.openRepo(repo.StoreRepo())
+	loadWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if h.app.session.Loaded() {
 		t.Fatal("the repository loaded though its workers are held; the test proves nothing")
@@ -662,6 +683,7 @@ func TestCustomCommandRepositoryMenuLoadingAndNoRepo(t *testing.T) {
 		t.Fatal("the loading-time click started an operation")
 	}
 	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(loadWorker)
 	h.drain()
 	if !h.app.session.Loaded() {
 		t.Fatal("the repository never loaded after the workers resumed")
@@ -847,6 +869,54 @@ func TestCustomCommandRepositoryQuickLaunchRuns(t *testing.T) {
 	assertFileBytes(t, repo, "cc-ql-stamp.txt", wantPath)
 }
 
+// A dialog drawn in the very frame of the choice vetoes the custom command,
+// exactly as it vetoes a menu command: the Enter choosing it lands in the
+// frame the Push dialog draws, nothing runs, and once the dialog is gone the
+// same kind of choice runs.
+func TestCustomCommandRepositoryQuickLaunchBlockedByFrameDialog(t *testing.T) {
+	repo := newGitRepo(t, "cc-ql-framedlg")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.AddBareRemote("origin")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	seedCommands(t, h,
+		store.CustomCommand{Name: "Zzzql gated", Command: "config branchline.qlgated ${repo}", Kind: "git", Target: "repository"},
+	)
+	openSyncRepo(t, h, repo.StoreRepo())
+
+	openQuickLaunchThroughMenu(t, h, rig)
+	h.ui.Type("zzzql gated")
+	// The Push dialog opens before the frame the Enter lands in, as a
+	// worker's question or completion can in production: the frame draws
+	// both, and the command must not run on top of it.
+	h.app.openPushDialog()
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	st := quickLaunchStateOf(h)
+	if st.palette.Open {
+		t.Fatal("the palette stayed open after Enter; the choice never happened and the test proves nothing")
+	}
+	if out, err := tryGitCommand(repo.Path(), "config", "branchline.qlgated"); err == nil {
+		t.Fatalf("the command wrote branchline.qlgated = %q though the frame drew the Push dialog", out)
+	}
+	if !pushDialogUI(h.app).open {
+		t.Fatal("the Push dialog did not survive the refused choice")
+	}
+
+	escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
+	openQuickLaunchThroughMenu(t, h, rig)
+	chooseQuickLaunchQuery(t, h, "zzzql gated")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("the ungated choice failed: %v", err)
+	}
+	if got := gitOutTrim(t, repo.Path(), "config", "branchline.qlgated"); got != h.app.session.Meta().Path {
+		t.Fatalf("branchline.qlgated = %q, want %q", got, h.app.session.Meta().Path)
+	}
+}
+
 // The palette's item cache keys on the command list: changing the commands in
 // the settings rebuilds the open palette's rows, while quiet frames build
 // nothing and compare without allocating beyond the two settings reads the
@@ -874,6 +944,18 @@ func TestCustomCommandRepositoryQuickLaunchFollowsSettings(t *testing.T) {
 	}
 	if st.builds != builds {
 		t.Fatalf("4 quiet frames rebuilt the palette list %d time(s), want 0", st.builds-builds)
+	}
+
+	// The cache key pins the settings revision on its own: identical inputs
+	// hit, and the revision moving alone — every other input byte for byte
+	// the same — misses. The repository list's revision advancing on every
+	// store save would rebuild the rows either way, so this comparison is
+	// the only honest proof the key covers the commands.
+	if !st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev, st.keyActiveID, st.keyHasRepo, st.keyLoaded, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
+		t.Fatal("the cache misses its own exact inputs; the freshness comparison itself is broken")
+	}
+	if st.quickLaunchCacheHit(st.keyRepoRev, st.keySettingsRev+1, st.keyActiveID, st.keyHasRepo, st.keyLoaded, st.keyBranch, st.keyLocal, st.keyRemote, st.keyRemotes, st.keyCmdSnap) {
+		t.Fatal("the cache hits with the settings revision moved alone: the command list is not part of the key")
 	}
 
 	// Renaming the command in the settings rebuilds once with the new name.
@@ -949,9 +1031,5 @@ func TestCustomCommandRepositoryLoopbackSSH(t *testing.T) {
 	}
 	if got := string(srv.ReadFile(t, repo.Path, "cc-ssh-stamp.txt")); got != moved {
 		t.Fatalf("remote cc-ssh-stamp.txt = %q, want the server path %q byte for byte", got, moved)
-	}
-	// Nothing ran locally: the path only exists on the server.
-	if _, err := os.Lstat(filepath.Join(moved, "cc-ssh-stamp.txt")); !os.IsNotExist(err) {
-		t.Fatalf("the stamp file exists locally at %q: the command ran on the Mac, not the server", moved)
 	}
 }

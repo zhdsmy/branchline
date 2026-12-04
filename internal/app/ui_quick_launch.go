@@ -1,6 +1,7 @@
 package app
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -26,14 +27,16 @@ type quickLaunchState struct {
 	builds int
 	built  bool
 
-	keyRepoRev  uint64
-	keyActiveID string
-	keyHasRepo  bool
-	keyBranch   string
-	keyLocal    []git.Branch
-	keyRemote   []git.Branch
-	keyRemotes  []string
-	keyCmdSnap  commandEnableSnap
+	keyRepoRev     uint64
+	keySettingsRev uint64
+	keyActiveID    string
+	keyHasRepo     bool
+	keyLoaded      bool
+	keyBranch      string
+	keyLocal       []git.Branch
+	keyRemote      []git.Branch
+	keyRemotes     []string
+	keyCmdSnap     commandEnableSnap
 }
 
 // quickLaunchUI returns the app's Quick Launch state, creating it on first
@@ -75,6 +78,28 @@ func (a *app) quickLaunchView(c *ui.Context) {
 	}
 }
 
+// quickLaunchCacheHit reports whether the cached item list is fresh for
+// the inputs of this frame: every input the rows are built from, compared
+// without copying any of them — the slice inputs by backing store, exactly
+// as the build captured them. The settings revision stands on its own here
+// rather than riding the repository list's revision: the store advances
+// that one on every save today, which would cover the commands by accident,
+// but a cache correct only through another key's over-invalidation is not
+// correct at all.
+func (st *quickLaunchState) quickLaunchCacheHit(repoRev, settingsRev uint64, activeID string, hasRepo, loaded bool, branch string, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap) bool {
+	return st.built &&
+		st.keyCmdSnap == cmdSnap &&
+		st.keyRepoRev == repoRev &&
+		st.keySettingsRev == settingsRev &&
+		st.keyActiveID == activeID &&
+		st.keyHasRepo == hasRepo &&
+		st.keyLoaded == loaded &&
+		st.keyBranch == branch &&
+		sameBackingSlice(st.keyLocal, localSorted) &&
+		sameBackingSlice(st.keyRemote, remoteSorted) &&
+		sameBackingSlice(st.keyRemotes, remotes)
+}
+
 // quickLaunchItems is the palette's item list: repositories in the
 // switcher's order, then the open repository's local branches and remote
 // branches in the sidebar's order, then the menu commands in menu order.
@@ -88,42 +113,46 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	remoteSorted := a.sortedRemoteBranches(snap.Refs.Remote)
 	activeID := a.activeRepoID()
 	hasRepo := a.session.HasRepo()
+	loaded := a.session.Loaded()
 	branch := snap.Status.Branch
 
-	var rev uint64
+	var rev, settingsRev uint64
 	if a.store != nil {
 		rev = a.store.ReposRev()
+		settingsRev = a.store.SettingsRev()
 	}
 	// The command rows grey by the ungated enabled states: the open palette
 	// counts as a dialog of the window, so the gated menu table is false
 	// everywhere in exactly the frames this list is needed. Comparing the
 	// stack snapshot against the cached one allocates nothing on quiet frames.
+	// The settings revision joins the key so a command added, renamed or
+	// deleted in the settings rebuilds the rows, and the loaded flag joins
+	// it because the custom command rows grey while the repository loads —
+	// neither read copies anything.
 	cmdSnap := a.commandEnableSnapshot()
-	if st.built &&
-		st.keyCmdSnap == cmdSnap &&
-		st.keyRepoRev == rev &&
-		st.keyActiveID == activeID &&
-		st.keyHasRepo == hasRepo &&
-		st.keyBranch == branch &&
-		sameBackingSlice(st.keyLocal, localSorted) &&
-		sameBackingSlice(st.keyRemote, remoteSorted) &&
-		sameBackingSlice(st.keyRemotes, snap.Refs.Remotes) {
+	if st.quickLaunchCacheHit(rev, settingsRev, activeID, hasRepo, loaded, branch, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap) {
 		return st.items
 	}
 
 	var repos []store.Repo
+	var cmds []store.CustomCommand
 	if a.store != nil {
 		// The copy carries the revision it was taken at: a list written
 		// between the cheap revision read above and this copy keys on the
-		// newer revision, so the next frame compares the truth.
+		// newer revision, so the next frame compares the truth. The settings
+		// follow the same rule.
 		repos, rev = a.store.ReposWithRev()
+		cmds, settingsRev = a.store.CommandsWithRev()
 	}
-	st.items = buildQuickLaunchItems(repos, activeID, hasRepo, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap)
+	customEnabled := a.customCommandsMenuEnabled()
+	st.items = buildQuickLaunchItems(repos, activeID, hasRepo, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap, cmds, customEnabled)
 	st.builds++
 	st.built = true
 	st.keyRepoRev = rev
+	st.keySettingsRev = settingsRev
 	st.keyActiveID = activeID
 	st.keyHasRepo = hasRepo
+	st.keyLoaded = loaded
 	st.keyBranch = branch
 	st.keyLocal = localSorted
 	st.keyRemote = remoteSorted
@@ -142,8 +171,8 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 // command that opened it. Their rows grey by the ungated states in
 // cmdSnap and draw the menu's shortcut. The ID prefixes keep the kinds
 // apart whatever the names hold, so no two rows can share an ID.
-func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap) []command.Item {
-	items := make([]command.Item, 0, len(repos)+len(localSorted)+len(remoteSorted)+len(appCommands))
+func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap, cmds []store.CustomCommand, customEnabled bool) []command.Item {
+	items := make([]command.Item, 0, len(repos)+len(localSorted)+len(remoteSorted)+len(appCommands)+len(cmds))
 	for _, r := range repos {
 		it := command.Item{
 			ID:       "repo:" + r.ID,
@@ -158,7 +187,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		items = append(items, it)
 	}
 	if !hasRepo {
-		return appendQuickLaunchCommands(items, cmdSnap)
+		return appendQuickLaunchCustomCommands(appendQuickLaunchCommands(items, cmdSnap), cmds, customEnabled)
 	}
 
 	_, visible := sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", nil)
@@ -197,7 +226,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		}
 	}
 
-	return appendQuickLaunchCommands(items, cmdSnap)
+	return appendQuickLaunchCustomCommands(appendQuickLaunchCommands(items, cmdSnap), cmds, customEnabled)
 }
 
 // appendQuickLaunchCommands appends the menu commands of the table in its
@@ -228,6 +257,30 @@ func appendQuickLaunchCommands(items []command.Item, cmdSnap commandEnableSnap) 
 	return items
 }
 
+// appendQuickLaunchCustomCommands appends the repository-targeted custom
+// commands after the menu commands, in the order the settings hold them.
+// They grey by the same condition the menu items of the Custom Commands
+// submenu share — an open and loaded repository with no write in flight —
+// without the dialog gate: the open palette itself is that dialog, exactly
+// as it is for the menu command rows. The ID carries the command's index
+// and its name: the index keeps two same-named commands apart, which the
+// palette's ID uniqueness requires, and the name is what the choice looks
+// the command up by, since the run resolves the first command of the name
+// either way.
+func appendQuickLaunchCustomCommands(items []command.Item, cmds []store.CustomCommand, enabled bool) []command.Item {
+	supported := customCommandsForTarget(cmds, "repository")
+	for i, cmd := range supported {
+		items = append(items, command.Item{
+			ID:       "custom:" + strconv.Itoa(i) + ":" + cmd.Name,
+			Title:    cmd.Name,
+			Detail:   "Custom command",
+			Keywords: "custom command",
+			Disabled: !enabled,
+		})
+	}
+	return items
+}
+
 // chooseQuickLaunch applies the row the palette reported: a repository
 // switches exactly as the Repository Switcher's rows switch; a local or
 // remote branch locates the commit it points at in the History page; a
@@ -254,6 +307,25 @@ func (a *app) chooseQuickLaunch(id string) {
 			return
 		}
 		cmd.Run(a)
+		a.redraw()
+		return
+	}
+	if rest, ok := strings.CutPrefix(id, "custom:"); ok {
+		// The row can be stale the moment it is chosen, exactly as a menu
+		// command's can: the enabled state is computed anew at the choice,
+		// and a frame that already drew a dialog refuses the run, as the
+		// disabled menu item would. The repository is the one open now —
+		// the row never captured it.
+		sep := strings.IndexByte(rest, ':')
+		if sep < 0 {
+			return
+		}
+		name := rest[sep+1:]
+		if name == "" || !a.customCommandsMenuEnabled() || framedDialogs != 0 {
+			return
+		}
+		values := customCommandValues("repository", a.session.Meta().Path, "", "", "")
+		a.customCommandChosen("repository", name, values)
 		a.redraw()
 		return
 	}
