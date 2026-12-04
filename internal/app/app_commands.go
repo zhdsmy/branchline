@@ -1,5 +1,12 @@
 package app
 
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
+)
+
 // appCommand is one menu command of the application: an item of the menu
 // bar that carries an ID. The menu bar builds its items from this table,
 // and the Quick Launch palette lists the same commands — minus Quick
@@ -151,4 +158,48 @@ func appCommandOf(id string) *appCommand {
 		}
 	}
 	return nil
+}
+
+// parseMenuAccelerator converts the accelerator string of a command table
+// entry — the spelling mygo's menus take, "Shift+CmdOrCtrl+F" — into the
+// shortcut the Quick Launch palette draws. CmdOrCtrl is the platform's
+// shortcut modifier, exactly as the menu reads it; the key is one letter,
+// one digit or a comma, the only keys the menu bar accelerates. An empty
+// accelerator converts to the zero shortcut, which draws nothing. Anything
+// the table cannot spell — an unknown modifier, an unrecognized key —
+// reports failure rather than guessing a key the menu would not bind.
+func parseMenuAccelerator(accel string) (command.Shortcut, bool) {
+	if accel == "" {
+		return command.Shortcut{}, true
+	}
+	parts := strings.Split(accel, "+")
+	key, mods := parts[len(parts)-1], parts[:len(parts)-1]
+	var out command.Shortcut
+	for _, m := range mods {
+		switch m {
+		case "CmdOrCtrl":
+			out.Mods |= ui.Cmd
+		case "Shift":
+			out.Mods |= ui.Shift
+		case "Ctrl":
+			out.Mods |= ui.Ctrl
+		case "Alt":
+			out.Mods |= ui.Alt
+		default:
+			return command.Shortcut{}, false
+		}
+	}
+	switch {
+	case len(key) == 1 && key[0] >= 'A' && key[0] <= 'Z':
+		out.Key = ui.KeyA + ui.Key(key[0]-'A')
+	case len(key) == 1 && key[0] >= 'a' && key[0] <= 'z':
+		out.Key = ui.KeyA + ui.Key(key[0]-'a')
+	case len(key) == 1 && key[0] >= '0' && key[0] <= '9':
+		out.Key = ui.Key0 + ui.Key(key[0]-'0')
+	case key == ",":
+		out.Key = ui.KeyComma
+	default:
+		return command.Shortcut{}, false
+	}
+	return out, true
 }
