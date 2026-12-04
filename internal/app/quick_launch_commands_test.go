@@ -259,9 +259,9 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 		t.Errorf("New Worktree… row draws shortcut %+v, want none", it.Shortcut)
 	}
 
-	// Every accelerated menu entry converts: every command row of a menu
-	// item the specification gives an accelerator draws a shortcut, and a
-	// row of an item without one draws none. (Quick Launch… is no row.)
+	// Every command row's shortcut matches the exact expected modifiers and
+	// key of the menu specification, and every non-accelerated item draws
+	// none. (Quick Launch… is no row.)
 	specAccel := map[string]string{}
 	for _, group := range menuBarSpec {
 		for _, w := range group.items {
@@ -276,6 +276,15 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 		if !ok {
 			t.Errorf("specification entry %q missing from the rows", id)
 			continue
+		}
+		menuID := strings.TrimPrefix(id, "cmd:")
+		want, pinned := wantCommandShortcuts[menuID]
+		if !pinned {
+			t.Errorf("command %q missing from wantCommandShortcuts", menuID)
+			continue
+		}
+		if it.Shortcut != want {
+			t.Errorf("row %q (accel %q) shortcut = %+v, want %+v", id, accel, it.Shortcut, want)
 		}
 		if accel == "" && it.Shortcut.Key != ui.KeyUnknown {
 			t.Errorf("row %q draws a shortcut though the menu item has no accelerator", id)
@@ -295,7 +304,9 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 // row is enabled, row for row the states the menu applied in the quiet
 // frame before the palette opened. The open palette counts as a dialog,
 // so a state reading the gated menu table would grey every row: it must
-// not.
+// not, neither on the very first frame the palette opens nor in the steady
+// state after it, and the transition between frame 1 and frame 2 rebuilds
+// nothing (no first-frame flicker).
 func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 	repo := newGitRepo(t, "ql-cmd-grey")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -307,16 +318,43 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 	rig := installMenuBar(h)
 	h.ui.Frame()
 
+	assertRowsMatch := func(phase string, rows []command.Item, expected map[string]bool) int {
+		t.Helper()
+		if len(rows) != len(wantCommandRows) {
+			t.Fatalf("%s: command rows = %d, want %d; the state assertions would prove nothing", phase, len(rows), len(wantCommandRows))
+		}
+		enabledCount := 0
+		for _, it := range rows {
+			id := strings.TrimPrefix(it.ID, "cmd:")
+			want := true
+			if state, managed := expected[id]; managed {
+				want = state
+			}
+			if it.Disabled != !want {
+				t.Errorf("%s: row %q disabled = %v, want %v (expected enabled %v)", phase, it.ID, it.Disabled, !want, want)
+			}
+			if !it.Disabled {
+				enabledCount++
+			}
+		}
+		return enabledCount
+	}
+
+	noRepoUngated := h.app.commandEnabledStates()
 	openQuickLaunchThroughMenu(t, h, rig)
+	st := quickLaunchStateOf(h)
+	// First frame with no repository: rows already hold the exact ungated states.
+	assertRowsMatch("no-repo frame 1", quickLaunchCommandRows(st.items), noRepoUngated)
+	noRepoBuilds := st.builds
 	// One more frame to the palette's steady state: the frame that opens
 	// the palette still reads the pre-palette dialog count, so only the
 	// frame after it shows what a gated reading would do to the rows.
 	h.ui.Frame()
-	st := quickLaunchStateOf(h)
-	rows := quickLaunchCommandRows(st.items)
-	if len(rows) != len(wantCommandRows) {
-		t.Fatalf("command rows = %d, want %d; the state assertions would prove nothing", len(rows), len(wantCommandRows))
+	if st.builds != noRepoBuilds {
+		t.Errorf("no-repo steady frame rebuilt the palette list %d time(s), want 0 (first frame flickered)", st.builds-noRepoBuilds)
 	}
+	rows := quickLaunchCommandRows(st.items)
+	assertRowsMatch("no-repo steady", rows, noRepoUngated)
 	enabled := map[string]bool{}
 	for _, it := range rows {
 		enabled[it.ID] = !it.Disabled
@@ -336,7 +374,9 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 
 	// Open the provisioned repository: with the palette closed the menu
 	// applies the ungated states, and the rows of the reopened palette
-	// must mirror them — every one enabled in this fixture.
+	// must mirror them on the exact first frame and in steady state — every
+	// one enabled in this fixture, with zero rebuilds between frame 1 and
+	// frame 2.
 	escapeCloses(t, h, func() bool { return !st.palette.Open })
 	h.openRepo(repo.StoreRepo())
 	h.drain()
@@ -345,26 +385,43 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 	if h.app.dialogOpen {
 		t.Fatal("fixture: a dialog is open before the palette reopens; the baseline would be the gated one")
 	}
-	openQuickLaunchThroughMenu(t, h, rig)
-	h.ui.Frame()
+	// Use a frame-counting tester so the first-frame check pins literally
+	// one frame after Quick Launch… is clicked.
+	frames := 0
+	view := instantView(h.app.view)
+	measure := ui.NewTester(func(c *ui.Context) {
+		frames++
+		view(c)
+	}, 1200, 800)
+
+	clickMenuItem(t, rig, menuIDQuickLaunch)
+	before := frames
+	measure.Frame()
+	if ran := frames - before; ran != 1 {
+		t.Fatalf("the first palette frame ran as %d frames, want exactly 1", ran)
+	}
+	if !st.palette.Open {
+		t.Fatal("Quick Launch… did not open the palette on its first frame")
+	}
+	if !h.app.dialogOpen {
+		t.Fatal("fixture: the open palette is not counted as a dialog on its first frame")
+	}
+	assertRowsMatch("repo first frame", quickLaunchCommandRows(st.items), baseline)
+	assertRowsMatch("repo first frame vs commandEnabledStates", quickLaunchCommandRows(st.items), h.app.commandEnabledStates())
+	buildsAfterFirst := st.builds
+
+	// Second frame (steady state, dialogOpen is now true before quickLaunchView
+	// runs): must neither rebuild nor grey the rows.
+	before = frames
+	measure.Frame()
+	if ran := frames - before; ran != 1 {
+		t.Fatalf("the steady palette frame ran as %d frames, want exactly 1", ran)
+	}
+	if st.builds != buildsAfterFirst {
+		t.Errorf("steady frame after opening rebuilt the list %d time(s), want 0 (first frame flickered)", st.builds-buildsAfterFirst)
+	}
 	rows = quickLaunchCommandRows(st.items)
-	if len(rows) != len(wantCommandRows) {
-		t.Fatalf("command rows with a repository = %d, want %d", len(rows), len(wantCommandRows))
-	}
-	enabledCount := 0
-	for _, it := range rows {
-		id := strings.TrimPrefix(it.ID, "cmd:")
-		want := true
-		if state, managed := baseline[id]; managed {
-			want = state
-		}
-		if it.Disabled != !want {
-			t.Errorf("row %q disabled = %v, want %v (pre-palette menu state %v)", it.ID, it.Disabled, !want, want)
-		}
-		if !it.Disabled {
-			enabledCount++
-		}
-	}
+	enabledCount := assertRowsMatch("repo steady frame", rows, baseline)
 	// The regression core: the palette counts as a dialog of this window,
 	// and still the rows do not all grey.
 	if !h.app.dialogOpen {
@@ -720,38 +777,100 @@ func TestQuickLaunchCommandsLoopbackSSH(t *testing.T) {
 	}
 }
 
+// wantCommandShortcuts pins the exact parsed shortcut of every command in
+// appCommands — both modifiers and key — so any drift in accelerator parsing
+// or upstream Key constants is caught for every single command, not only a
+// sample.
+var wantCommandShortcuts = map[string]command.Shortcut{
+	menuIDSettings:           {Mods: ui.Cmd, Key: ui.KeyComma},
+	menuIDNewRepository:      {},
+	menuIDClone:              {Mods: ui.Shift | ui.Cmd, Key: ui.KeyN},
+	menuIDAddLocalRepository: {Mods: ui.Cmd, Key: ui.KeyO},
+	menuIDAddSSHRepository:   {},
+	menuIDScanRepositories:   {},
+	menuIDQuickLaunch:        {Mods: ui.Cmd, Key: ui.KeyP},
+	menuIDLocalChanges:       {Mods: ui.Cmd, Key: ui.Key1},
+	menuIDHistory:            {Mods: ui.Cmd, Key: ui.Key2},
+	menuIDRefresh:            {Mods: ui.Cmd, Key: ui.KeyR},
+	menuIDActivity:           {Mods: ui.Alt | ui.Cmd, Key: ui.KeyA},
+	menuIDFetch:              {Mods: ui.Shift | ui.Cmd, Key: ui.KeyF},
+	menuIDQuickFetch:         {Mods: ui.Alt | ui.Shift | ui.Cmd, Key: ui.KeyF},
+	menuIDPull:               {Mods: ui.Shift | ui.Cmd, Key: ui.KeyL},
+	menuIDQuickPull:          {Mods: ui.Alt | ui.Shift | ui.Cmd, Key: ui.KeyL},
+	menuIDPush:               {Mods: ui.Shift | ui.Cmd, Key: ui.KeyP},
+	menuIDQuickPush:          {Mods: ui.Alt | ui.Shift | ui.Cmd, Key: ui.KeyP},
+	menuIDSaveStash:          {Mods: ui.Shift | ui.Cmd, Key: ui.KeyH},
+	menuIDQuickStash:         {Mods: ui.Alt | ui.Shift | ui.Cmd, Key: ui.KeyH},
+	menuIDNewBranch:          {Mods: ui.Shift | ui.Cmd, Key: ui.KeyB},
+	menuIDNewTag:             {Mods: ui.Shift | ui.Cmd, Key: ui.KeyG},
+	menuIDNewWorktree:        {},
+	menuIDApplyPatch:         {},
+	menuIDUpdateSubmodules:   {},
+	menuIDAddSubmodule:       {},
+	menuIDShowInFinder:       {Mods: ui.Ctrl | ui.Cmd, Key: ui.KeyO},
+	menuIDOpenInTerminal:     {Mods: ui.Ctrl | ui.Cmd, Key: ui.KeyT},
+	menuIDOpenInEditor:       {},
+	menuIDRepoSettings:       {},
+}
+
 // parseMenuAccelerator converts every accelerator the command table holds,
-// and the conversions land on the right modifiers and keys. Spellings the
-// menu bar never uses — unknown modifiers, keys outside one letter, one
-// digit or the comma — fail instead of guessing, and the empty accelerator
-// converts to the shortcut that draws nothing.
+// and the conversions land on the exact modifiers and keys for every table
+// entry as well as every letter, digit and comma. Spellings the menu bar
+// never uses — unknown modifiers, keys outside one letter, one digit or the
+// comma — fail instead of guessing, and the empty accelerator converts to
+// the shortcut that draws nothing.
 func TestParseMenuAccelerator(t *testing.T) {
+	if len(appCommands) != len(wantCommandShortcuts) {
+		t.Fatalf("appCommands has %d entries, wantCommandShortcuts pins %d", len(appCommands), len(wantCommandShortcuts))
+	}
 	for _, cmd := range appCommands {
-		if _, ok := parseMenuAccelerator(cmd.Accelerator); !ok {
+		want, pinned := wantCommandShortcuts[cmd.ID]
+		if !pinned {
+			t.Errorf("table entry %q missing from wantCommandShortcuts", cmd.ID)
+			continue
+		}
+		got, ok := parseMenuAccelerator(cmd.Accelerator)
+		if !ok {
 			t.Errorf("table entry %q accelerator %q does not convert", cmd.ID, cmd.Accelerator)
+			continue
+		}
+		if got != want {
+			t.Errorf("table entry %q accelerator %q = %+v, want %+v", cmd.ID, cmd.Accelerator, got, want)
 		}
 	}
 
-	cases := []struct {
-		accel string
-		mods  ui.Modifiers
-		key   ui.Key
+	letters := []struct {
+		ch  byte
+		key ui.Key
 	}{
-		{"CmdOrCtrl+,", ui.Cmd, ui.KeyComma},
-		{"Shift+CmdOrCtrl+F", ui.Shift | ui.Cmd, ui.KeyF},
-		{"Alt+Shift+CmdOrCtrl+P", ui.Alt | ui.Shift | ui.Cmd, ui.KeyP},
-		{"Ctrl+CmdOrCtrl+O", ui.Ctrl | ui.Cmd, ui.KeyO},
-		{"CmdOrCtrl+1", ui.Cmd, ui.Key1},
-		{"Alt+CmdOrCtrl+A", ui.Alt | ui.Cmd, ui.KeyA},
+		{'A', ui.KeyA}, {'B', ui.KeyB}, {'C', ui.KeyC}, {'D', ui.KeyD}, {'E', ui.KeyE},
+		{'F', ui.KeyF}, {'G', ui.KeyG}, {'H', ui.KeyH}, {'I', ui.KeyI}, {'J', ui.KeyJ},
+		{'K', ui.KeyK}, {'L', ui.KeyL}, {'M', ui.KeyM}, {'N', ui.KeyN}, {'O', ui.KeyO},
+		{'P', ui.KeyP}, {'Q', ui.KeyQ}, {'R', ui.KeyR}, {'S', ui.KeyS}, {'T', ui.KeyT},
+		{'U', ui.KeyU}, {'V', ui.KeyV}, {'W', ui.KeyW}, {'X', ui.KeyX}, {'Y', ui.KeyY},
+		{'Z', ui.KeyZ},
 	}
-	for _, tc := range cases {
-		got, ok := parseMenuAccelerator(tc.accel)
-		if !ok {
-			t.Errorf("accelerator %q failed to convert", tc.accel)
-			continue
+	for _, tc := range letters {
+		for _, ch := range []byte{tc.ch, tc.ch + ('a' - 'A')} {
+			accel := "CmdOrCtrl+" + string(ch)
+			got, ok := parseMenuAccelerator(accel)
+			if !ok || got.Mods != ui.Cmd || got.Key != tc.key {
+				t.Errorf("accelerator %q = (%+v, %v), want (mods=%v key=%v, true)", accel, got, ok, ui.Cmd, tc.key)
+			}
 		}
-		if got.Mods != tc.mods || got.Key != tc.key {
-			t.Errorf("accelerator %q = %+v, want mods %v key %v", tc.accel, got, tc.mods, tc.key)
+	}
+	digits := []struct {
+		ch  byte
+		key ui.Key
+	}{
+		{'0', ui.Key0}, {'1', ui.Key1}, {'2', ui.Key2}, {'3', ui.Key3}, {'4', ui.Key4},
+		{'5', ui.Key5}, {'6', ui.Key6}, {'7', ui.Key7}, {'8', ui.Key8}, {'9', ui.Key9},
+	}
+	for _, tc := range digits {
+		accel := "CmdOrCtrl+" + string(tc.ch)
+		got, ok := parseMenuAccelerator(accel)
+		if !ok || got.Mods != ui.Cmd || got.Key != tc.key {
+			t.Errorf("accelerator %q = (%+v, %v), want (mods=%v key=%v, true)", accel, got, ok, ui.Cmd, tc.key)
 		}
 	}
 	if got, ok := parseMenuAccelerator(""); !ok || got != (command.Shortcut{}) {

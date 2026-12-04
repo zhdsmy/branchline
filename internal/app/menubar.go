@@ -72,16 +72,16 @@ const (
 // start enabled, and the per-frame syncMenuBarEnabled applies the real
 // state once the menu is attached.
 func appMenuBar(getApp func() *app) *mygo.Menu {
-	click := func(fn func(a *app)) func(*mygo.MenuItem, *mygo.Window) {
-		return func(it *mygo.MenuItem, _ *mygo.Window) {
+	click := func(entry *appCommand) func(*mygo.MenuItem, *mygo.Window) {
+		return func(_ *mygo.MenuItem, _ *mygo.Window) {
 			a := getApp()
 			if a == nil {
 				return
 			}
-			if _, managed := a.menuBarEnabledStates()[it.ID]; managed && a.dialogOpen {
+			if entry.Enable != cmdEnableExempt && a.dialogOpen {
 				return
 			}
-			fn(a)
+			entry.Run(a)
 			a.redraw()
 		}
 	}
@@ -93,7 +93,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 		if entry == nil {
 			panic("app: menu item without a command table entry: " + id)
 		}
-		return &mygo.MenuItem{ID: entry.ID, Label: entry.Title, Accelerator: entry.Accelerator, Click: click(entry.Run)}
+		return &mygo.MenuItem{ID: entry.ID, Label: entry.Title, Accelerator: entry.Accelerator, Click: click(entry)}
 	}
 	appName := mygo.App.Name()
 	return mygo.NewMenu([]*mygo.MenuItem{
@@ -238,38 +238,15 @@ func (a *app) menuUpdateSubmodulesEnabled() bool {
 // windows are not part of the main window the gate watches, and opening
 // either never conflicts with a dialog.
 func (a *app) commandEnabledStates() map[string]bool {
-	syncOK := a.syncActionsEnabled()
-	createOK := a.menuCreateEnabled()
-	hasRepo := a.session.HasRepo()
-	return map[string]bool{
-		menuIDNewRepository:      true,
-		menuIDClone:              true,
-		menuIDAddLocalRepository: true,
-		menuIDAddSSHRepository:   true,
-		menuIDScanRepositories:   true,
-		menuIDQuickLaunch:        true,
-		menuIDLocalChanges:       hasRepo,
-		menuIDHistory:            hasRepo,
-		menuIDRefresh:            hasRepo,
-		menuIDFetch:              syncOK,
-		menuIDQuickFetch:         syncOK,
-		menuIDPull:               syncOK,
-		menuIDQuickPull:          syncOK,
-		menuIDPush:               syncOK,
-		menuIDQuickPush:          syncOK,
-		menuIDSaveStash:          hasRepo,
-		menuIDQuickStash:         a.quickStashEnabled(),
-		menuIDNewBranch:          createOK,
-		menuIDNewTag:             createOK,
-		menuIDNewWorktree:        createOK,
-		menuIDApplyPatch:         hasRepo,
-		menuIDUpdateSubmodules:   a.menuUpdateSubmodulesEnabled(),
-		menuIDAddSubmodule:       a.menuAddSubmoduleEnabled(),
-		menuIDShowInFinder:       hasRepo,
-		menuIDOpenInTerminal:     hasRepo,
-		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
-		menuIDRepoSettings:       hasRepo,
+	snap := a.commandEnableSnapshot()
+	states := make(map[string]bool, len(appCommands))
+	for i := range appCommands {
+		c := &appCommands[i]
+		if enabled, managed := snap.enabled(c); managed {
+			states[c.ID] = enabled
+		}
 	}
+	return states
 }
 
 // menuBarEnabledStates computes the enabled state of every menu item the
@@ -293,7 +270,9 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 // call, so only a change is applied: the last state applied to an item is
 // remembered in a.menubarEnabled, and an item absent from it — the first
 // frame after the menu was attached — is applied once, since the template
-// starts every item enabled.
+// starts every item enabled. Reading commandEnableSnapshot directly keeps
+// quiet frames free of per-frame map allocations while staying on the same
+// table as menuBarEnabledStates.
 func (a *app) syncMenuBarEnabled() {
 	if a.menubar == nil {
 		return
@@ -305,12 +284,21 @@ func (a *app) syncMenuBarEnabled() {
 	if apply == nil {
 		apply = func(it *mygo.MenuItem, enabled bool) { it.SetEnabled(enabled) }
 	}
-	for id, want := range a.menuBarEnabledStates() {
-		if got, ok := a.menubarEnabled[id]; ok && got == want {
+	snap := a.commandEnableSnapshot()
+	for i := range appCommands {
+		c := &appCommands[i]
+		want, managed := snap.enabled(c)
+		if !managed {
 			continue
 		}
-		a.menubarEnabled[id] = want
-		if it := a.menubar.ItemByID(id); it != nil {
+		if a.dialogOpen {
+			want = false
+		}
+		if got, ok := a.menubarEnabled[c.ID]; ok && got == want {
+			continue
+		}
+		a.menubarEnabled[c.ID] = want
+		if it := a.menubar.ItemByID(c.ID); it != nil {
 			apply(it, want)
 		}
 	}

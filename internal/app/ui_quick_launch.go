@@ -17,8 +17,8 @@ import (
 // the open repository, its checked-out branch, the sorted branch and remote
 // slices of its snapshot, or the enabled state of any menu command. builds
 // counts the builds so tests can prove quiet frames build nothing. The key*
-// fields are the inputs the cached list was built from; keyCmdEnabled reuses
-// its backing array across frames so the comparison allocates nothing.
+// fields are the inputs the cached list was built from; keyCmdSnap is a small
+// value struct so comparing command enablement allocates nothing.
 type quickLaunchState struct {
 	palette command.State
 
@@ -26,14 +26,14 @@ type quickLaunchState struct {
 	builds int
 	built  bool
 
-	keyRepoRev    uint64
-	keyActiveID   string
-	keyHasRepo    bool
-	keyBranch     string
-	keyLocal      []git.Branch
-	keyRemote     []git.Branch
-	keyRemotes    []string
-	keyCmdEnabled []bool
+	keyRepoRev  uint64
+	keyActiveID string
+	keyHasRepo  bool
+	keyBranch   string
+	keyLocal    []git.Branch
+	keyRemote   []git.Branch
+	keyRemotes  []string
+	keyCmdSnap  commandEnableSnap
 }
 
 // quickLaunchUI returns the app's Quick Launch state, creating it on first
@@ -96,21 +96,11 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	}
 	// The command rows grey by the ungated enabled states: the open palette
 	// counts as a dialog of the window, so the gated menu table is false
-	// everywhere in exactly the frames this list is needed. The comparison
-	// walks the fixed table order against the cached states and recycles
-	// their backing array, so a quiet frame allocates nothing for it.
-	cmdStates := a.commandEnabledStates()
-	cmdUnchanged := len(st.keyCmdEnabled) == len(appCommands)
-	if cmdUnchanged {
-		for i := range appCommands {
-			if quickLaunchCommandEnabled(cmdStates, &appCommands[i]) != st.keyCmdEnabled[i] {
-				cmdUnchanged = false
-				break
-			}
-		}
-	}
+	// everywhere in exactly the frames this list is needed. Comparing the
+	// stack snapshot against the cached one allocates nothing on quiet frames.
+	cmdSnap := a.commandEnableSnapshot()
 	if st.built &&
-		cmdUnchanged &&
+		st.keyCmdSnap == cmdSnap &&
 		st.keyRepoRev == rev &&
 		st.keyActiveID == activeID &&
 		st.keyHasRepo == hasRepo &&
@@ -128,7 +118,7 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 		// newer revision, so the next frame compares the truth.
 		repos, rev = a.store.ReposWithRev()
 	}
-	st.items = buildQuickLaunchItems(repos, activeID, hasRepo, localSorted, remoteSorted, snap.Refs.Remotes, cmdStates)
+	st.items = buildQuickLaunchItems(repos, activeID, hasRepo, localSorted, remoteSorted, snap.Refs.Remotes, cmdSnap)
 	st.builds++
 	st.built = true
 	st.keyRepoRev = rev
@@ -138,21 +128,8 @@ func (a *app) quickLaunchItems(st *quickLaunchState) []command.Item {
 	st.keyLocal = localSorted
 	st.keyRemote = remoteSorted
 	st.keyRemotes = snap.Refs.Remotes
-	st.keyCmdEnabled = st.keyCmdEnabled[:0]
-	for i := range appCommands {
-		st.keyCmdEnabled = append(st.keyCmdEnabled, quickLaunchCommandEnabled(cmdStates, &appCommands[i]))
-	}
+	st.keyCmdSnap = cmdSnap
 	return st.items
-}
-
-// quickLaunchCommandEnabled is the enabled state of one command for the
-// palette's rows and the choice's re-check, the menu bar's reading minus
-// the dialog gate: a command the menu bar does not manage — Settings… and
-// Activity, whose windows are no part of the window the gate watches — is
-// always available, everything else holds the ungated table's entry.
-func quickLaunchCommandEnabled(states map[string]bool, c *appCommand) bool {
-	enabled, managed := states[c.ID]
-	return !managed || enabled
 }
 
 // buildQuickLaunchItems assembles the palette's rows. The open repository is
@@ -163,9 +140,9 @@ func quickLaunchCommandEnabled(states map[string]bool, c *appCommand) bool {
 // in the table's menu order — Settings… first, then File, View and
 // Repository — minus Quick Launch… itself: the palette never lists the very
 // command that opened it. Their rows grey by the ungated states in
-// cmdStates and draw the menu's shortcut. The ID prefixes keep the kinds
+// cmdSnap and draw the menu's shortcut. The ID prefixes keep the kinds
 // apart whatever the names hold, so no two rows can share an ID.
-func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, localSorted, remoteSorted []git.Branch, remotes []string, cmdStates map[string]bool) []command.Item {
+func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, localSorted, remoteSorted []git.Branch, remotes []string, cmdSnap commandEnableSnap) []command.Item {
 	items := make([]command.Item, 0, len(repos)+len(localSorted)+len(remoteSorted)+len(appCommands))
 	for _, r := range repos {
 		it := command.Item{
@@ -181,7 +158,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		items = append(items, it)
 	}
 	if !hasRepo {
-		return appendQuickLaunchCommands(items, cmdStates)
+		return appendQuickLaunchCommands(items, cmdSnap)
 	}
 
 	_, visible := sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", nil)
@@ -220,7 +197,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		}
 	}
 
-	return appendQuickLaunchCommands(items, cmdStates)
+	return appendQuickLaunchCommands(items, cmdSnap)
 }
 
 // appendQuickLaunchCommands appends the menu commands of the table in its
@@ -229,18 +206,19 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 // opened it. The rows grey by the ungated enabled states and draw the
 // menu's shortcut; one the table cannot spell draws none rather than a
 // wrong one, and the tests pin down that every entry converts.
-func appendQuickLaunchCommands(items []command.Item, cmdStates map[string]bool) []command.Item {
+func appendQuickLaunchCommands(items []command.Item, cmdSnap commandEnableSnap) []command.Item {
 	for i := range appCommands {
 		cmd := &appCommands[i]
 		if cmd.ID == menuIDQuickLaunch {
 			continue
 		}
+		enabled, _ := cmdSnap.enabled(cmd)
 		it := command.Item{
 			ID:       "cmd:" + cmd.ID,
 			Title:    cmd.Title,
 			Detail:   cmd.Menu + " menu",
 			Keywords: "command",
-			Disabled: !quickLaunchCommandEnabled(cmdStates, cmd),
+			Disabled: !enabled,
 		}
 		if shortcut, ok := parseMenuAccelerator(cmd.Accelerator); ok {
 			it.Shortcut = shortcut
@@ -272,7 +250,7 @@ func (a *app) chooseQuickLaunch(id string) {
 		if cmd == nil {
 			return
 		}
-		if !quickLaunchCommandEnabled(a.commandEnabledStates(), cmd) || framedDialogs != 0 {
+		if enabled, _ := a.commandEnableSnapshot().enabled(cmd); !enabled || framedDialogs != 0 {
 			return
 		}
 		cmd.Run(a)
