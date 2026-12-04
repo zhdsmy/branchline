@@ -377,9 +377,13 @@ func interactiveRebasePlanProblem(rows []*interactiveRebaseRow) string {
 	kept := false
 	for _, row := range rows {
 		switch row.action {
-		case "Squash", "Fixup":
+		case "Squash":
 			if !kept {
-				return "The oldest kept commit cannot be " + irActionBackend(row.action) + ": it has no previous commit to fold into."
+				return "The oldest kept commit cannot be squashed: it has no previous commit to fold into."
+			}
+		case "Fixup":
+			if !kept {
+				return "The oldest kept commit cannot be a fixup: it has no previous commit to fold into."
 			}
 		}
 		if row.action != "Drop" {

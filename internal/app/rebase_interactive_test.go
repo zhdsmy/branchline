@@ -585,7 +585,7 @@ func TestRebaseInteractiveOldestKeptCannotFold(t *testing.T) {
 
 	chooseIRAction(t, h, hashes[0], "Pick", "Drop")
 	chooseIRAction(t, h, hashes[1], "Pick", "Squash")
-	if !hasExactText(h.ui, "The oldest kept commit cannot be squash: it has no previous commit to fold into.") {
+	if !hasExactText(h.ui, "The oldest kept commit cannot be squashed: it has no previous commit to fold into.") {
 		t.Fatalf("fold validation error missing; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -594,7 +594,7 @@ func TestRebaseInteractiveOldestKeptCannotFold(t *testing.T) {
 
 	// Fixup on the oldest kept commit is equally refused.
 	chooseIRAction(t, h, hashes[1], "Squash", "Fixup")
-	if !hasExactText(h.ui, "The oldest kept commit cannot be fixup: it has no previous commit to fold into.") {
+	if !hasExactText(h.ui, "The oldest kept commit cannot be a fixup: it has no previous commit to fold into.") {
 		t.Fatalf("fixup fold validation error missing; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -603,7 +603,7 @@ func TestRebaseInteractiveOldestKeptCannotFold(t *testing.T) {
 
 	// Dropping the folded row too leaves a valid plan again: ir three picks.
 	chooseIRAction(t, h, hashes[1], "Fixup", "Drop")
-	if hasExactText(h.ui, "The oldest kept commit cannot be squash: it has no previous commit to fold into.") {
+	if hasExactText(h.ui, "The oldest kept commit cannot be squashed: it has no previous commit to fold into.") {
 		t.Fatal("fold validation error survived the fix")
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || btn.Disabled {
