@@ -116,6 +116,26 @@ func TestCustomCommandSubstituteGitArgs(t *testing.T) {
 			}
 		})
 	}
+
+	// A value that happens to contain another placeholder's spelling (such as
+	// a legal Git branch named x${sha} or a repository path containing
+	// ${branch}) must land byte for byte without a second pass expanding it.
+	t.Run("value containing another placeholder is not re-substituted", func(t *testing.T) {
+		tricky := [][2]string{
+			{"branch", "x${sha}"},
+			{"ref", "refs/heads/x${sha}"},
+			{"sha", "abc123"},
+			{"repo", "/tmp/r${branch}"},
+		}
+		got, err := substituteGitArgs(`tag cc-${branch} ${sha} ${repo}`, tricky)
+		if err != nil {
+			t.Fatalf("substituteGitArgs: %v", err)
+		}
+		want := []string{"tag", "cc-x${sha}", "abc123", "/tmp/r${branch}"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("substituteGitArgs = %#v, want %#v", got, want)
+		}
+	})
 }
 
 // A shell custom command runs through the production assembly in a real
@@ -141,6 +161,7 @@ func TestCustomCommandScriptShellSafety(t *testing.T) {
 		{"semicolon", "; touch " + sentinel},
 		{"backticks", "`touch " + sentinel + "`"},
 		{"newline", "one\ntwo"},
+		{"non-ASCII", "发布/测试"},
 	}
 	for _, tc := range values {
 		t.Run(tc.name+" quoted", func(t *testing.T) {
@@ -216,6 +237,30 @@ func TestCustomCommandScriptShellSafety(t *testing.T) {
 		}
 		if string(data) != "line one\nline two" {
 			t.Fatalf("output bytes = %q, want the exact two-line value", data)
+		}
+	})
+
+	// A value carrying another placeholder's spelling stays literal in the
+	// script path too: the script only rewrites placeholder tokens to
+	// BRANCHLINE_* variable names and never re-scans exported values.
+	t.Run("placeholder-shaped value stays literal in script", func(t *testing.T) {
+		out := filepath.Join(tmp, "out-placeholder-branch")
+		vals := [][2]string{
+			{"branch", "x${sha}"},
+			{"ref", "refs/heads/x${sha}"},
+			{"sha", "abc123"},
+			{"repo", repo.Path()},
+		}
+		script := customCommandScript(`printf '%s|%s' "${branch}" "${sha}" > `+git.ShellQuote(out), vals)
+		if _, err := r.Script(script); err != nil {
+			t.Fatalf("script failed: %v", err)
+		}
+		data, err := os.ReadFile(out)
+		if err != nil {
+			t.Fatalf("read output: %v", err)
+		}
+		if string(data) != "x${sha}|abc123" {
+			t.Fatalf("output bytes = %q, want %q", data, "x${sha}|abc123")
 		}
 	})
 }

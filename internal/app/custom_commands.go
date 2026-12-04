@@ -157,21 +157,32 @@ func splitGitArgs(input string) ([]string, error) {
 	return args, nil
 }
 
+// placeholderReplacer builds a single-pass replacer from placeholder tokens
+// to their values, so a value that happens to contain another placeholder's
+// spelling (for example a branch named x${sha}) lands byte for byte and is
+// never scanned again.
+func placeholderReplacer(values [][2]string) *strings.Replacer {
+	pairs := make([]string, 0, len(values)*2)
+	for _, v := range values {
+		pairs = append(pairs, "${"+v[0]+"}", v[1])
+	}
+	return strings.NewReplacer(pairs...)
+}
+
 // substituteGitArgs renders the argument vector of a Git custom command:
 // the line splits first, then each placeholder inside each argument takes
-// its value byte for byte, so spaces, quotes or metacharacters of a value
-// never leave or re-split the argument they landed in. Substituting after
+// its value byte for byte in a single pass, so spaces, quotes, metacharacters
+// or placeholder-shaped text in a value never leave or re-split the argument
+// they landed in and are never substituted a second time. Substituting after
 // the split, never before, is what keeps the value inside one argument.
 func substituteGitArgs(input string, values [][2]string) ([]string, error) {
 	args, err := splitGitArgs(input)
 	if err != nil {
 		return nil, err
 	}
+	r := placeholderReplacer(values)
 	for i, arg := range args {
-		for _, v := range values {
-			arg = strings.ReplaceAll(arg, "${"+v[0]+"}", v[1])
-		}
-		args[i] = arg
+		args[i] = r.Replace(arg)
 	}
 	return args, nil
 }
@@ -206,14 +217,10 @@ func customCommandScript(userScript string, values [][2]string) string {
 }
 
 // substituteForDisplay renders the script text the confirmation dialog
-// shows: every placeholder replaced by its value, byte for byte. It is only
-// a display — the run never parses this text.
+// shows: every placeholder replaced by its value in a single pass, byte for
+// byte. It is only a display — the run never parses this text.
 func substituteForDisplay(userScript string, values [][2]string) string {
-	out := userScript
-	for _, v := range values {
-		out = strings.ReplaceAll(out, "${"+v[0]+"}", v[1])
-	}
-	return out
+	return placeholderReplacer(values).Replace(userScript)
 }
 
 // placeholderHelp is the hint line under the command field of the settings
