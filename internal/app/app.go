@@ -334,6 +334,7 @@ func Run() error {
 	}
 	var mainApp *app
 	menubar := appMenuBar(func() *app { return mainApp })
+	deepLinks := &deepLinkRouter{}
 	mygo.App.WhenReady(func() {
 		s, notice := openUserStore()
 		a := newApp(s)
@@ -363,6 +364,10 @@ func Run() error {
 		a.loadGitHubToken()
 		startAutoRefresh(a)
 		a.openStartupRepo()
+		// Links that arrived before the app existed — the one it may have
+		// been launched with — flush after the startup repository opened,
+		// in the order they arrived.
+		deepLinks.start(a)
 	})
 	mygo.App.OnActivate(func(bool) {
 		if mainApp != nil {
@@ -377,6 +382,10 @@ func Run() error {
 	mygo.App.OnWindowAllClosed(func() {
 		mygo.App.Quit()
 	})
+	// Registered before Run so the URL the app was launched with reaches the
+	// router: it queues while mainApp does not exist yet and hands over
+	// directly afterwards.
+	mygo.App.OnOpenURL(deepLinks.receive)
 	// The menu bar is the one appMenuBar built above; its items act on the
 	// app WhenReady assigns to mainApp, resolved when each click runs.
 	mygo.App.SetMenu(menubar)
