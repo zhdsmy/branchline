@@ -8,7 +8,10 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -461,6 +464,9 @@ func TestStatisticsReadFailure(t *testing.T) {
 	if !h.ui.HasText("git log: fatal: broken stats fixture") {
 		t.Errorf("the read failure is not on screen; texts=%q", h.ui.Texts())
 	}
+	if h.ui.HasText("Counting commits…") {
+		t.Error("the counting state survived the failed read")
+	}
 	if h.ui.HasText(statsFixtureSummary()) {
 		t.Error("a summary shows for the failed read")
 	}
@@ -557,4 +563,346 @@ func TestStatisticsLoopbackSSHScopes(t *testing.T) {
 	if !h.ui.HasText(wantAll) {
 		t.Errorf("SSH all-branches summary missing %q; texts=%q", wantAll, h.ui.Texts())
 	}
+}
+
+// statsScopeFailExecutor blocks or fails git log for All Branches (--branches)
+// while passing every other command to real, so a test can switch back to the
+// cached Current Branch while the other scope is in flight or after its error
+// has already been posted.
+type statsScopeFailExecutor struct {
+	real        git.Executor
+	block       bool
+	entered     chan struct{}
+	release     chan struct{}
+	canceled    chan struct{}
+	enteredOnce sync.Once
+}
+
+func (e *statsScopeFailExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if len(args) > 0 && args[0] == "log" {
+		for _, a := range args[1:] {
+			if a == "--branches" {
+				e.enteredOnce.Do(func() {
+					if e.entered != nil {
+						close(e.entered)
+					}
+				})
+				if e.block {
+					select {
+					case <-e.release:
+						return nil, &git.Error{Args: args, ExitCode: 128, Stderr: "fatal: all-branches failed\n"}
+					case <-ctx.Done():
+						if e.canceled != nil {
+							select {
+							case e.canceled <- struct{}{}:
+							default:
+							}
+						}
+						return nil, &git.Error{Args: args, ExitCode: 128, Stderr: "fatal: all-branches canceled-err\n"}
+					}
+				}
+				return nil, &git.Error{Args: args, ExitCode: 128, Stderr: "fatal: all-branches failed\n"}
+			}
+		}
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *statsScopeFailExecutor) Describe() string { return e.real.Describe() }
+
+// Switching back to an already-cached scope while another scope's read is in
+// flight cancels that read and discards its late error: the error never leaks
+// into the active scope's state, even when the failure was already queued for
+// the UI thread before the user switched back.
+func TestStatisticsScopeSwitchToCachedCancelsInFlightAndDoesNotLeakError(t *testing.T) {
+	t.Run("cancels in-flight read", func(t *testing.T) {
+		repo := statsUIFixture(t, "stats-scope-cancel")
+		h := openChangesHarness(t, repo)
+
+		openStatisticsThroughMenu(t, h)
+		h.drain()
+		if !h.ui.HasText(statsFixtureSummary()) {
+			t.Fatalf("Current Branch summary missing; texts=%q", h.ui.Texts())
+		}
+
+		repoGit := h.app.session.Repo()
+		ex := &statsScopeFailExecutor{
+			real:     repoGit.Exec,
+			block:    true,
+			entered:  make(chan struct{}),
+			release:  make(chan struct{}),
+			canceled: make(chan struct{}, 1),
+		}
+		repoGit.Exec = ex
+		t.Cleanup(func() {
+			close(ex.release)
+			if repoGit.Exec == ex {
+				repoGit.Exec = ex.real
+			}
+		})
+
+		clickStatsRadio(t, h, "All Branches")
+		select {
+		case <-ex.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("All Branches read never entered git log")
+		}
+
+		// Switch back to the cached Current Branch while All Branches is in flight.
+		clickStatsRadio(t, h, "Current Branch")
+		select {
+		case <-ex.canceled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("switching back to cached Current Branch did not cancel the in-flight All Branches read")
+		}
+		h.drain()
+
+		if st := statsStateOf(h); st.readErr != "" {
+			t.Errorf("leaked readErr = %q after switching back to cached scope", st.readErr)
+		}
+		if !h.ui.HasText(statsFixtureSummary()) {
+			t.Errorf("cached Current Branch summary lost; texts=%q", h.ui.Texts())
+		}
+	})
+
+	t.Run("drops already-queued error completion", func(t *testing.T) {
+		repo := statsUIFixture(t, "stats-scope-queued-err")
+		h := openChangesHarness(t, repo)
+
+		openStatisticsThroughMenu(t, h)
+		h.drain()
+
+		repoGit := h.app.session.Repo()
+		doneCh := make(chan struct{})
+		ex := &statsScopeFailExecutor{
+			real:    repoGit.Exec,
+			block:   false,
+			entered: doneCh,
+		}
+		repoGit.Exec = ex
+		t.Cleanup(func() {
+			if repoGit.Exec == ex {
+				repoGit.Exec = ex.real
+			}
+		})
+
+		// Start All Branches (returns error immediately and posts its completion
+		// onto the UI queue), then switch back to cached Current Branch before
+		// the queued completion runs.
+		clickStatsRadio(t, h, "All Branches")
+		select {
+		case <-doneCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("All Branches read never ran")
+		}
+		clickStatsRadio(t, h, "Current Branch")
+		h.drain()
+
+		if st := statsStateOf(h); st.readErr != "" {
+			t.Errorf("queued error from All Branches leaked into readErr = %q while viewing Current Branch", st.readErr)
+		}
+		if !h.ui.HasText(statsFixtureSummary()) {
+			t.Errorf("cached Current Branch summary lost; texts=%q", h.ui.Texts())
+		}
+	})
+}
+
+// Switching to another repository while a statistics read is in flight cancels
+// the git command, closes the dialog, and drops any late completion so nothing
+// from the old repository touches the new one.
+func TestStatisticsRepoSwitchCancelsRead(t *testing.T) {
+	repoA := statsUIFixture(t, "stats-switch-a")
+	repoB := newGitRepo(t, "stats-switch-b")
+	repoB.CommitFile("b.txt", "b\n", "repo b initial")
+
+	h := openChangesHarness(t, repoA)
+	repoGit := h.app.session.Repo()
+	blocking := &statsBlockingAppExecutor{
+		real:     repoGit.Exec,
+		release:  make(chan struct{}),
+		canceled: make(chan struct{}, 1),
+		entered:  make(chan struct{}),
+	}
+	repoGit.Exec = blocking
+	t.Cleanup(func() {
+		close(blocking.release)
+		if repoGit.Exec == blocking {
+			repoGit.Exec = blocking.real
+		}
+	})
+
+	openStatisticsThroughMenu(t, h)
+	select {
+	case <-blocking.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("repo A statistics read never entered git log")
+	}
+
+	h.openRepo(repoB.StoreRepo())
+	select {
+	case <-blocking.canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("switching repositories did not cancel the in-flight statistics read")
+	}
+	h.drain()
+
+	st := statsStateOf(h)
+	if st.open {
+		t.Fatal("the Statistics dialog remained open after switching repositories")
+	}
+	if len(st.cache) != 0 {
+		t.Errorf("late completion from repo A populated repo B cache: %d entries", len(st.cache))
+	}
+}
+
+// statsMalformedExecutor returns a corrupt line for git log so the UI test
+// verifies that a malformed stream displays a readable error and leaves the
+// counting state instead of hanging.
+type statsMalformedExecutor struct {
+	real git.Executor
+}
+
+func (e *statsMalformedExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if len(args) > 0 && args[0] == "log" {
+		return []byte("1700000000\x00Broken\nName\x00broken@example.com\n"), nil
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *statsMalformedExecutor) Describe() string { return e.real.Describe() }
+
+// A malformed statistics stream fails with a readable error and never stays
+// stuck on the counting line.
+func TestStatisticsMalformedStreamShowsReadableError(t *testing.T) {
+	repo := statsUIFixture(t, "stats-malformed")
+	h := openChangesHarness(t, repo)
+
+	repoGit := h.app.session.Repo()
+	ex := &statsMalformedExecutor{real: repoGit.Exec}
+	repoGit.Exec = ex
+	t.Cleanup(func() {
+		if repoGit.Exec == ex {
+			repoGit.Exec = ex.real
+		}
+	})
+
+	openStatisticsThroughMenu(t, h)
+	h.drain()
+
+	if h.ui.HasText("Counting commits…") {
+		t.Fatal("dialog stayed stuck on Counting commits… after a malformed stream")
+	}
+	found := false
+	for _, txt := range h.ui.Texts() {
+		if strings.Contains(txt, "malformed statistics line") {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("readable parse error missing; texts=%q", h.ui.Texts())
+	}
+}
+
+// A large repository emits streaming progress ("Counting commits… 2000 so far")
+// before finishing; afterwards Enter closes the dialog even after clicking a
+// segment, and clicking the Close button also closes it.
+func TestStatisticsProgressAndCloseInteractions(t *testing.T) {
+	repo := newGitRepo(t, "stats-progress")
+	var b strings.Builder
+	base := int64(1700000000)
+	for i := 0; i < 2100; i++ {
+		fmt.Fprintf(&b, "commit refs/heads/main\nmark :%d\n", i+1)
+		fmt.Fprintf(&b, "author Bulk Author <bulk@example.com> %d +0000\n", base+int64(i))
+		fmt.Fprintf(&b, "committer Seed <seed@example.com> %d +0000\n", base+int64(i))
+		msg := fmt.Sprintf("bulk %d", i)
+		fmt.Fprintf(&b, "data %d\n%s\n", len(msg), msg)
+		if i > 0 {
+			fmt.Fprintf(&b, "from :%d\n", i)
+		}
+		content := fmt.Sprintf("c %d\n", i)
+		fmt.Fprintf(&b, "M 100644 inline f.txt\ndata %d\n%s\n", len(content), content)
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir = repo.dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0")
+	cmd.Stdin = strings.NewReader(b.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+
+	h := openChangesHarness(t, repo)
+	rig := openStatisticsThroughMenu(t, h)
+
+	// The first queued callback from the 2100-commit stream is emit(2000).
+	h.queue.RunNext(t)
+	h.ui.Frame()
+	if !h.ui.HasText("Counting commits… 2000 so far") {
+		t.Errorf("progress text missing; texts=%q", h.ui.Texts())
+	}
+
+	h.drain()
+	if !h.ui.HasText("2100 commits by 1 author") {
+		t.Errorf("completed summary missing; texts=%q", h.ui.Texts())
+	}
+
+	// Move focus onto a segment, then confirm Enter still closes the dialog.
+	clickStatsRadio(t, h, "Last 12 Months")
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	if statsStateOf(h).open {
+		t.Fatal("Enter did not close the Statistics dialog after clicking a segment")
+	}
+
+	// Reopen and close through the Close button itself.
+	clickMenuItem(t, rig, menuIDStatistics)
+	h.ui.Frame()
+	h.drain()
+	if !statsStateOf(h).open {
+		t.Fatal("dialog did not reopen")
+	}
+	btn, ok := h.ui.AccessByRole(ui.RoleButton, "Close")
+	if !ok {
+		t.Fatalf("Close button missing; texts=%q", h.ui.Texts())
+	}
+	h.ui.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	h.ui.Frame()
+	if statsStateOf(h).open {
+		t.Fatal("clicking Close did not close the Statistics dialog")
+	}
+}
+
+// Statistics… is read-only and stays enabled even while a repository write is
+// in progress.
+func TestStatisticsOpenWhileWriteBusy(t *testing.T) {
+	repo := statsUIFixture(t, "stats-busy")
+	repo.WriteFile("dirty.txt", "change\n")
+	h := openChangesHarness(t, repo)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	// Pause background workers and start a write so session.Busy() stays true.
+	h.queue.PauseWorkers()
+	started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+	if !started {
+		t.Fatal("could not start write to make session busy")
+	}
+	w := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if !h.app.session.Busy() {
+		t.Fatal("session is not busy")
+	}
+	if !rig.states[menuIDStatistics] {
+		t.Error("Statistics… is disabled while a write is busy, want enabled")
+	}
+
+	h.queue.ResumeWorkers()
+	clickMenuItem(t, rig, menuIDStatistics)
+	h.ui.Frame()
+	if !statsStateOf(h).open {
+		t.Fatalf("Statistics… did not open while a write was busy; texts=%q", h.ui.Texts())
+	}
+
+	h.queue.ReleaseWorker(w)
+	h.drain()
 }

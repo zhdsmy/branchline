@@ -179,7 +179,7 @@ func screenshotStates() []screenshotState {
 		{name: "bisect-searching", setup: setupScreenshotBisectSearching, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 330)},
 		{name: "custom-command-output", setup: setupScreenshotCustomCommandOutput, crop: screenshotCropDialog},
 		{name: "gitflow-finish-release", setup: setupScreenshotGitFlowFinishRelease, crop: screenshotCropDialog},
-		{name: "statistics", setup: setupScreenshotStatistics, crop: screenshotCropRegion, region: image.Rect(386, 296, 848, 564)},
+		{name: "statistics", setup: setupScreenshotStatistics, crop: screenshotCropRegion, region: image.Rect(380, 190, 820, 496)},
 	}
 }
 

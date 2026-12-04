@@ -303,11 +303,18 @@ func TestStatsCommitsProgress(t *testing.T) {
 // context ends, so a cancellation reaches it deterministically. It never
 // runs a real command.
 type statsBlockingExecutor struct {
+	entered  chan struct{}
 	release  chan struct{}
 	canceled chan struct{}
 }
 
 func (e *statsBlockingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if e.entered != nil {
+		select {
+		case e.entered <- struct{}{}:
+		default:
+		}
+	}
 	select {
 	case <-e.release:
 		return nil, nil
@@ -328,7 +335,11 @@ func (e *statsBlockingExecutor) Describe() string { return "stats blocking execu
 // command in flight ends and the error reports the cancellation, as
 // errors.Is(err, context.Canceled) shows.
 func TestStatsCommitsCancel(t *testing.T) {
-	ex := &statsBlockingExecutor{release: make(chan struct{}), canceled: make(chan struct{}, 1)}
+	ex := &statsBlockingExecutor{
+		entered:  make(chan struct{}, 1),
+		release:  make(chan struct{}),
+		canceled: make(chan struct{}, 1),
+	}
 	r := New(ex)
 	ctx, cancel := context.WithCancel(context.Background())
 	rc := r.WithContext(ctx)
@@ -338,6 +349,12 @@ func TestStatsCommitsCancel(t *testing.T) {
 		_, err := rc.StatsCommits(StatsCurrentBranch, nil)
 		done <- err
 	}()
+
+	select {
+	case <-ex.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never entered the executor")
+	}
 
 	cancel()
 	select {
@@ -354,6 +371,227 @@ func TestStatsCommitsCancel(t *testing.T) {
 		t.Error("the cancellation never reached the command in flight")
 	}
 	close(ex.release)
+}
+
+// statsStaticExecutor returns a fixed stdout or error for git log, letting
+// unit tests exercise malformed and truncated streams and transport failures.
+type statsStaticExecutor struct {
+	stdout []byte
+	err    error
+}
+
+func (e *statsStaticExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if e.err != nil {
+		return nil, e.err
+	}
+	return e.stdout, nil
+}
+
+func (e *statsStaticExecutor) Describe() string { return "stats static executor" }
+
+// Failures that are not an unborn HEAD — a non-Git directory, a corrupt HEAD,
+// or an SSH transport exit 255 — must surface as errors instead of being
+// silently reported as an empty repository.
+func TestStatsCommitsErrorsNotSwallowedAsUnborn(t *testing.T) {
+	t.Run("non-git directory", func(t *testing.T) {
+		plain := t.TempDir()
+		r := New(&LocalExecutor{Dir: plain})
+		if _, err := r.StatsCommits(StatsCurrentBranch, nil); err == nil {
+			t.Fatal("StatsCommits(CurrentBranch) succeeded in a non-Git directory, want error")
+		}
+		if _, err := r.StatsCommits(StatsAllBranches, nil); err == nil {
+			t.Fatal("StatsCommits(AllBranches) succeeded in a non-Git directory, want error")
+		}
+	})
+
+	t.Run("corrupt HEAD", func(t *testing.T) {
+		dir := t.TempDir()
+		statsGit(t, dir, nil, "init", "-q", "-b", "main")
+		statsGit(t, dir, nil, "config", "user.name", "Seed")
+		statsGit(t, dir, nil, "config", "user.email", "seed@example.com")
+		statsGit(t, dir, nil, "config", "commit.gpgsign", "false")
+		statsCommit(t, dir, "Ann", "ann@example.com", 1700000000, "one", 1)
+		if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("not-a-valid-head\n"), 0o644); err != nil {
+			t.Fatalf("corrupt HEAD: %v", err)
+		}
+		r := New(&LocalExecutor{Dir: dir})
+		if _, err := r.StatsCommits(StatsCurrentBranch, nil); err == nil {
+			t.Fatal("StatsCommits(CurrentBranch) succeeded with a corrupt HEAD, want error")
+		}
+	})
+
+	t.Run("ssh exit 255", func(t *testing.T) {
+		r := New(&statsStaticExecutor{
+			err: &Error{Args: []string{"log"}, ExitCode: 255, Stderr: "ssh: connect to host example: Connection refused\n"},
+		})
+		_, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err == nil {
+			t.Fatal("StatsCommits(CurrentBranch) swallowed exit 255 error")
+		}
+		if ExitCode(err) != 255 {
+			t.Errorf("exit code = %d, want 255 (err=%v)", ExitCode(err), err)
+		}
+	})
+}
+
+// Malformed or truncated log lines produce readable git log errors rather than
+// silently dropping commits or hanging.
+func TestStatsCommitsMalformedOutput(t *testing.T) {
+	cases := []struct {
+		name    string
+		stdout  string
+		wantSub string
+	}{
+		{"missing first NUL", "1700000000 Ann ann@example.com\n", "malformed statistics line"},
+		{"missing second NUL (embedded newline split)", "1700000000\x00Ann\nExample\x00ann@example.com\n", "malformed statistics line"},
+		{"bad timestamp", "not-a-unix-time\x00Ann\x00ann@example.com\n", "malformed author time"},
+		{"truncated trailing line", "1700000000\x00Ann\x00ann@example.com", "truncated statistics line"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := New(&statsStaticExecutor{stdout: []byte(tc.stdout)})
+			_, err := r.StatsCommits(StatsAllBranches, nil)
+			if err == nil {
+				t.Fatalf("StatsCommits(%s) succeeded, want error containing %q", tc.name, tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Errorf("error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+// StatsCommits handles real repository edge cases: an unmerged commit on
+// another branch (counted only in All Branches), a detached HEAD, an orphan
+// unborn branch when other branches exist, a repository path containing spaces
+// and non-ASCII characters, and a repository with an active merge conflict.
+func TestStatsCommitsEdgeCases(t *testing.T) {
+	t.Run("unmerged branch, detached HEAD, and orphan branch", func(t *testing.T) {
+		dir := t.TempDir()
+		statsGit(t, dir, nil, "init", "-q", "-b", "main")
+		statsGit(t, dir, nil, "config", "user.name", "Seed")
+		statsGit(t, dir, nil, "config", "user.email", "seed@example.com")
+		statsGit(t, dir, nil, "config", "commit.gpgsign", "false")
+
+		day := time.Date(2025, 2, 1, 12, 0, 0, 0, time.UTC).Unix()
+		statsCommit(t, dir, "Ann Example", "ann@example.com", day+3600, "main one", 1)
+		statsGit(t, dir, nil, "checkout", "-q", "-b", "side")
+		statsCommit(t, dir, "Zoë Wǔ", "zoe@example.com", day+7200, "side only", 2)
+		statsGit(t, dir, nil, "checkout", "-q", "main")
+
+		r := New(&LocalExecutor{Dir: dir})
+		cur, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err != nil {
+			t.Fatalf("CurrentBranch: %v", err)
+		}
+		if len(cur.Commits) != 1 {
+			t.Errorf("CurrentBranch commits = %d, want 1 (unmerged side branch excluded)", len(cur.Commits))
+		}
+		all, err := r.StatsCommits(StatsAllBranches, nil)
+		if err != nil {
+			t.Fatalf("AllBranches: %v", err)
+		}
+		if len(all.Commits) != 2 {
+			t.Errorf("AllBranches commits = %d, want 2 (includes unmerged side branch)", len(all.Commits))
+		}
+
+		// Detached HEAD at side's tip sees both commits.
+		statsGit(t, dir, nil, "checkout", "-q", "--detach", "side")
+		det, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err != nil {
+			t.Fatalf("detached HEAD CurrentBranch: %v", err)
+		}
+		if len(det.Commits) != 2 {
+			t.Errorf("detached HEAD commits = %d, want 2", len(det.Commits))
+		}
+
+		// Unborn orphan branch: CurrentBranch is empty, AllBranches still sees main + side.
+		statsGit(t, dir, nil, "checkout", "-q", "--orphan", "fresh-orphan")
+		orphanCur, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err != nil {
+			t.Fatalf("orphan CurrentBranch: %v", err)
+		}
+		if len(orphanCur.Commits) != 0 {
+			t.Errorf("orphan CurrentBranch commits = %d, want 0", len(orphanCur.Commits))
+		}
+		orphanAll, err := r.StatsCommits(StatsAllBranches, nil)
+		if err != nil {
+			t.Fatalf("orphan AllBranches: %v", err)
+		}
+		if len(orphanAll.Commits) != 2 {
+			t.Errorf("orphan AllBranches commits = %d, want 2", len(orphanAll.Commits))
+		}
+	})
+
+	t.Run("path with spaces and non-ASCII", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "repo with 空格 café")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		statsGit(t, dir, nil, "init", "-q", "-b", "main")
+		statsGit(t, dir, nil, "config", "user.name", "Seed")
+		statsGit(t, dir, nil, "config", "user.email", "seed@example.com")
+		statsGit(t, dir, nil, "config", "commit.gpgsign", "false")
+		statsCommit(t, dir, "Ann Example", "ann@example.com", 1700000000, "initial", 1)
+
+		r := New(&LocalExecutor{Dir: dir})
+		data, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err != nil {
+			t.Fatalf("StatsCommits in non-ASCII path: %v", err)
+		}
+		if len(data.Commits) != 1 {
+			t.Errorf("commits = %d, want 1", len(data.Commits))
+		}
+	})
+
+	t.Run("merge conflict in progress", func(t *testing.T) {
+		dir := t.TempDir()
+		statsGit(t, dir, nil, "init", "-q", "-b", "main")
+		statsGit(t, dir, nil, "config", "user.name", "Seed")
+		statsGit(t, dir, nil, "config", "user.email", "seed@example.com")
+		statsGit(t, dir, nil, "config", "commit.gpgsign", "false")
+
+		statsWrite(t, dir, "shared.txt", "base\n")
+		statsGit(t, dir, nil, "add", "shared.txt")
+		statsGit(t, dir, []string{"GIT_AUTHOR_NAME=Ann", "GIT_AUTHOR_EMAIL=ann@example.com", "GIT_AUTHOR_DATE=2025-01-01T12:00:00Z"}, "commit", "-q", "-m", "base")
+
+		statsGit(t, dir, nil, "checkout", "-q", "-b", "other")
+		statsWrite(t, dir, "shared.txt", "other\n")
+		statsGit(t, dir, nil, "add", "shared.txt")
+		statsGit(t, dir, []string{"GIT_AUTHOR_NAME=Zoe", "GIT_AUTHOR_EMAIL=zoe@example.com", "GIT_AUTHOR_DATE=2025-01-02T12:00:00Z"}, "commit", "-q", "-m", "other")
+
+		statsGit(t, dir, nil, "checkout", "-q", "main")
+		statsWrite(t, dir, "shared.txt", "main\n")
+		statsGit(t, dir, nil, "add", "shared.txt")
+		statsGit(t, dir, []string{"GIT_AUTHOR_NAME=Ann", "GIT_AUTHOR_EMAIL=ann@example.com", "GIT_AUTHOR_DATE=2025-01-03T12:00:00Z"}, "commit", "-q", "-m", "main")
+
+		// Start a conflicting merge so MERGE_HEAD and unmerged entries exist.
+		cmd := exec.Command("git", "-C", dir, "merge", "other")
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0")
+		if err := cmd.Run(); err == nil {
+			t.Fatal("expected merge conflict, got clean merge")
+		}
+
+		r := New(&LocalExecutor{Dir: dir})
+		cur, err := r.StatsCommits(StatsCurrentBranch, nil)
+		if err != nil {
+			t.Fatalf("CurrentBranch during conflict: %v", err)
+		}
+		if len(cur.Commits) != 2 {
+			t.Errorf("CurrentBranch commits during conflict = %d, want 2", len(cur.Commits))
+		}
+		all, err := r.StatsCommits(StatsAllBranches, nil)
+		if err != nil {
+			t.Fatalf("AllBranches during conflict: %v", err)
+		}
+		if len(all.Commits) != 3 {
+			t.Errorf("AllBranches commits during conflict = %d, want 3", len(all.Commits))
+		}
+		// Read-only: MERGE_HEAD must remain untouched.
+		if _, err := os.Stat(filepath.Join(dir, ".git", "MERGE_HEAD")); err != nil {
+			t.Errorf("MERGE_HEAD disappeared after StatsCommits: %v", err)
+		}
+	})
 }
 
 // statsTestData builds a StatsData value from (unix, author index) pairs

@@ -128,7 +128,7 @@ func (a *app) startStatsRead(st *statsUIState, scope int) {
 		},
 		func(data git.StatsData, err error) {
 			cur := statsUI(a)
-			if cur.gen != gen {
+			if cur.gen != gen || !cur.open || cur.scope != scope {
 				return
 			}
 			cur.reading = false
@@ -150,17 +150,19 @@ func (a *app) startStatsRead(st *statsUIState, scope int) {
 }
 
 // statsScopeSwitched reacts to the scope segment moving: a scope already
-// read this opening shows from the cache without touching git, anything
-// else starts its read. The error of another scope never bleeds into the
-// one now showing.
+// read this opening shows from the cache without touching git, canceling
+// any in-flight read of the previous scope so its late completion or error
+// never bleeds into the one now showing; anything else starts its read.
 func (a *app) statsScopeSwitched(st *statsUIState) {
+	st.gen++
 	st.readErr = ""
 	st.reading = false
 	st.readSoFar = 0
-	if _, ok := st.cache[st.scope]; !ok {
-		st.gen++
-		a.startStatsRead(st, st.scope)
+	if _, ok := st.cache[st.scope]; ok {
+		a.session.cancelRead(statsReadScope)
+		return
 	}
+	a.startStatsRead(st, st.scope)
 }
 
 // statsSummaryFor answers the folded view of one scope and period,
@@ -262,7 +264,7 @@ func (a *app) statsDialog(c *ui.Context) {
 				ui.Text(c, text).FontSize(12).TextColor(p.muted).SingleLine()
 			})
 		case !haveData && st.readErr != "":
-			ui.Text(c, st.readErr).FontSize(11.5).TextColor(p.danger).MaxWidth(524)
+			ui.Text(c, st.readErr).FontSize(11.5).TextColor(p.danger).MaxWidth(424)
 		case !haveData:
 			// The first frame of the opening, before the read's state
 			// landed, or a superseded read the scope switch dropped.
@@ -297,7 +299,7 @@ func (a *app) statsResults(c *ui.Context, p palette, st *statsUIState) {
 		return
 	}
 
-	ui.Text(c, statsSummaryLine(sum)).FontSize(12.5).FontWeight(600).TextColor(p.text).MaxWidth(524)
+	ui.Text(c, statsSummaryLine(sum)).FontSize(12.5).FontWeight(600).TextColor(p.text).MaxWidth(424)
 	ui.Text(c, "Merge commits are not counted.").FontSize(11).TextColor(p.faint)
 
 	ui.Scroll(c.Key("stats-results-scroll")).FillWidth().MaxHeight(216).Shrink(0).Children(func() {
@@ -324,7 +326,7 @@ func (a *app) statsResults(c *ui.Context, p palette, st *statsUIState) {
 				key := fmt.Sprintf("stats-bucket-%d", i)
 				access := fmt.Sprintf("%s: %s", b.Label, statsCommitCount(b.Commits))
 				ui.Row(c.Key(key)).Gap(8).AlignItems(ui.Center).FillWidth().Label(access).Children(func() {
-					ui.Text(c, b.Label).FontSize(11).TextColor(p.muted).SingleLine().Width(64).Shrink(0)
+					ui.Text(c, b.Label).FontSize(11).TextColor(p.muted).SingleLine().Width(76).Shrink(0)
 					ui.Row(c).Grow(1).AlignItems(ui.Center).Children(func() {
 						if b.Commits > 0 && maxCount > 0 {
 							ui.Box(c).Height(8).Radius(2).Grow(float32(b.Commits)).Background(p.accentFill)

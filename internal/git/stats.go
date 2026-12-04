@@ -50,27 +50,19 @@ type StatsData struct {
 // and the author's index in a table that stores every author once. The
 // author placeholders are the mailmapped ones, so the grouping matches
 // git shortlog -sne over the same revisions. progress is called with the
-// count read so far once per 2000 commits, on the goroutine that called
-// StatsCommits.
+// count read so far once per 2000 commits while the stream is read.
 //
-// An unborn HEAD reads as no commits rather than failing: the probe
-// rev-parse --verify --quiet HEAD decides it ahead of the walk, so the
-// answer never depends on matching git's error text. A cancellation of
-// the Repo's WithContext copy stops git: parsing drops whatever still
-// arrives and the error reports the cancellation, as errors.Is(err,
-// context.Canceled) shows, exactly as BlameIncremental's does.
+// An unborn HEAD reads as no commits rather than failing: when HEAD fails
+// with exit code 128, the structured isUnbornHEAD probe decides whether
+// HEAD is genuinely unborn without matching git's error text, while any
+// other failure (a non-Git directory, a corrupt HEAD, or an SSH error) is
+// returned as is. A cancellation of the Repo's WithContext copy stops git:
+// parsing drops whatever still arrives and the error reports the
+// cancellation, as errors.Is(err, context.Canceled) shows, exactly as
+// BlameIncremental's does.
 func (r *Repo) StatsCommits(scope StatsScope, progress func(read int)) (StatsData, error) {
 	revs := []string{"--branches", "--remotes", "--tags"}
 	if scope == StatsCurrentBranch {
-		// HEAD is the walk's only revision, and an unborn one fails it.
-		// The probe answers that case structured: no commits yet is an
-		// empty result, never an error.
-		if _, err := r.run(quick, "rev-parse", "--verify", "--quiet", "HEAD"); err != nil {
-			if ctxErr := r.baseCtx().Err(); ctxErr != nil {
-				return StatsData{}, ctxErr
-			}
-			return StatsData{}, nil
-		}
 		revs = []string{"HEAD"}
 	}
 	args := []string{"log", "--no-merges", "--format=%at%x00%aN%x00%aE"}
@@ -81,6 +73,9 @@ func (r *Repo) StatsCommits(scope StatsScope, progress func(read int)) (StatsDat
 	p := &statsParser{index: map[StatsAuthor]int{}, progress: progress, ctx: base}
 	err := r.runStreaming(base, slow, nil, p, args...)
 	if err != nil {
+		if scope == StatsCurrentBranch && ExitCode(err) == 128 && base.Err() == nil && r.isUnbornHEAD() {
+			return StatsData{}, nil
+		}
 		return StatsData{}, err
 	}
 	if base.Err() != nil {
@@ -246,12 +241,13 @@ func SummarizeStats(data StatsData, period StatsPeriod, now time.Time, loc *time
 		loc = time.Local
 	}
 
+	nowLocal := now.In(loc)
 	counts := map[int]int{}
 	var earliest, latest int64
 	total := 0
 	first := true
 	for _, c := range data.Commits {
-		if !statsInPeriod(c.Time, period, now) {
+		if !statsInPeriod(c.Time, period, nowLocal) {
 			continue
 		}
 		total++
@@ -371,7 +367,7 @@ func statsBuckets(data StatsData, period StatsPeriod, now time.Time, loc *time.L
 	nowUnix := now.Unix()
 	last := len(labels) - 1
 	for _, c := range data.Commits {
-		if !statsInPeriod(c.Time, period, now) {
+		if !statsInPeriod(c.Time, period, nowLocal) {
 			continue
 		}
 		idx := last
