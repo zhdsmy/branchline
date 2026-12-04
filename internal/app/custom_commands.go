@@ -437,30 +437,124 @@ func verifyCustomCommandUnchanged(cmds []store.CustomCommand, stored store.Custo
 }
 
 // executeCustomCommand runs one captured command through the session's write
-// path: a Git command goes to repo.Run argument by argument, a shell script
-// to repo.Script behind its export prefix, and the activity entry carries
-// the command's name. A success toasts it when showOutput is off; a failure
-// surfaces as every write failure does.
+// path: a Git command goes to repo.Output argument by argument, a shell
+// script to repo.Script behind its export prefix, and the activity entry
+// carries the command's name. What the command printed is collected either
+// way: a command showing its output opens the output dialog when the write
+// ends, success or failure, where a failure's standard error joins the
+// standard output; any other success toasts and any failure surfaces as
+// every write failure does. A stash command first verifies the reflog
+// position the menu captured still resolves to the same entry, because a
+// newer stash or a drop moves every position behind it: a moved position
+// means the values belong to another entry, and nothing of the command runs.
 func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, values [][2]string) {
 	name := cmd.Name
 	line := cmd.Command
 	kind := commandKindOf(cmd.Kind)
+	target := commandTargetOf(cmd.Target)
 	vals := append([][2]string(nil), values...)
+	// res carries what the command printed from the worker to the completion.
+	// The worker writes it before the completion is posted, and the queue
+	// runs the completion after — one direction, never concurrent.
+	res := &customCommandResult{}
 	a.session.doThen(name, func(repo *git.Repo) error {
+		if target == "stash" {
+			if err := verifyStashPositionUnmoved(repo, vals); err != nil {
+				return err
+			}
+		}
 		if kind == "bash" {
-			_, err := repo.Script(customCommandScript(line, vals))
+			out, err := repo.Script(customCommandScript(line, vals))
+			res.stdout = out
 			return err
 		}
 		args, err := substituteGitArgs(line, vals)
 		if err != nil {
 			return err
 		}
-		return repo.Run(args...)
+		out, runErr := repo.Output(args...)
+		res.stdout = out
+		return runErr
 	}, func(err error) {
-		if err == nil && !showOutput {
+		if showOutput {
+			st := customCommandUI(a)
+			st.outputOpen = true
+			st.outputName = name
+			status := "Finished."
+			if err != nil {
+				status = "Failed. " + err.Error()
+			}
+			st.outputStatus = status
+			full := res.stdout
+			if err != nil {
+				if stderr := stderrOfError(err); stderr != "" {
+					if full != "" && !strings.HasSuffix(full, "\n") {
+						full += "\n"
+					}
+					full += stderr
+				}
+			}
+			shown, dropped := truncateCustomCommandOutput(full)
+			st.outputBody = shown
+			st.outputDropped = dropped
+			return
+		}
+		if errors.Is(err, errStashPositionMoved) {
+			a.toast = errStashPositionMoved.Error()
+			return
+		}
+		if err == nil {
 			a.toast = name + " finished"
 		}
 	})
+}
+
+// customCommandResult carries the standard output of one custom command run
+// out of its worker. The write path orders the worker before the completion
+// callback, so no synchronization beyond theirs is needed.
+type customCommandResult struct {
+	stdout string
+}
+
+// stderrOfError reads the standard error of a failed git command, empty for
+// any other error.
+func stderrOfError(err error) string {
+	var ge *git.Error
+	if errors.As(err, &ge) {
+		return strings.TrimSpace(ge.Stderr)
+	}
+	return ""
+}
+
+// errStashPositionMoved is the refusal of a stash command whose reflog
+// position no longer resolves to the entry the menu captured: the stash list
+// moved after the menu opened, and running the values of the old entry
+// against the new one would act on something the user never chose.
+var errStashPositionMoved = errors.New("The stash list changed after the menu opened. Choose the command again.")
+
+// verifyStashPositionUnmoved re-reads the reflog position the values were
+// captured at and refuses the run when it no longer names the same entry.
+// A failed read means the position is unverifiable, which is a move the
+// command must not run behind either.
+func verifyStashPositionUnmoved(repo *git.Repo, values [][2]string) error {
+	stash := ""
+	sha := ""
+	for _, v := range values {
+		switch v[0] {
+		case "stash":
+			stash = v[1]
+		case "sha":
+			sha = v[1]
+		}
+	}
+	if stash == "" {
+		return errStashPositionMoved
+	}
+	out, err := repo.Output("rev-parse", "--verify", stash)
+	if err != nil || strings.TrimSpace(out) != sha {
+		return errStashPositionMoved
+	}
+	return nil
 }
 
 // customCommandModals mounts the confirmation and output dialogs of the
@@ -473,6 +567,14 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 // explanation instead. A command only reflagged in the meantime is still
 // the one the dialog showed, and the fresh flags apply.
 func (a *app) customCommandModals(c *ui.Context) {
+	a.customCommandOutputDialog(c)
+	a.customCommandConfirmDialog(c)
+}
+
+// customCommandConfirmDialog mounts the confirmation dialog of a custom
+// command. It names the command and shows the rendered command in monospace;
+// Cancel runs nothing, Run is the one way through.
+func (a *app) customCommandConfirmDialog(c *ui.Context) {
 	p := a.pal
 	st := customCommandUI(a)
 	if !st.confirmOpen {
