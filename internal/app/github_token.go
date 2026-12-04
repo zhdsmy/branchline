@@ -25,13 +25,17 @@ const defaultGitHubHost = "https://github.com"
 
 // githubTokenUIState is the GitHub section of the Git settings page: the
 // input's draft, the busy flag of the keychain write in flight — which
-// disables both buttons — and the raw error of the last failed write. Every
-// field is owned by the UI thread; the background write receives the token
-// and the store by capture only and publishes through post.
+// disables both buttons — and the raw error of the last failed write.
+// errRevealed is the error text the page already scrolled into view: the
+// reveal fires once for an error as it appears or changes, and never again
+// while it stands, so scrolling away from it is never undone. Every field
+// is owned by the UI thread; the background write receives the token and
+// the store by capture only and publishes through post.
 type githubTokenUIState struct {
-	draft string
-	busy  bool
-	err   string
+	draft       string
+	busy        bool
+	err         string
+	errRevealed string
 }
 
 // githubTokenStateOf returns the app's GitHub token section state, creating
@@ -227,6 +231,18 @@ func (a *app) githubTokenSection(c *ui.Context, p palette) {
 		})
 	}
 	if st.err != "" {
-		ui.Text(c, st.err).FontSize(11.5).TextColor(p.danger).MaxWidth(400)
+		errText := ui.Text(c.Key("github-token-error"), st.err).FontSize(11.5).TextColor(p.danger).MaxWidth(400)
+		if st.err != st.errRevealed {
+			// The section sits at the bottom of the page's scroll container,
+			// so an error appearing under the buttons is out of view at the
+			// window's default size — the validation error of a click as much
+			// as the failure the background write reports later. Bring it in
+			// once, as it arrives: the user scrolling away afterwards scrolls
+			// away for good, because an unchanged error never asks again.
+			errText.ScrollIntoView()
+			st.errRevealed = st.err
+		}
+	} else {
+		st.errRevealed = ""
 	}
 }
