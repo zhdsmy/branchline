@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // The tests of the ref badges of the commit rows: in a narrow window the
@@ -132,10 +135,10 @@ func refBadgeRowNodes(t *testing.T, tt *ui.Tester, row ui.Rect) []ui.AccessInfo 
 	t.Helper()
 	var out []ui.AccessInfo
 	for _, a := range tt.AccessAll() {
-		if a.Bounds.H > row.H {
+		if a.Role == ui.RoleListItem || a.Bounds.H > row.H {
 			continue
 		}
-		if a.Bounds.Y < row.Y-1 || a.Bounds.Y > row.Y+row.H+1 {
+		if a.Bounds.Y < row.Y-0.5 || a.Bounds.Y >= row.Y+row.H-0.5 {
 			continue
 		}
 		if a.Bounds.X < row.X-1 {
@@ -234,24 +237,27 @@ func assertRefBadgesContained(t *testing.T, row ui.Rect, nodes []ui.AccessInfo, 
 	}
 }
 
-// assertRefBadgeAX proves every badge keeps its full ref name in the
-// accessibility tree however it is truncated or folded on screen — a folded
-// badge reads inside the "+N" pill's label, which names them all — and that
-// the subject reads in full as well.
-func assertRefBadgeAX(t *testing.T, h *testHarness, labels []string, subject string) {
+// assertRefBadgeAX proves every badge keeps its full ref name inside this
+// row's accessibility nodes — never shadowed by same-named sidebar entries —
+// however it is truncated or folded on screen: a folded badge reads inside
+// the "+N" pill's label, which names every folded ref and reports the exact
+// folded count, and the subject reads in full as well.
+func assertRefBadgeAX(t *testing.T, nodes []ui.AccessInfo, labels []string, subject string) {
 	t.Helper()
 	names := map[string]bool{}
 	var foldLabels []string
-	for _, a := range h.ui.AccessAll() {
+	for _, a := range nodes {
 		names[a.Name] = true
 		if strings.Contains(a.Name, "more refs: ") {
 			foldLabels = append(foldLabels, a.Name)
 		}
 	}
+	foldedCount := 0
 	for _, label := range labels {
 		if names[label] {
 			continue
 		}
+		foldedCount++
 		folded := false
 		for _, f := range foldLabels {
 			if strings.Contains(f, label) {
@@ -260,11 +266,17 @@ func assertRefBadgeAX(t *testing.T, h *testHarness, labels []string, subject str
 			}
 		}
 		if !folded {
-			t.Errorf("badge %q missing from the accessibility tree", label)
+			t.Errorf("badge %q missing from the row's accessibility nodes", label)
+		}
+	}
+	if foldedCount > 0 {
+		wantPrefix := fmt.Sprintf("%d more refs: ", foldedCount)
+		if !slices.ContainsFunc(foldLabels, func(f string) bool { return strings.HasPrefix(f, wantPrefix) }) {
+			t.Errorf("row fold labels %q lack prefix %q for %d folded refs", foldLabels, wantPrefix, foldedCount)
 		}
 	}
 	if !names[subject] {
-		t.Errorf("subject %q missing from the accessibility tree", subject)
+		t.Errorf("subject %q missing from the row's accessibility nodes", subject)
 	}
 }
 
@@ -389,7 +401,7 @@ func TestHistoryRefBadgesNarrowWindow(t *testing.T) {
 	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
 	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
 	assertNoSaturatedPixelsOverAuthor(t, h, nodes, refBadgeAuthor)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
 
 	// Emphasized: clicking the row selects it and focuses the list, so the
 	// row paints in the selection blue and the badges switch to their
@@ -402,7 +414,8 @@ func TestHistoryRefBadgesNarrowWindow(t *testing.T) {
 	row, nodes = refBadgeRowAt(t, h, rowLabel)
 	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
 	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
+	assertEmphasizedBadgeContrast(t, h, row, nodes, labels[0])
 
 	_ = repo
 }
@@ -410,22 +423,19 @@ func TestHistoryRefBadgesNarrowWindow(t *testing.T) {
 // At the narrow widths the subject column cannot hold even the minimum
 // widths of every badge, the trailing badges fold behind a "+N" pill rather
 // than clipping mid-glyph, the pill names them all to assistive technology,
-// and the first badge stays visible. The window here is narrower than the
-// production minimum of 880 on purpose: it is the only way to reach the
-// fold.
+// and the first badge stays visible. Opening directly at 700 settles into
+// the folded layout automatically without extra manual Frame calls.
 func TestHistoryRefBadgesVeryNarrowFold(t *testing.T) {
 	h, _, hash, labels := openRefBadgeHistory(t, "refbadges-fold", 700)
 	rowLabel := commitRowLabel(hash, refBadgeSubject)
 	date := refBadgeDateText(1700000000 + 8*86400)
 
-	// The fold reads the subject column's width of the frame before, so give
-	// it the extra frames a resize needs to settle.
-	h.ui.Frame()
-	h.ui.Frame()
-
+	if h.ui.FramePending() {
+		t.Errorf("history view still requests frames after settling at 700 wide")
+	}
 	row, nodes := refBadgeRowAt(t, h, rowLabel)
 	assertRefBadgeFoldRow(t, h, row, nodes, labels, refBadgeAuthor, short7(hash), date)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
 }
 
 // In a wide window the badges of the same row show complete — as wide as in
@@ -511,10 +521,11 @@ func TestSearchRefBadgesNarrowWindow(t *testing.T) {
 	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
 	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
 	assertNoSaturatedPixelsOverAuthor(t, h, nodes, refBadgeAuthor)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
 
 	// Emphasized: clicking the decorated row itself selects it with the list
-	// focused, so the row paints in the accent.
+	// focused, so the row paints in the accent and the badges switch to
+	// their high-contrast pills.
 	if err := h.ui.Click(rowLabel); err != nil {
 		t.Fatalf("click decorated result: %v", err)
 	}
@@ -522,7 +533,8 @@ func TestSearchRefBadgesNarrowWindow(t *testing.T) {
 	row, nodes = refBadgeRowAt(t, h, rowLabel)
 	assertRefBadgesContained(t, row, nodes, labels, refBadgeAuthor, 20)
 	assertRefBadgeColumnsWhole(t, row, nodes, refBadgeAuthor, short7(hash), date)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
+	assertEmphasizedBadgeContrast(t, h, row, nodes, labels[0])
 }
 
 // The search rows in a wide window show the badges complete, as the History
@@ -531,15 +543,22 @@ func TestSearchRefBadgesWideWindow(t *testing.T) {
 	h, _, hash, labels := openRefBadgeSearch(t, "refbadges-search-wide", 1400)
 	rowLabel := searchRowLabel(hash, refBadgeSubject)
 
+	hWide, _, _, labelsWide := openRefBadgeSearch(t, "refbadges-search-wider", 2000)
+
 	row, nodes := refBadgeRowAt(t, h, rowLabel)
-	for _, label := range labels {
+	_, nodesWide := refBadgeRowAt(t, hWide, rowLabel)
+	for i, label := range labels {
 		n, ok := refBadgeRowNode(nodes, label)
 		if !ok {
 			t.Errorf("badge %q missing at 1400 wide", label)
 			continue
 		}
-		if n.Bounds.W < 20 {
-			t.Errorf("badge %q width %.2f at 1400 wide is not its complete width", label, n.Bounds.W)
+		nw, ok := refBadgeRowNode(nodesWide, labelsWide[i])
+		if !ok {
+			t.Fatalf("badge %q missing at 2000 wide", labelsWide[i])
+		}
+		if n.Bounds.W < nw.Bounds.W-0.5 {
+			t.Errorf("badge %q width %.2f at 1400 shrank below its full width %.2f", label, n.Bounds.W, nw.Bounds.W)
 		}
 	}
 	subj, ok := refBadgeRowNode(nodes, refBadgeSubject)
@@ -553,17 +572,432 @@ func TestSearchRefBadgesWideWindow(t *testing.T) {
 }
 
 // The search rows at the width below the production minimum fold the
-// trailing badges behind the +N pill as the History rows do, without giving
-// up the author column.
+// trailing badges behind the +N pill automatically without extra manual
+// frames, without giving up the author column.
 func TestSearchRefBadgesVeryNarrowFold(t *testing.T) {
 	h, _, hash, labels := openRefBadgeSearch(t, "refbadges-search-fold", 700)
 	rowLabel := searchRowLabel(hash, refBadgeSubject)
 	date := refBadgeDateText(1700000000 + 8*86400)
 
-	h.ui.Frame()
-	h.ui.Frame()
-
+	if h.ui.FramePending() {
+		t.Errorf("search view still requests frames after settling at 700 wide")
+	}
 	row, nodes := refBadgeRowAt(t, h, rowLabel)
 	assertRefBadgeFoldRow(t, h, row, nodes, labels, refBadgeAuthor, short7(hash), date)
-	assertRefBadgeAX(t, h, labels, refBadgeSubject)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
+}
+
+// newCountingRefBadgeApp creates a test harness whose UI tester increments
+// *builds on every view build so tests can distinguish automatic follow-up
+// frames on resize/mount from quiet frames that must run exactly once.
+func newCountingRefBadgeApp(t *testing.T, w int) (*testHarness, *int) {
+	t.Helper()
+	storePath := filepath.Join(t.TempDir(), "repositories.json")
+	s, err := store.Open(storePath)
+	if err != nil {
+		t.Fatalf("open test store: %v", err)
+	}
+	q := newUIQueue()
+	t.Cleanup(q.releaseAllAndWait)
+	a := newApp(s)
+	a.postFn = q.post
+	a.spawnFn = q.spawn
+
+	builds := 0
+	baseView := instantView(a.view)
+	h := &testHarness{
+		t:     t,
+		app:   a,
+		store: s,
+		ui: ui.NewTester(func(c *ui.Context) {
+			builds++
+			baseView(c)
+		}, w, 800),
+		queue: q,
+	}
+	h.ui.Frame()
+	return h, &builds
+}
+
+// assertEmphasizedBadgeContrast verifies that the named badge or "+N" pill
+// on an emphasized selection row paints a pill distinct from the selection
+// fill and text reaching WCAG AA (4.5:1) against that pill on rendered
+// pixels at 2x scale.
+func assertEmphasizedBadgeContrast(t *testing.T, h *testHarness, row ui.Rect, nodes []ui.AccessInfo, badgeName string) {
+	t.Helper()
+	h.ui.SetScale(2)
+	defer h.ui.SetScale(1)
+	h.ui.Frame()
+
+	node, ok := refBadgeRowNode(nodes, badgeName)
+	if !ok {
+		t.Fatalf("badge %q missing from emphasized row nodes", badgeName)
+	}
+	img := copyImage(h.ui.Image())
+	const scale = float32(2)
+	rowBg := dominantColor(img, dipRectToPixels(img, row, scale))
+	pillX := int((node.Bounds.X - 3) * scale)
+	pillY := int((node.Bounds.Y + node.Bounds.H/2) * scale)
+	pill := img.RGBAAt(pillX, pillY)
+	if d := maxChannelDiff(pill, rowBg); d < 25 {
+		t.Errorf("emphasized badge %q pill %+v merges into row fill %+v (channel diff %d < 25)", badgeName, pill, rowBg, d)
+	}
+	if peak := peakContrastIn(img, node.Bounds, scale, pill); peak < 4.5 {
+		t.Errorf("emphasized badge %q peak contrast %.2f against pill %+v, want >= 4.5", badgeName, peak, pill)
+	}
+}
+
+// Resizing a settled window from wide to narrow or scrolling a previously
+// unmounted decorated row into view requests the follow-up frame needed for
+// previous-frame width folding without manual Frame calls, and settles
+// cleanly so subsequent quiet frames build exactly once.
+func TestHistoryRefBadgesSettleOnResizeAndScroll(t *testing.T) {
+	// Part 1: resize 1400 -> 700 -> 1400 with no manual Frame calls in between.
+	repo := refBadgeFixture(t, "refbadges-resize-settle")
+	h, builds := newCountingRefBadgeApp(t, 1400)
+	openHistoryPage(t, h, repo.StoreRepo())
+	h.drain()
+	hash := refBadgeDecoratedHash(t, repo)
+	var labels []string
+	for _, cm := range h.app.session.Snapshot().Commits {
+		if cm.Hash == hash {
+			labels = refBadgeLabels(cm)
+		}
+	}
+	rowLabel := commitRowLabel(hash, refBadgeSubject)
+	if _, nodes := refBadgeRowAt(t, h, rowLabel); len(labels) != 5 {
+		t.Fatalf("fixture: labels = %v, want 5", labels)
+	} else if _, hasPill := refBadgePillNode(nodes); hasPill {
+		t.Fatalf("unexpected +N pill at 1400 wide")
+	}
+
+	beforeResize := *builds
+	h.ui.SetSize(700, 800)
+	if *builds-beforeResize < 2 {
+		t.Errorf("SetSize 1400->700 ran %d build(s), want >= 2 so the fold updates after layout", *builds-beforeResize)
+	}
+	if h.ui.FramePending() {
+		t.Errorf("FramePending is true after SetSize 1400->700 settled")
+	}
+	row, nodes := refBadgeRowAt(t, h, rowLabel)
+	date := refBadgeDateText(1700000000 + 8*86400)
+	assertRefBadgeFoldRow(t, h, row, nodes, labels, refBadgeAuthor, short7(hash), date)
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
+
+	// Quiet frame after resize must run exactly one build and ask for no more.
+	beforeQuiet := *builds
+	h.ui.Frame()
+	if got := *builds - beforeQuiet; got != 1 {
+		t.Errorf("quiet Frame after resize ran %d builds, want 1", got)
+	}
+	if h.ui.FramePending() {
+		t.Errorf("FramePending is true after quiet Frame")
+	}
+
+	// Resizing back to 1400 unfolds automatically without manual Frame calls.
+	h.ui.SetSize(1400, 800)
+	if h.ui.FramePending() {
+		t.Errorf("FramePending is true after SetSize 700->1400 settled")
+	}
+	_, nodes = refBadgeRowAt(t, h, rowLabel)
+	if _, hasPill := refBadgePillNode(nodes); hasPill {
+		t.Errorf("unexpected +N pill after resizing back to 1400")
+	}
+	assertRefBadgeAX(t, nodes, labels, refBadgeSubject)
+
+	// Part 2: scroll a previously unmounted decorated row into view at 700.
+	scrollRepo := newGitRepo(t, "refbadges-scroll-settle")
+	commits := make([]refBadgeFixtureCommit, 60)
+	for i := range commits {
+		commits[i] = refBadgeFixtureCommit{
+			author:  refBadgeAuthor,
+			subject: fmt.Sprintf("scroll commit %02d", i),
+			stamp:   1700000000 + int64(i)*86400,
+		}
+	}
+	fastImportRefBadges(t, scrollRepo, commits)
+	oldest := strings.TrimSpace(scrollRepo.Git("rev-list", "--max-parents=0", "HEAD"))
+	scrollRepo.Git("branch", "old-alpha-long-branch", oldest)
+	scrollRepo.Git("branch", "old-beta-long-branch", oldest)
+	scrollRepo.Git("branch", "old-gamma-long-branch", oldest)
+	scrollRepo.Git("tag", "v0.1.0-old-long-release-tag", oldest)
+	scrollRepo.Git("update-ref", "refs/remotes/origin/old-upstream-long", oldest)
+
+	hs, sBuilds := newCountingRefBadgeApp(t, 700)
+	openHistoryPage(t, hs, scrollRepo.StoreRepo())
+	hs.drain()
+	oldRowLabel := commitRowLabel(oldest, "scroll commit 00")
+	if _, ok := hs.ui.Access(oldRowLabel); ok {
+		t.Fatalf("fixture: oldest commit row should start offscreen before scrolling")
+	}
+	var oldLabels []string
+	for _, cm := range hs.app.session.Snapshot().Commits {
+		if cm.Hash == oldest {
+			oldLabels = refBadgeLabels(cm)
+		}
+	}
+	if len(oldLabels) != 5 {
+		t.Fatalf("fixture: oldest commit badges = %v, want 5", oldLabels)
+	}
+
+	scrollHistoryStep(t, hs, 3000)
+	if hs.ui.FramePending() {
+		t.Errorf("FramePending is true after scrolling new row into view")
+	}
+	oldRow, oldNodes := refBadgeRowAt(t, hs, oldRowLabel)
+	assertRefBadgeFoldRow(t, hs, oldRow, oldNodes, oldLabels, refBadgeAuthor, short7(oldest), refBadgeDateText(1700000000))
+	assertRefBadgeAX(t, oldNodes, oldLabels, "scroll commit 00")
+
+	beforeScrollQuiet := *sBuilds
+	hs.ui.Frame()
+	if got := *sBuilds - beforeScrollQuiet; got != 1 {
+		t.Errorf("quiet Frame after scroll ran %d builds, want 1", got)
+	}
+	if hs.ui.FramePending() {
+		t.Errorf("FramePending is true after quiet Frame following scroll")
+	}
+}
+
+// At an intermediate width where a long subject is visibly truncated with
+// an ellipsis, every ref badge must still render at its full natural width
+// without shrinking or ellipsizing, in both History and search rows, and
+// short badges must not be stretched past their natural width.
+func TestHistoryRefBadgesIntermediateWidthNoEllipsis(t *testing.T) {
+	const longSubject = "Refactor commit graph lane assignment to preserve branch colors across octopus merges and very long repository histories"
+	const shortTag = "v1"
+
+	buildRepo := func(name string) (*gitRepoFixture, string) {
+		repo := newGitRepo(t, name)
+		fastImportRefBadges(t, repo, []refBadgeFixtureCommit{
+			{author: "Branchline Test", subject: "base commit", stamp: 1700000000},
+			{author: refBadgeAuthor, subject: longSubject, stamp: 1700000000 + 8*86400},
+		})
+		repo.CreateTag(refBadgeTag)
+		repo.CreateTag(shortTag)
+		repo.Git("checkout", "-b", refBadgeCurrentBranch)
+		return repo, refBadgeDecoratedHash(t, repo)
+	}
+
+	repoMid, hash := buildRepo("refbadges-mid")
+	repoWide, _ := buildRepo("refbadges-mid-wide")
+
+	hMid := newTestApp(t)
+	hMid.ui.SetSize(1050, 800)
+	openHistoryPage(t, hMid, repoMid.StoreRepo())
+	hMid.drain()
+
+	hWide := newTestApp(t)
+	hWide.ui.SetSize(2000, 800)
+	openHistoryPage(t, hWide, repoWide.StoreRepo())
+	hWide.drain()
+
+	var labels []string
+	for _, cm := range hMid.app.session.Snapshot().Commits {
+		if cm.Hash == hash {
+			labels = refBadgeLabels(cm)
+		}
+	}
+	if len(labels) != 4 {
+		t.Fatalf("fixture: labels = %v, want 4", labels)
+	}
+
+	checkIntermediate := func(view string, hM, hW *testHarness, rowLabel string) {
+		t.Helper()
+		_, nodesM := refBadgeRowAt(t, hM, rowLabel)
+		_, nodesW := refBadgeRowAt(t, hW, rowLabel)
+		subjM, ok := refBadgeRowNode(nodesM, longSubject)
+		if !ok {
+			t.Fatalf("%s: subject missing at 1050 wide", view)
+		}
+		subjW, ok := refBadgeRowNode(nodesW, longSubject)
+		if !ok {
+			t.Fatalf("%s: subject missing at 2000 wide", view)
+		}
+		if subjM.Bounds.W <= 20 || subjM.Bounds.W >= subjW.Bounds.W*0.5 {
+			t.Fatalf("%s: subject at 1050 wide has width %.2f (wide %.2f), want truncated yet visible", view, subjM.Bounds.W, subjW.Bounds.W)
+		}
+		if _, hasPill := refBadgePillNode(nodesM); hasPill {
+			t.Errorf("%s: unexpected +N pill while subject still has %.2f DIP", view, subjM.Bounds.W)
+		}
+		for _, label := range labels {
+			nm, ok := refBadgeRowNode(nodesM, label)
+			if !ok {
+				t.Errorf("%s: badge %q missing at 1050 wide", view, label)
+				continue
+			}
+			nw, ok := refBadgeRowNode(nodesW, label)
+			if !ok {
+				t.Fatalf("%s: badge %q missing at 2000 wide", view, label)
+			}
+			if diff := nw.Bounds.W - nm.Bounds.W; diff > 0.5 || diff < -0.5 {
+				t.Errorf("%s: badge %q width %.2f at 1050 differs from natural width %.2f (diff %.2f)", view, label, nm.Bounds.W, nw.Bounds.W, diff)
+			}
+		}
+		assertRefBadgeAX(t, nodesM, labels, longSubject)
+	}
+
+	checkIntermediate("history", hMid, hWide, commitRowLabel(hash, longSubject))
+
+	// Same check on search results at 1050 wide.
+	openSearchView(t, hMid)
+	submitSearchQuery(t, hMid, "Refactor")
+	openSearchView(t, hWide)
+	submitSearchQuery(t, hWide, "Refactor")
+	checkIntermediate("search", hMid, hWide, searchRowLabel(hash, longSubject))
+}
+
+// The "+N" overflow pill meets WCAG AA text contrast (4.5:1) in both light
+// and dark themes on ordinary rows, unfocused selected rows, emphasized
+// selected rows, and inactive-window selection rows, verified both by
+// palette math and on rendered pixels.
+func TestRefBadgeFoldPillContrast(t *testing.T) {
+	inactiveFill := ui.Hex("#737373")
+	for theme, p := range palettes() {
+		surfPressed := overOp(p.press, p.surface)
+		unBg, unFg := refBadgeFoldColors(p, false)
+		emBg, emFg := refBadgeFoldColors(p, true)
+		var pairs []contrastPair
+		for _, bgCase := range []struct {
+			name string
+			base ui.Color
+			bg   ui.Color
+			fg   ui.Color
+		}{
+			{"unselected +N on bg", p.bg, unBg, unFg},
+			{"unfocused selected +N on SurfacePressed", surfPressed, unBg, unFg},
+			{"emphasized +N on listSelected", p.listSelected, emBg, emFg},
+			{"inactive emphasized +N on #737373", inactiveFill, emBg, emFg},
+		} {
+			compBg := overOp(bgCase.bg, bgCase.base)
+			compFg := overOp(bgCase.fg, compBg)
+			pairs = append(pairs, contrastPair{
+				name: bgCase.name,
+				fg:   compFg,
+				bg:   compBg,
+				min:  4.6,
+				use:  "refBadgeFoldColors",
+			})
+		}
+		checkContrastPairs(t, theme, pairs)
+	}
+
+	// Rendered pixel check on emphasized folded History rows (light and dark).
+	for _, tc := range []struct {
+		name string
+		dark bool
+	}{{"light", false}, {"dark", true}} {
+		h, _, hash, _ := openRefBadgeHistory(t, "refbadges-pill-"+tc.name, 700)
+		h.ui.SetDark(tc.dark)
+		clickCommitRow(t, h, hash, refBadgeSubject)
+		h.drain()
+		rowLabel := commitRowLabel(hash, refBadgeSubject)
+		row, nodes := refBadgeRowAt(t, h, rowLabel)
+		pill, ok := refBadgePillNode(nodes)
+		if !ok {
+			t.Fatalf("%s history: no +N pill on emphasized 700-wide row", tc.name)
+		}
+		assertEmphasizedBadgeContrast(t, h, row, nodes, pill.Name)
+	}
+
+	// Rendered pixel check on emphasized folded Search row.
+	hs, _, shash, _ := openRefBadgeSearch(t, "refbadges-search-pill", 700)
+	sRowLabel := searchRowLabel(shash, refBadgeSubject)
+	if err := hs.ui.Click(sRowLabel); err != nil {
+		t.Fatalf("click decorated search result: %v", err)
+	}
+	hs.drain()
+	sRow, sNodes := refBadgeRowAt(t, hs, sRowLabel)
+	sPill, ok := refBadgePillNode(sNodes)
+	if !ok {
+		t.Fatalf("search: no +N pill on emphasized 700-wide row")
+	}
+	assertEmphasizedBadgeContrast(t, hs, sRow, sNodes, sPill.Name)
+}
+
+// At 700 wide, ten consecutive frames in both History and search keep the
+// exact same fold count and visible badges without oscillating or requesting
+// extra redraws.
+func TestHistoryRefBadgesStableTenFramesAtVeryNarrow(t *testing.T) {
+	checkStable := func(view string, h *testHarness, builds *int, rowLabel string, labels []string) {
+		t.Helper()
+		snapshot := func() ([]string, string, string) {
+			_, nodes := refBadgeRowAt(t, h, rowLabel)
+			var shown []string
+			for _, label := range labels {
+				if _, ok := refBadgeRowNode(nodes, label); ok {
+					shown = append(shown, label)
+				}
+			}
+			pill, ok := refBadgePillNode(nodes)
+			if !ok {
+				t.Fatalf("%s: expected +N pill at 700 wide", view)
+			}
+			foldLabel := ""
+			for _, n := range nodes {
+				if strings.Contains(n.Name, "more refs: ") {
+					foldLabel = n.Name
+					break
+				}
+			}
+			return shown, pill.Name, foldLabel
+		}
+
+		wantShown, wantPill, wantFoldLabel := snapshot()
+		for frame := 1; frame <= 10; frame++ {
+			before := *builds
+			h.ui.Frame()
+			if got := *builds - before; got != 1 {
+				t.Fatalf("%s frame %d: ran %d builds, want 1 (continuous redraw)", view, frame, got)
+			}
+			if h.ui.FramePending() {
+				t.Fatalf("%s frame %d: FramePending is true", view, frame)
+			}
+			gotShown, gotPill, gotFoldLabel := snapshot()
+			if !slices.Equal(gotShown, wantShown) || gotPill != wantPill || gotFoldLabel != wantFoldLabel {
+				t.Fatalf("%s frame %d oscillated: got shown=%v pill=%q fold=%q, want shown=%v pill=%q fold=%q",
+					view, frame, gotShown, gotPill, gotFoldLabel, wantShown, wantPill, wantFoldLabel)
+			}
+		}
+	}
+
+	repo := refBadgeFixture(t, "refbadges-stable-10")
+	h, builds := newCountingRefBadgeApp(t, 700)
+	openHistoryPage(t, h, repo.StoreRepo())
+	h.drain()
+	hash := refBadgeDecoratedHash(t, repo)
+	var labels []string
+	for _, cm := range h.app.session.Snapshot().Commits {
+		if cm.Hash == hash {
+			labels = refBadgeLabels(cm)
+		}
+	}
+	checkStable("history", h, builds, commitRowLabel(hash, refBadgeSubject), labels)
+
+	openSearchView(t, h)
+	submitSearchQuery(t, h, "commit")
+	checkStable("search", h, builds, searchRowLabel(hash, refBadgeSubject), labels)
+}
+
+// refBadgeFold folds nothing before a width is measured (avail <= 0), handles
+// empty badge lists, and always keeps at least the first badge however narrow
+// the column gets.
+func TestRefBadgeFoldBounds(t *testing.T) {
+	if got := refBadgeFold(0, 100); got != 0 {
+		t.Errorf("refBadgeFold(0, 100) = %d, want 0", got)
+	}
+	if got := refBadgeFold(5, 0); got != 5 {
+		t.Errorf("refBadgeFold(5, 0) = %d, want 5 (unmeasured first frame must not fold)", got)
+	}
+	if got := refBadgeFold(5, -10); got != 5 {
+		t.Errorf("refBadgeFold(5, -10) = %d, want 5", got)
+	}
+	if got := refBadgeFold(5, 10); got != 1 {
+		t.Errorf("refBadgeFold(5, 10) = %d, want 1 (first badge must always stay)", got)
+	}
+	if got := refBadgeFold(5, 50); got != 1 {
+		t.Errorf("refBadgeFold(5, 50) = %d, want 1", got)
+	}
+	if got := refBadgeFold(5, 250); got != 5 {
+		t.Errorf("refBadgeFold(5, 250) = %d, want 5 (all minimum widths fit)", got)
+	}
 }

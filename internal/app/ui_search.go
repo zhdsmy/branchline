@@ -618,7 +618,7 @@ func (a *app) searchResultRow(c *ui.Context, p palette, emphasized bool, cm git.
 			}
 		}).
 		Children(func() {
-			historySubjectColumn(c, cm, p, emphasized, 400)
+			historySubjectColumn(c, cm, p, emphasized, 400, 0)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
 			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)

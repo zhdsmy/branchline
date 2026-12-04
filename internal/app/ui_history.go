@@ -466,7 +466,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 			if isHead {
 				weight = 600
 			}
-			historySubjectColumn(c, cm, p, emphasized, weight)
+			historySubjectColumn(c, cm, p, emphasized, weight, graphColW)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
 			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
@@ -812,6 +812,9 @@ func refBadgeColors(p palette, kind git.RefKind) (bg, fg ui.Color) {
 }
 
 const (
+	// refBadgePadX is the horizontal padding on each side of a badge box,
+	// matching Padding(1, 5) so natural width measurement matches layout.
+	refBadgePadX = 5.0
 	// refBadgeMinWidth is the least width one ref badge shrinks to: the 10
 	// DIP of its horizontal padding leave 26 DIP of text, two to three
 	// glyphs and the ellipsis, which is as far as a badge can shrink and
@@ -820,37 +823,76 @@ const (
 	// fit behind a "+N" pill instead.
 	refBadgeMinWidth = 36.0
 	// refBadgeFoldReserve is the room the fold reserves for the "+N" pill
-	// itself — its text, padding and the gap before it — when counting how
+	// itself — its text, padding and surrounding gaps — when counting how
 	// many badges stay visible.
 	refBadgeFoldReserve = 40.0
 	// refBadgeGap is the gap of the subject column the badges sit in, which
-	// the fold arithmetic accounts for between badges.
+	// the fold arithmetic and natural width check account for.
 	refBadgeGap = 5.0
-	// refBadgeShrink is the flex shrink factor of a badge next to the
-	// subject's 1: the scaled factor multiplies by the item's base width,
-	// so the much wider subject absorbs nearly all of the shortage first
-	// and the badges shrink only once it has nothing left, the order the
-	// rows are meant to collapse in.
-	refBadgeShrink = 0.02
+	// refBadgeFontSize and refBadgeFontWeight match the text style inside
+	// each badge so MeasureText computes the same width as flex layout.
+	refBadgeFontSize   = 10.0
+	refBadgeFontWeight = 600
+	// refBadgeFitSlack absorbs sub-pixel rounding between MeasureText and
+	// flex layout so badges switch to shrinking just before clipping.
+	refBadgeFitSlack = 1.0
+	// refBadgeLeadShrink lets the first badge (typically HEAD → branch) keep
+	// more of its width than trailing badges once badges must shrink.
+	refBadgeLeadShrink = 0.5
 )
+
+// refBadgeWidthKey scopes the per-row width state kept via ui.Local on the
+// subject column so a newly mounted, resized, or graph-shifted row requests
+// one follow-up frame to settle its badge layout, then stays quiet.
+type refBadgeWidthKey struct{}
+
+type refBadgeWidthState struct {
+	seen   bool
+	avail  float32
+	winW   float32
+	graphW float32
+}
 
 // historySubjectColumn renders the subject column of a commit row — the ref
 // badges ahead of the subject text — shared by the History rows and the
 // search results so both collapse the same way in a narrow window. The row
 // clips sideways, so nothing it holds can paint past its bounds into the
-// author column; inside it the subject shrinks first, the badges then shrink
-// with an ellipsis down to their minimum width, and the badges that cannot
-// fit even so fold behind a "+N" pill.
-func historySubjectColumn(c *ui.Context, cm git.Commit, p palette, emphasized bool, weight int) {
+// author column; inside it the subject shrinks all the way before any badge
+// shrinks, badges then shrink with an ellipsis down to their minimum width,
+// and badges that cannot fit even so fold behind a "+N" pill.
+func historySubjectColumn(c *ui.Context, cm git.Commit, p palette, emphasized bool, weight int, graphColW float32) {
 	row := ui.Row(c).Gap(refBadgeGap).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).ClipX()
 	row.Children(func() {
-		// The fold reads the width the column was given in the previous
-		// frame: the column takes what the window leaves it regardless of
-		// its content, so that width is stable across steady frames, and the
-		// one frame a resize or a newly mounted row is behind corrects
-		// itself with the next.
-		historyRefBadges(c, cm.Refs, p, emphasized, row.Bounds().W)
-		ui.Text(c, cm.Subject).FontSize(12.5).FontWeight(weight).TextColor(badgeSubjectColor(p, emphasized)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		avail := float32(0)
+		if len(cm.Refs) > 0 {
+			// Bounds returns the column width laid out in the previous frame:
+			// zero for a newly mounted row and stale on the first frame after
+			// a window resize or graph-column width change. Request a single
+			// follow-up frame when the inputs or measured width changed, and
+			// stop once the width settles so quiet frames request nothing.
+			avail = row.Bounds().W
+			winW, _ := c.Size()
+			st := ui.Local(row, refBadgeWidthKey{}, func() refBadgeWidthState { return refBadgeWidthState{} })
+			if !st.seen {
+				st.seen = true
+				st.avail = avail
+				st.winW = winW
+				st.graphW = graphColW
+				if avail <= 0 {
+					c.AnimationFrame()
+				}
+			} else if avail != st.avail || winW != st.winW || graphColW != st.graphW {
+				st.avail = avail
+				st.winW = winW
+				st.graphW = graphColW
+				c.AnimationFrame()
+			}
+		}
+		collapseSubject := historyRefBadges(c, cm.Refs, p, emphasized, avail)
+		subj := ui.Text(c, cm.Subject).FontSize(12.5).FontWeight(weight).TextColor(badgeSubjectColor(p, emphasized)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		if collapseSubject {
+			subj.MaxWidth(0)
+		}
 	})
 }
 
@@ -873,11 +915,28 @@ func refBadgeFold(count int, avail float32) int {
 	if avail <= 0 || count == 0 {
 		return count
 	}
-	if float32(count)*refBadgeMinWidth+float32(count-1)*refBadgeGap <= avail {
+	if float32(count)*refBadgeMinWidth+float32(count)*refBadgeGap <= avail {
 		return count
 	}
 	keep := int((avail - refBadgeFoldReserve + refBadgeGap) / (refBadgeMinWidth + refBadgeGap))
 	return max(keep, 1)
+}
+
+// refBadgeFoldColors picks the pill and text colors of the "+N" overflow
+// badge: a muted translucent tint on ordinary rows, and a high-contrast
+// frosted pill matching selectedRefBadgeColors on an emphasized selection
+// row so the count meets WCAG AA contrast in both light and dark themes.
+func refBadgeFoldColors(p palette, emphasized bool) (bg, fg ui.Color) {
+	if !emphasized {
+		if p.dark {
+			return p.muted.Alpha(0.16), p.text
+		}
+		return p.muted.Alpha(0.16), ui.Hex("#343842")
+	}
+	if !p.dark {
+		return ui.RGBA(255, 255, 255, 0.92), ui.Hex("#343842")
+	}
+	return ui.RGBA(10, 22, 48, 0.42), p.onAccent
 }
 
 // historyRefBadges renders the branch, remote branch, tag and HEAD badges of
@@ -887,18 +946,25 @@ func refBadgeFold(count int, avail float32) int {
 // would sit on the filled selection blue and become unreadable or invisible,
 // so the badges switch to high-contrast pills: light frosted pills with deep
 // semantic text in the light theme, deep semantic pills with white text in
-// the dark theme. Every badge shrinks with an ellipsis down to
-// refBadgeMinWidth as the row narrows; the badges past refBadgeFold of them,
-// which even that cannot fit, collapse into one "+N" pill that names them
-// all to assistive technology, and the clipped subject column bounds
-// whatever still overflows.
-func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool, avail float32) {
+// the dark theme. While the badges fit avail at their measured natural
+// widths, every badge keeps Shrink(0) so the subject absorbs the entire
+// shortage before any badge ellipsizes; once the badges themselves exceed
+// avail, the caller collapses the subject to zero width while keeping it in
+// the accessibility tree, the badges shrink with an ellipsis down to
+// refBadgeMinWidth (the leading badge shrinking more slowly), and trailing
+// badges past refBadgeFold collapse into one "+N" pill that names them all
+// to assistive technology.
+func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool, avail float32) (collapseSubject bool) {
+	if len(refs) == 0 {
+		return false
+	}
 	type badge struct {
 		label    string
 		kind     git.RefKind
 		isBranch bool
 	}
-	var badges []badge
+	var badgeBuf [8]badge
+	badges := badgeBuf[:0]
 	for _, r := range refs {
 		if r.Name == "" {
 			continue
@@ -920,30 +986,78 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool,
 		}
 		badges = append(badges, b)
 	}
-	keep := refBadgeFold(len(badges), avail)
-	for i, b := range badges {
-		if i >= keep {
-			break
+	if len(badges) == 0 {
+		return false
+	}
+
+	var natBuf [8]float32
+	natWidths := natBuf[:0]
+	var spanBuf [1]ui.Span
+	measureBadge := func(text string) float32 {
+		spanBuf[0] = ui.Span{Text: text, Size: refBadgeFontSize, Weight: refBadgeFontWeight}
+		w, _ := c.MeasureText(0, spanBuf[:]...)
+		return w + 2*refBadgePadX
+	}
+
+	keep := len(badges)
+	badgesShrink := false
+	if avail > 0 {
+		allNat := float32(len(badges)) * refBadgeGap
+		for _, b := range badges {
+			nw := measureBadge(b.label)
+			natWidths = append(natWidths, nw)
+			allNat += nw
 		}
+		if allNat+refBadgeFitSlack > avail {
+			keep = refBadgeFold(len(badges), avail)
+			shownNat := float32(keep) * refBadgeGap
+			for i := 0; i < keep; i++ {
+				shownNat += natWidths[i]
+			}
+			if foldedN := len(badges) - keep; foldedN > 0 {
+				shownNat += measureBadge(fmt.Sprintf("+%d", foldedN)) + refBadgeGap
+			}
+			if shownNat+refBadgeFitSlack > avail {
+				badgesShrink = true
+				collapseSubject = true
+			}
+		}
+	}
+
+	for i, b := range badges[:keep] {
 		bg, fg := refBadgeColors(p, b.kind)
 		if emphasized {
 			bg, fg = selectedRefBadgeColors(p, b.kind, b.isBranch)
 		}
-		ui.Box(c).Padding(1, 5).Radius(4).Background(bg).Shrink(refBadgeShrink).MinWidth(refBadgeMinWidth).Children(func() {
-			ui.Text(c, b.label).FontSize(10).FontWeight(600).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		})
+		box := ui.Box(c).Padding(1, refBadgePadX).Radius(4).Background(bg)
+		if badgesShrink {
+			shrink := float32(1)
+			if i == 0 {
+				shrink = refBadgeLeadShrink
+			}
+			box.Shrink(shrink).MinWidth(min(natWidths[i], refBadgeMinWidth))
+			box.Children(func() {
+				ui.Text(c, b.label).FontSize(refBadgeFontSize).FontWeight(refBadgeFontWeight).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			})
+		} else {
+			box.Shrink(0).Children(func() {
+				ui.Text(c, b.label).FontSize(refBadgeFontSize).FontWeight(refBadgeFontWeight).TextColor(fg).SingleLine()
+			})
+		}
 	}
-	if folded := badges[min(keep, len(badges)):]; len(folded) > 0 {
+	if folded := badges[keep:]; len(folded) > 0 {
 		names := make([]string, len(folded))
 		for i, b := range folded {
 			names[i] = b.label
 		}
 		count := fmt.Sprintf("+%d", len(folded))
 		label := fmt.Sprintf("%d more refs: %s", len(folded), strings.Join(names, ", "))
-		ui.Box(c).Padding(1, 5).Radius(4).Background(p.muted.Alpha(0.16)).Shrink(0).Label(label).Children(func() {
-			ui.Text(c, count).FontSize(10).FontWeight(600).TextColor(p.muted).SingleLine()
+		pillBg, pillFg := refBadgeFoldColors(p, emphasized)
+		ui.Box(c).Padding(1, refBadgePadX).Radius(4).Background(pillBg).Shrink(0).Label(label).Children(func() {
+			ui.Text(c, count).FontSize(refBadgeFontSize).FontWeight(refBadgeFontWeight).TextColor(pillFg).SingleLine()
 		})
 	}
+	return collapseSubject
 }
 
 // selectedRefBadgeColors picks the pill and text colors of a badge on an
