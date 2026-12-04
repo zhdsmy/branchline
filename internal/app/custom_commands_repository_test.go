@@ -116,7 +116,7 @@ func TestCustomCommandRepositorySettingsForm(t *testing.T) {
 	tt := openCustomCommandsPage(t, h)
 
 	// The empty-list text names every place a command runs from.
-	if !tt.HasText("No custom commands yet. Add one with Add Command… and run it from the Repository menu or Quick Launch, or from the context menu of a commit or a branch.") {
+	if !tt.HasText("No custom commands yet. Add one with Add Command… and run it from the Repository menu or Quick Launch, or from the context menu of a commit, a branch, a tag or a stash entry.") {
 		t.Fatalf("empty-list text missing or stale; texts=%q", tt.Texts())
 	}
 

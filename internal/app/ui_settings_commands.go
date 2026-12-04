@@ -20,11 +20,12 @@ type settingsCommandsState struct {
 	editing      bool
 	editOriginal store.CustomCommand
 
-	name    string
-	target  string // the display string of the target pop-up
-	kind    string // the display string of the type pop-up
-	command string
-	confirm bool
+	name       string
+	target     string // the display string of the target pop-up
+	kind       string // the display string of the type pop-up
+	command    string
+	confirm    bool
+	showOutput bool
 
 	formErr string
 	listErr string
@@ -55,6 +56,8 @@ var commandTargetChoices = []struct {
 	{"Commit", "commit"},
 	{"Branch", "branch"},
 	{"Repository", "repository"},
+	{"Tag", "tag"},
+	{"Stash", "stash"},
 }
 
 // commandKindChoices are the kinds this step edits, in the pop-up's order,
@@ -177,7 +180,7 @@ func (a *app) settingsCommandsPage(c *ui.Context, p palette) {
 		}
 		ui.Column(c.Key("settings-commands")).FillWidth().Gap(10).Padding(0, 0, 8, 0).Children(func() {
 			if len(prefs.Commands) == 0 {
-				ui.Text(c, "No custom commands yet. Add one with Add Command… and run it from the Repository menu or Quick Launch, or from the context menu of a commit or a branch.").FontSize(12).TextColor(p.muted).MaxWidth(400)
+				ui.Text(c, "No custom commands yet. Add one with Add Command… and run it from the Repository menu or Quick Launch, or from the context menu of a commit, a branch, a tag or a stash entry.").FontSize(12).TextColor(p.muted).MaxWidth(400)
 			}
 			for i := range prefs.Commands {
 				a.commandRowView(c, p, i, prefs.Commands[i])
@@ -215,7 +218,7 @@ func (a *app) commandRowView(c *ui.Context, p palette, i int, cmd store.CustomCo
 }
 
 // openNewCommandForm opens the inline form with a fresh draft: a commit Git
-// command without a confirmation.
+// command without a confirmation and without its output shown.
 func (a *app) openNewCommandForm() {
 	st := commandsStateOf(a)
 	st.formOpen = true
@@ -226,6 +229,7 @@ func (a *app) openNewCommandForm() {
 	st.kind = "Git"
 	st.command = ""
 	st.confirm = false
+	st.showOutput = false
 	st.formErr = ""
 }
 
@@ -242,6 +246,7 @@ func (a *app) openEditCommandForm(cmd store.CustomCommand) {
 	st.kind = displayCommandKind(commandKindOf(cmd.Kind))
 	st.command = cmd.Command
 	st.confirm = cmd.Confirm
+	st.showOutput = cmd.ShowOutput
 	st.formErr = ""
 }
 
@@ -284,11 +289,12 @@ func validateCommandDraft(draft store.CustomCommand, cmds []store.CustomCommand,
 func (a *app) saveCommandForm() {
 	st := commandsStateOf(a)
 	draft := store.CustomCommand{
-		Name:    strings.TrimSpace(st.name),
-		Command: st.command,
-		Target:  wireCommandTarget(st.target),
-		Kind:    wireCommandKind(st.kind),
-		Confirm: st.confirm,
+		Name:       strings.TrimSpace(st.name),
+		Command:    st.command,
+		Target:     wireCommandTarget(st.target),
+		Kind:       wireCommandKind(st.kind),
+		Confirm:    st.confirm,
+		ShowOutput: st.showOutput,
 	}
 	prefs := a.store.Settings()
 	var original *store.CustomCommand
@@ -393,6 +399,7 @@ func (a *app) commandFormView(c *ui.Context, p palette, st *settingsCommandsStat
 			ui.Text(c, help).FontSize(11).TextColor(p.muted).Selectable()
 		}
 		ui.Checkbox(c.Key("command-form-confirm"), &st.confirm, "Ask before running").Label("Ask before running")
+		ui.Checkbox(c.Key("command-form-show-output"), &st.showOutput, "Show output").Label("Show output")
 		if st.formErr != "" {
 			ui.Text(c, st.formErr).FontSize(12).TextColor(p.danger).MaxWidth(420)
 		}
