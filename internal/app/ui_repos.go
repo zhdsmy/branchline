@@ -41,6 +41,9 @@ var pickLocalFolderFn = func(parent *mygo.Window) (string, error) {
 // repository rows are cached between frames: reposCacheRev is the store's
 // revision the copy in reposCache was taken at, advanced by one so that the
 // zero value can never match, and repoList keeps the virtual list's place.
+// reposNameCounts is the census of the row names taken with the same copy —
+// rows whose name another repository shares carry their location so the rows
+// can be told apart — computed once per list change, never per frame.
 type reposUIState struct {
 	popupOpen bool
 
@@ -96,9 +99,10 @@ type reposUIState struct {
 	// launches.
 	openEditorAppFn func(openApp, target string) error
 
-	reposCache    []store.Repo
-	reposCacheRev uint64
-	repoList      ui.ListState
+	reposCache      []store.Repo
+	reposCacheRev   uint64
+	reposNameCounts map[string]int
+	repoList        ui.ListState
 }
 
 // reposUI returns the app's repository switcher state, creating it on first
@@ -117,11 +121,18 @@ func (a *app) repoSwitcher(c *ui.Context) {
 	st := a.reposUI()
 	// The popup reads the same rows every frame, so copying and sorting
 	// them again only matters when the store says the list changed: the
-	// revision asks cost nothing, the copy happens once per change.
+	// revision asks cost nothing, the copy happens once per change. The
+	// same-name counts the rows read change with the list, so they are
+	// counted in the same pass.
 	rev := a.store.ReposRev()
 	if rev+1 != st.reposCacheRev {
 		st.reposCache, rev = a.store.ReposWithRev()
 		st.reposCacheRev = rev + 1
+		counts := make(map[string]int, len(st.reposCache))
+		for _, r := range st.reposCache {
+			counts[r.Name]++
+		}
+		st.reposNameCounts = counts
 	}
 	repos := st.reposCache
 	title := "No Repository"
@@ -223,11 +234,20 @@ func (a *app) repoSwitcher(c *ui.Context) {
 }
 
 // repoRow is one repository of the switcher popup: a switch button labeled
-// with the repository's name and a sibling remove button.
+// with the repository's name and a sibling remove button. A name another
+// saved repository carries cannot tell its rows apart, so those rows carry
+// the location too: in the button's accessible name after the name, as the
+// Dock menu spells it, and on a second line of the row, which a local
+// repository otherwise never needs.
 func repoRow(c *ui.Context, a *app, r store.Repo, st *reposUIState, p palette) {
+	duplicated := st.reposNameCounts[r.Name] > 1
+	label := r.Name
+	if duplicated {
+		label += " — " + r.Location()
+	}
 	ui.Row(c.Key("repo-row-" + r.ID)).Gap(2).AlignItems(ui.Center).Children(func() {
 		rowHeight := 30
-		if r.Kind == store.SSH {
+		if r.Kind == store.SSH || duplicated {
 			rowHeight = 44
 		}
 		b := ui.ButtonBase(c.Key("repo-open-" + r.ID)).
@@ -241,7 +261,7 @@ func repoRow(c *ui.Context, a *app, r store.Repo, st *reposUIState, p palette) {
 			Shrink(1).
 			MinWidth(0).
 			Clip().
-			Label(r.Name).
+			Label(label).
 			FocusRing(false)
 		if b.Hovered() {
 			b.Background(p.press)
@@ -257,14 +277,19 @@ func repoRow(c *ui.Context, a *app, r store.Repo, st *reposUIState, p palette) {
 				iconName, fb = "server.rack", fallbackSSH
 			}
 			symbolIcon(c, iconName, fb, 13, iconColor)
-			if r.Kind == store.SSH {
-				// Two lines: the name with its SSH badge over the location, so
-				// neither crowds the other nor the sibling remove button.
+			if r.Kind == store.SSH || duplicated {
+				// Two lines: the name — with its SSH badge on a server's row —
+				// over the location, so neither crowds the other nor the
+				// sibling remove button.
 				ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+					if r.Kind == store.SSH {
+						ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, r.Name).FontSize(13).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+							ui.Text(c, "SSH").FontSize(10.5).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(0)
+						})
+					} else {
 						ui.Text(c, r.Name).FontSize(13).TextColor(p.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-						ui.Text(c, "SSH").FontSize(10.5).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(0)
-					})
+					}
 					ui.Text(c, r.Location()).FontSize(10.5).TextColor(p.faint).SingleLine().Shrink(1).MinWidth(0)
 				})
 			} else {
