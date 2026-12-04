@@ -602,9 +602,9 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 // unfocused list shows in gray, where the ordinary text colors are the
 // readable ones.
 func (a *app) searchResultRow(c *ui.Context, p palette, emphasized bool, cm git.Commit) {
-	subjectColor, metaColor := p.text, p.muted
+	metaColor := p.muted
 	if emphasized {
-		subjectColor, metaColor = p.onAccent, p.onAccentMuted
+		metaColor = p.onAccentMuted
 	}
 	ui.Row(c).
 		Height(historyRowHeight).
@@ -618,10 +618,7 @@ func (a *app) searchResultRow(c *ui.Context, p palette, emphasized bool, cm git.
 			}
 		}).
 		Children(func() {
-			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				historyRefBadges(c, cm.Refs, p, emphasized)
-				ui.Text(c, cm.Subject).FontSize(12.5).TextColor(subjectColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			})
+			historySubjectColumn(c, cm, p, emphasized, 400)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
 			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
