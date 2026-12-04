@@ -566,28 +566,26 @@ func TestDialogFocusFetchEnterStillConfirms(t *testing.T) {
 }
 
 // The destructive frame's one exception, driven on dialogFrame itself
-// because no production destructive dialog carries it today: a body that
-// takes the focus itself with AutoFocus keeps it — the frame's cancel
-// autofocus must not steal it — while the same destructive dialog without
-// the body's AutoFocus opens with the focus on cancel.
+// because no production destructive dialog carries it today: a dialog
+// whose body takes the focus itself with AutoFocus declares it with
+// keepBodyFocus on the cancel action, and the frame's cancel autofocus
+// must not steal the body's focus — while the same destructive dialog
+// without the declaration opens with the focus on cancel.
 func TestDialogFocusBodyAutoFocusKeepsFocus(t *testing.T) {
-	build := func(bodyAutoFocus bool) *ui.Tester {
+	build := func(keepBodyFocus bool) *ui.Tester {
 		open := true
 		name := ""
 		return ui.NewTester(func(c *ui.Context) {
 			p := paletteForTheme(c.Theme())
 			dialogFrame(c, p, "synthetic-modal", &open, "Synthetic", 430, func() {
-				in := ui.TextInput(c.Key("synthetic-input"), &name).Label("Synthetic Name")
-				if bodyAutoFocus {
-					in = in.AutoFocus()
-				}
+				ui.TextInput(c.Key("synthetic-input"), &name).Label("Synthetic Name").AutoFocus()
 			},
-				dialogAction{key: "synthetic-cancel", text: "Cancel", label: "Cancel"},
+				dialogAction{key: "synthetic-cancel", text: "Cancel", label: "Cancel", keepBodyFocus: keepBodyFocus},
 				dialogAction{key: "synthetic-confirm", text: "Destroy", label: "Confirm Destroy", destructive: true})
 		}, 800, 600)
 	}
 
-	t.Run("body autofocus wins over cancel", func(t *testing.T) {
+	t.Run("keepBodyFocus leaves the focus in the body", func(t *testing.T) {
 		tt := build(true)
 		tt.Frame()
 		if field, ok := tt.AccessByRole(ui.RoleTextField, "Synthetic Name"); !ok || !field.Focused {
@@ -598,11 +596,11 @@ func TestDialogFocusBodyAutoFocusKeepsFocus(t *testing.T) {
 		}
 	})
 
-	t.Run("no body autofocus lands on cancel", func(t *testing.T) {
+	t.Run("no keepBodyFocus lands on cancel", func(t *testing.T) {
 		tt := build(false)
 		tt.Frame()
 		if field, ok := tt.AccessByRole(ui.RoleTextField, "Synthetic Name"); !ok || field.Focused {
-			t.Fatalf("the plain input = %+v found=%v, want present and unfocused", field, ok)
+			t.Fatalf("the input = %+v found=%v, want present and unfocused — the cancel autofocus wins undeclared", field, ok)
 		}
 		if btn, ok := tt.AccessByRole(ui.RoleButton, "Cancel"); !ok || !btn.Focused {
 			t.Fatalf("Cancel = %+v found=%v, want present and focused at open", btn, ok)
