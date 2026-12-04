@@ -63,6 +63,15 @@ type palette struct {
 	warning     ui.Color
 	popoverBg   ui.Color
 	popoverEdge ui.Color
+	// conflictOurs, conflictTheirs, conflictBase and conflictMarker wash the
+	// lines of the merge result's conflict blocks: our side, their side, the
+	// diff3 base and the marker lines framing them. They are translucent
+	// washes composited over the editor's background, and the body text on
+	// them holds WCAG AA in both themes.
+	conflictOurs   ui.Color
+	conflictTheirs ui.Color
+	conflictBase   ui.Color
+	conflictMarker ui.Color
 }
 
 // colorAnimKey scopes AnimateColor transitions to the current theme polarity
@@ -76,56 +85,64 @@ type colorAnimKey struct {
 func paletteForTheme(t *ui.Theme) palette {
 	if t != nil && t.Dark {
 		return palette{
-			dark:          true,
-			bg:            ui.Hex("#151619"),
-			sidebar:       ui.Hex("#1c1d22"),
-			surface:       ui.Hex("#202229"),
-			text:          ui.Hex("#f1f3f8"),
-			muted:         ui.RGBA(224, 229, 240, 0.74),
-			faint:         ui.RGBA(224, 229, 240, 0.56),
-			hairline:      ui.RGBA(255, 255, 255, 0.10),
-			border:        ui.Hex("#363842"),
-			hover:         ui.RGBA(255, 255, 255, 0.09),
-			selected:      ui.RGBA(255, 255, 255, 0.16),
-			press:         ui.RGBA(255, 255, 255, 0.21),
-			accent:        ui.Oklch(0.68, 0.15, 252),
-			onAccent:      ui.Hex("#ffffff"),
-			accentFill:    ui.Hex("#6cb2ff"),
-			listSelected:  ui.Oklch(0.52, 0.16, 255),
-			onAccentMuted: ui.RGBA(255, 255, 255, 0.88),
-			danger:        ui.Hex("#f06b6f"),
-			dangerFill:    ui.Hex("#ff9a9a"),
-			success:       ui.Hex("#22c55e"),
-			warning:       ui.Hex("#f59e0b"),
-			popoverBg:     ui.Hex("#24262d"),
-			popoverEdge:   ui.RGBA(255, 255, 255, 0.14),
+			dark:           true,
+			bg:             ui.Hex("#151619"),
+			sidebar:        ui.Hex("#1c1d22"),
+			surface:        ui.Hex("#202229"),
+			text:           ui.Hex("#f1f3f8"),
+			muted:          ui.RGBA(224, 229, 240, 0.74),
+			faint:          ui.RGBA(224, 229, 240, 0.56),
+			hairline:       ui.RGBA(255, 255, 255, 0.10),
+			border:         ui.Hex("#363842"),
+			hover:          ui.RGBA(255, 255, 255, 0.09),
+			selected:       ui.RGBA(255, 255, 255, 0.16),
+			press:          ui.RGBA(255, 255, 255, 0.21),
+			accent:         ui.Oklch(0.68, 0.15, 252),
+			onAccent:       ui.Hex("#ffffff"),
+			accentFill:     ui.Hex("#6cb2ff"),
+			listSelected:   ui.Oklch(0.52, 0.16, 255),
+			onAccentMuted:  ui.RGBA(255, 255, 255, 0.88),
+			danger:         ui.Hex("#f06b6f"),
+			dangerFill:     ui.Hex("#ff9a9a"),
+			success:        ui.Hex("#22c55e"),
+			warning:        ui.Hex("#f59e0b"),
+			popoverBg:      ui.Hex("#24262d"),
+			popoverEdge:    ui.RGBA(255, 255, 255, 0.14),
+			conflictOurs:   ui.RGBA(88, 166, 255, 0.20),
+			conflictTheirs: ui.RGBA(63, 185, 80, 0.19),
+			conflictBase:   ui.RGBA(210, 153, 34, 0.18),
+			conflictMarker: ui.RGBA(210, 168, 255, 0.20),
 		}
 	}
 	accent := ui.Hex("#005bbc")
 	danger := ui.Hex("#b61724")
 	return palette{
-		bg:            ui.Hex("#fbfbfc"),
-		sidebar:       ui.Hex("#f1f2f5"),
-		surface:       ui.Hex("#ffffff"),
-		text:          ui.Hex("#18191d"),
-		muted:         ui.RGBA(52, 56, 66, 0.80),
-		faint:         ui.RGBA(52, 56, 66, 0.74),
-		hairline:      ui.RGBA(15, 18, 28, 0.08),
-		border:        ui.Hex("#d8dae2"),
-		hover:         ui.RGBA(15, 18, 28, 0.045),
-		selected:      ui.RGBA(15, 18, 28, 0.09),
-		press:         ui.RGBA(15, 18, 28, 0.12),
-		accent:        accent,
-		onAccent:      ui.Hex("#ffffff"),
-		accentFill:    accent,
-		listSelected:  ui.Oklch(0.53, 0.17, 256),
-		onAccentMuted: ui.RGBA(255, 255, 255, 0.88),
-		danger:        danger,
-		dangerFill:    danger,
-		success:       ui.Hex("#006e20"),
-		warning:       ui.Hex("#9a6200"),
-		popoverBg:     ui.Hex("#ffffff"),
-		popoverEdge:   ui.RGBA(15, 18, 28, 0.12),
+		bg:             ui.Hex("#fbfbfc"),
+		sidebar:        ui.Hex("#f1f2f5"),
+		surface:        ui.Hex("#ffffff"),
+		text:           ui.Hex("#18191d"),
+		muted:          ui.RGBA(52, 56, 66, 0.80),
+		faint:          ui.RGBA(52, 56, 66, 0.74),
+		hairline:       ui.RGBA(15, 18, 28, 0.08),
+		border:         ui.Hex("#d8dae2"),
+		hover:          ui.RGBA(15, 18, 28, 0.045),
+		selected:       ui.RGBA(15, 18, 28, 0.09),
+		press:          ui.RGBA(15, 18, 28, 0.12),
+		accent:         accent,
+		onAccent:       ui.Hex("#ffffff"),
+		accentFill:     accent,
+		listSelected:   ui.Oklch(0.53, 0.17, 256),
+		onAccentMuted:  ui.RGBA(255, 255, 255, 0.88),
+		danger:         danger,
+		dangerFill:     danger,
+		success:        ui.Hex("#006e20"),
+		warning:        ui.Hex("#9a6200"),
+		popoverBg:      ui.Hex("#ffffff"),
+		popoverEdge:    ui.RGBA(15, 18, 28, 0.12),
+		conflictOurs:   ui.RGBA(3, 102, 214, 0.17),
+		conflictTheirs: ui.RGBA(26, 127, 55, 0.17),
+		conflictBase:   ui.RGBA(154, 103, 0, 0.17),
+		conflictMarker: ui.RGBA(130, 80, 223, 0.17),
 	}
 }
 
