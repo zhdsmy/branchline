@@ -223,7 +223,7 @@ func assertRefBadgesContained(t *testing.T, row ui.Rect, nodes []ui.AccessInfo, 
 			t.Errorf("badge %q right edge %.2f crosses the author column left edge %.2f", label, n.Bounds.X+n.Bounds.W, authorCellLeft)
 		}
 		if n.Bounds.W < minVisible {
-			t.Errorf("badge %q visible width %.2f < %.2f: the badge was clipped instead of shrinking with an ellipsis", label, n.Bounds.W, minVisible)
+			t.Errorf("badge %q visible width %.2f < %.2f: below what a badge must stay readable at", label, n.Bounds.W, minVisible)
 		}
 	}
 	if present == 0 {
