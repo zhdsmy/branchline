@@ -79,10 +79,10 @@ func TestQuickLaunchMenuItemOpensPaletteAndSwitchesRepo(t *testing.T) {
 	if st.palette.Label != "Quick Launch" {
 		t.Fatalf("palette label = %q, want Quick Launch", st.palette.Label)
 	}
-	if st.palette.Placeholder != "Go to a repository or branch" {
+	if st.palette.Placeholder != "Go to a repository, branch or command" {
 		t.Fatalf("palette placeholder = %q", st.palette.Placeholder)
 	}
-	if st.palette.EmptyText != "No matching repository or branch" {
+	if st.palette.EmptyText != "No matching repository, branch or command" {
 		t.Fatalf("palette empty text = %q", st.palette.EmptyText)
 	}
 
@@ -132,7 +132,7 @@ func TestQuickLaunchMenuItemOpensPaletteAndSwitchesRepo(t *testing.T) {
 
 	// A query nothing matches shows the palette's own empty text.
 	h.ui.Type("zz-no-such-repo-or-branch")
-	if !h.ui.HasText("No matching repository or branch") {
+	if !h.ui.HasText("No matching repository, branch or command") {
 		t.Fatalf("empty text missing for a no-match query; texts=%q", h.ui.Texts())
 	}
 	h.ui.Key(0, ui.KeyEscape)
@@ -456,8 +456,8 @@ func TestQuickLaunchMenuGate(t *testing.T) {
 	escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
 }
 
-// Without a repository open the palette lists the repositories alone and
-// choosing one opens it.
+// Without a repository open the palette lists the repositories — the
+// branches wait for one — and choosing one opens it.
 func TestQuickLaunchWithoutRepoListsReposOnly(t *testing.T) {
 	alpha := newGitRepo(t, "ql-alpha")
 	alpha.CommitFile("a.txt", "one\n", "initial commit")
@@ -470,19 +470,26 @@ func TestQuickLaunchWithoutRepoListsReposOnly(t *testing.T) {
 
 	openQuickLaunchThroughMenu(t, h, rig)
 	st := quickLaunchStateOf(h)
-	if len(st.items) != 2 {
-		t.Fatalf("items without a repository = %q, want exactly the two repositories", quickLaunchTitles(st.items))
-	}
+	repoRows := 0
 	for _, it := range st.items {
 		if !strings.HasPrefix(it.ID, "repo:") {
-			t.Errorf("non-repository item %q without an open repository", it.ID)
+			// Menu commands are always listed; the branches are not, with
+			// no repository open.
+			if strings.HasPrefix(it.ID, "branch:") || strings.HasPrefix(it.ID, "remote:") {
+				t.Errorf("branch item %q without an open repository", it.ID)
+			}
+			continue
 		}
+		repoRows++
 		if it.Disabled {
 			t.Errorf("item %q disabled without an open repository", it.Title)
 		}
 		if strings.HasPrefix(it.Detail, "Current") {
 			t.Errorf("item %q marked Current without an open repository", it.Title)
 		}
+	}
+	if repoRows != 2 {
+		t.Fatalf("repository rows without a repository = %d, want exactly the two repositories; items %q", repoRows, quickLaunchTitles(st.items))
 	}
 
 	chooseQuickLaunchQuery(t, h, "ql-alpha")
