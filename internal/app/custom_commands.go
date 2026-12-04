@@ -405,10 +405,10 @@ func (a *app) customCommandStashMenuItems(m *ui.Menu, s git.Stash) {
 }
 
 // customCommandChosen is what choosing one item of the submenu does. A
-// command that asks first opens the confirmation with the rendered command;
-// any other runs at once. Either way the run looks the command up again by
-// name and target when it goes, because the settings can change between the
-// click and the write.
+// command that asks first opens the confirmation with the rendered command,
+// the whole command stored with it; any other runs at once, looking the
+// command up again by name and target when it goes, because the settings
+// can change between the click and the write.
 func (a *app) customCommandChosen(target, name string, values [][2]string) {
 	cmd, ok := findCustomCommand(a.store.Settings().Commands, target, name)
 	if !ok {
