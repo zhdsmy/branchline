@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -10,6 +13,33 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
+
+// flowConfigOverrideExecutor wraps a real repository executor and injects a
+// failure on git-flow config reads alone, so tests can exercise a failed
+// snapshot config read while every other Git command runs on the real repo.
+type flowConfigOverrideExecutor struct {
+	git.Executor
+	mu  sync.Mutex
+	err error
+}
+
+func (e *flowConfigOverrideExecutor) setErr(err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.err = err
+}
+
+func (e *flowConfigOverrideExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if len(args) >= 4 && args[0] == "config" && args[1] == "-z" && args[2] == "--get-regexp" && strings.Contains(args[3], "gitflow") {
+		e.mu.Lock()
+		err := e.err
+		e.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return e.Executor.Run(ctx, stdin, args...)
+}
 
 // gitFlowFixture builds a repository with main checked out and develop at its
 // own commit ahead of the shared base, initialized for Git Flow through the
@@ -1071,16 +1101,14 @@ func TestGitFlowFinishConflictStopsAndListsSteps(t *testing.T) {
 	clickDialogButton(t, h, "Finish")
 	h.drain()
 
-	// The dialog stays open and explains the stop: which step, and every
-	// remaining step in order.
+	// The dialog stays open and explains the stop: check error-specific text
+	// rather than substrings that already appear in the step preview list.
 	if !hasExactText(h.ui, "Finish Release") {
 		t.Fatalf("the finish dialog closed on conflict; texts=%q", h.ui.Texts())
 	}
 	for _, want := range []string{
-		"merge release/1.2.0 into main",
-		"create tag v1.2.0",
-		"merge main into develop",
-		"delete release/1.2.0",
+		"stopped at merge release/1.2.0 into main",
+		"these steps were not run: create tag v1.2.0, merge main into develop, delete release/1.2.0",
 	} {
 		if !h.ui.HasText(want) {
 			t.Fatalf("conflict explanation missing %q; texts=%q", want, h.ui.Texts())
@@ -1101,6 +1129,40 @@ func TestGitFlowFinishConflictStopsAndListsSteps(t *testing.T) {
 	if got := h.app.session.Snapshot().Status.State; got != "merge" {
 		t.Fatalf("snapshot state after the conflict = %q, want merge", got)
 	}
+
+	// Closing the dialog reveals the in-progress merge banner and disables
+	// every Git Flow menu item while the merge remains unresolved.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Finish Release after conflict: %v", err)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "Merge in progress. Resolve conflicts and stage the files to continue, or abort.") {
+		t.Fatalf("in-progress merge banner missing after closing finish dialog; texts=%q", h.ui.Texts())
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Continue Operation"); !ok || !btn.Disabled {
+		t.Fatalf("Continue Operation during unresolved conflict = %+v found=%v, want disabled", btn, ok)
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Abort Operation"); !ok || btn.Disabled {
+		t.Fatalf("Abort Operation during unresolved conflict = %+v found=%v, want enabled", btn, ok)
+	}
+	for _, item := range []string{"Start Feature…", "Start Release…", "Start Hotfix…", "Deinitialize Git Flow…"} {
+		if err := h.ui.RightClick("Branches"); err != nil {
+			t.Fatalf("right-click Branches header during merge: %v", err)
+		}
+		h.ui.Frame()
+		err := h.ui.ChooseMenuItem("Git Flow", item)
+		if err == nil || !strings.Contains(err.Error(), "disabled") {
+			t.Fatalf("Git Flow > %q during merge: err=%v, want disabled refusal", item, err)
+		}
+		h.ui.CloseMenu()
+		h.ui.Frame()
+	}
+	rightClickSidebarBranch(t, h, "1.2.0")
+	if err := h.ui.ChooseMenuItem("Finish Release 'release/1.2.0'…"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("branch row Finish Release during merge: err=%v, want disabled refusal", err)
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
 	repo.Git("merge", "--abort")
 }
 
@@ -1365,4 +1427,464 @@ func TestGitFlowFeatureCycleLoopbackSSH(t *testing.T) {
 	if !slices.Contains(parents[1:], payTip) {
 		t.Fatalf("server develop merge parents = %v, want the feature tip %q among them", parents[1:], payTip)
 	}
+}
+
+// --- Additional menu, FlowErr, and missing-branch guard coverage ---
+
+// When reading the git-flow configuration fails during snapshot load, the
+// submenu shows only a disabled "Git Flow Unavailable" entry — never
+// mistaking the failed read for an uninitialized repository — and branch rows
+// omit the finish item.
+func TestGitFlowMenuConfigReadErrorShowsUnavailable(t *testing.T) {
+	repo := gitFlowFixture(t, "gf-menu-flow-err")
+	gitFlowFeatureCommit(t, repo, "feature/pay", "pay.txt")
+
+	h := newTestApp(t)
+	override := &flowConfigOverrideExecutor{err: errors.New("config read failed")}
+	h.app.session.openRepo = func(meta store.Repo) *git.Repo {
+		override.Executor = meta.Executor()
+		return git.New(override)
+	}
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("flow config error broke repository load: %v", err)
+	}
+	if h.app.session.Snapshot().FlowErr == nil {
+		t.Fatal("fixture: snapshot FlowErr is nil")
+	}
+
+	if err := h.ui.RightClick("Branches"); err != nil {
+		t.Fatalf("right-click Branches header: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.ChooseMenuItem("Git Flow", "Git Flow Unavailable"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("Git Flow > Git Flow Unavailable: err=%v, want disabled refusal", err)
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	if err := h.ui.RightClick("Branches"); err != nil {
+		t.Fatal(err)
+	}
+	h.ui.Frame()
+	if err := h.ui.ChooseMenuItem("Git Flow", "Initialize Git Flow…"); err == nil || strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("failed config read offered Initialize Git Flow… instead of omitting it: err=%v", err)
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	rightClickSidebarBranch(t, h, "pay")
+	for _, item := range h.ui.Menu() {
+		if strings.HasPrefix(item, "Finish ") {
+			t.Fatalf("branch menu offered %q despite FlowErr", item)
+		}
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+}
+
+// An empty repository with an unborn HEAD disables Initialize Git Flow.
+func TestGitFlowMenuDisabledOnEmptyRepo(t *testing.T) {
+	repo := newGitRepo(t, "gf-menu-empty")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("empty repo load failed: %v", err)
+	}
+
+	if err := h.ui.RightClick("Branches"); err != nil {
+		t.Fatalf("right-click Branches header on empty repo: %v", err)
+	}
+	h.ui.Frame()
+	err := h.ui.ChooseMenuItem("Git Flow", "Initialize Git Flow…")
+	if err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("Initialize Git Flow… on empty repo: err=%v, want disabled refusal", err)
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+}
+
+// If a reload fails to read the git-flow configuration while the Finish dialog
+// is open, the dialog explains the failure and disables Finish; submitting in
+// that state refuses with a readable error without saving settings or running
+// any merge, tag, or delete.
+func TestGitFlowFinishGuardFlowErrRefuses(t *testing.T) {
+	repo := gitFlowFixture(t, "gf-finish-flow-err")
+	repo.Git("checkout", "-q", "-b", "release/1.2.0", "develop")
+	repo.CommitFile("rel.txt", "release notes\n", "release work")
+	repo.Checkout("main")
+	mainBefore := strings.TrimSpace(repo.Git("rev-parse", "main"))
+
+	h := newTestApp(t)
+	override := &flowConfigOverrideExecutor{}
+	h.app.session.openRepo = func(meta store.Repo) *git.Repo {
+		override.Executor = meta.Executor()
+		return git.New(override)
+	}
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	rightClickSidebarBranch(t, h, "1.2.0")
+	if err := h.ui.ChooseMenuItem("Finish Release 'release/1.2.0'…"); err != nil {
+		t.Fatalf("open Finish Release: %v", err)
+	}
+	h.ui.Frame()
+
+	// Next reload fails reading the git-flow config.
+	override.setErr(errors.New("permission denied reading config"))
+	h.app.session.Reload()
+	h.drain()
+
+	if !hasExactText(h.ui, "Finish Release") {
+		t.Fatalf("Finish Release dialog vanished on FlowErr; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("permission denied reading config") {
+		t.Fatalf("dialog missing readable config read error; texts=%q", h.ui.Texts())
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Finish"); !ok || !btn.Disabled {
+		t.Fatalf("Finish button under FlowErr = %+v found=%v, want disabled", btn, ok)
+	}
+
+	// Defense in depth: even if submitFlowFinish is invoked directly while
+	// FlowErr is set, it refuses cleanly without touching the repository.
+	h.app.submitFlowFinish()
+	h.drain()
+	err := h.app.session.ActionErr()
+	if err == nil || !strings.Contains(err.Error(), "reading the Git Flow configuration failed") {
+		t.Fatalf("submitFlowFinish under FlowErr = %v, want readable config-read refusal", err)
+	}
+	if got := strings.TrimSpace(repo.Git("rev-parse", "main")); got != mainBefore {
+		t.Fatalf("main moved to %q despite FlowErr refusal, want %q", got, mainBefore)
+	}
+	assertTagGone(t, repo, "v1.2.0")
+	if !branchExists(t, repo, "release/1.2.0") {
+		t.Fatal("release/1.2.0 deleted despite FlowErr refusal")
+	}
+	if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+		t.Fatalf("refused finish ran %d merge commands, want 0", got)
+	}
+}
+
+// Deinitializing Git Flow externally while a Start or Finish dialog is open
+// must refuse even when the repository used the exact default branch and
+// prefix names with an empty version tag prefix.
+func TestGitFlowGuardsDetectExternalDeinitWithDefaults(t *testing.T) {
+	repo := gitFlowFixture(t, "gf-guard-deinit-defaults")
+	// Use the exact defaults (empty version tag prefix).
+	repo.Git("config", "--unset", "gitflow.prefix.versiontag")
+	gitFlowFeatureCommit(t, repo, "feature/pay", "pay.txt")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	openFinishFeatureDialog(t, h, "pay", "feature/pay")
+	// Externally deinitialize while the dialog stays open (no reload yet).
+	for _, key := range []string{
+		"gitflow.branch.master", "gitflow.branch.develop",
+		"gitflow.prefix.feature", "gitflow.prefix.release", "gitflow.prefix.hotfix",
+	} {
+		repo.Git("config", "--unset", key)
+	}
+	clickDialogButton(t, h, "Finish")
+	h.drain()
+
+	err := h.app.session.ActionErr()
+	if err == nil || !strings.Contains(err.Error(), "configuration changed") {
+		t.Fatalf("finish after external deinit = %v, want configuration-changed refusal", err)
+	}
+	if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+		t.Fatalf("refused finish after deinit ran %d merge commands, want 0", got)
+	}
+	if !branchExists(t, repo, "feature/pay") {
+		t.Fatal("feature/pay deleted despite external deinit")
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Finish Feature: %v", err)
+	}
+	h.ui.Frame()
+
+	// Re-configure defaults and test Start Feature against external deinit.
+	gitFlowConfigure(repo)
+	repo.Git("config", "--unset", "gitflow.prefix.versiontag")
+	h.app.session.Reload()
+	h.drain()
+
+	chooseGitFlowItem(t, h, "Start Feature…")
+	typeField(t, h, "Feature name", "after-deinit", false)
+	for _, key := range []string{
+		"gitflow.branch.master", "gitflow.branch.develop",
+		"gitflow.prefix.feature", "gitflow.prefix.release", "gitflow.prefix.hotfix",
+	} {
+		repo.Git("config", "--unset", key)
+	}
+	clickDialogButton(t, h, "Start Feature")
+	h.drain()
+
+	err = h.app.session.ActionErr()
+	if err == nil || !strings.Contains(err.Error(), "configuration changed") {
+		t.Fatalf("start after external deinit = %v, want configuration-changed refusal", err)
+	}
+	if branchExists(t, repo, "feature/after-deinit") {
+		t.Fatal("feature/after-deinit created despite external deinit")
+	}
+}
+
+// When develop, main, or the release branch is missing — or the target tag
+// appeared externally — the finish guard refuses with a readable error before
+// running any checkout, merge, tag, or delete so nothing finishes halfway.
+func TestGitFlowFinishGuardMissingBranchOrTagDoesNotHalfFinish(t *testing.T) {
+	t.Run("develop-deleted-externally", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-missing-dev")
+		repo.Git("checkout", "-q", "-b", "release/1.2.0", "develop")
+		repo.CommitFile("rel.txt", "release\n", "release work")
+		repo.Checkout("main")
+		mainBefore := strings.TrimSpace(repo.Git("rev-parse", "main"))
+
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		rightClickSidebarBranch(t, h, "1.2.0")
+		if err := h.ui.ChooseMenuItem("Finish Release 'release/1.2.0'…"); err != nil {
+			t.Fatalf("open Finish Release: %v", err)
+		}
+		h.ui.Frame()
+
+		// Delete develop externally after the dialog opened.
+		repo.Git("branch", "-D", "develop")
+		clickDialogButton(t, h, "Finish")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil || !strings.Contains(err.Error(), "develop") || !strings.Contains(err.Error(), "no longer exists") {
+			t.Fatalf("error = %v, want readable refusal naming missing develop", err)
+		}
+		if got := strings.TrimSpace(repo.Git("rev-parse", "main")); got != mainBefore {
+			t.Fatalf("main moved to %q (half-finished), want untouched %q", got, mainBefore)
+		}
+		assertTagGone(t, repo, "v1.2.0")
+		if !branchExists(t, repo, "release/1.2.0") {
+			t.Fatal("release/1.2.0 deleted despite missing develop")
+		}
+		if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+			t.Fatalf("refused finish ran %d merge commands, want 0", got)
+		}
+	})
+
+	t.Run("develop-absent-from-snapshot-worker-guard", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-absent-dev-worker")
+		repo.Git("checkout", "-q", "-b", "release/1.2.0", "develop")
+		repo.CommitFile("rel.txt", "release\n", "release work")
+		repo.Checkout("main")
+		repo.Git("branch", "-D", "develop")
+		mainBefore := strings.TrimSpace(repo.Git("rev-parse", "main"))
+		relTip := strings.TrimSpace(repo.Git("rev-parse", "release/1.2.0"))
+
+		r := git.New(&git.LocalExecutor{Dir: repo.Path()})
+		log := git.NewCommandLog()
+		logged := r.WithCommandLog(log)
+		cfg, err := logged.FlowConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = flowFinishGuarded(logged, git.FlowFinishOptions{
+			Kind: "release", Branch: "release/1.2.0", Main: "main", Develop: "develop",
+			Tag: "v1.2.0", BackMerge: true, Delete: true,
+		}, cfg, mainBefore, "main", []flowBranchExpectation{
+			{name: "release/1.2.0", oid: relTip},
+			{name: "main", oid: mainBefore},
+			{name: "develop", oid: ""},
+		}, nil)
+		if err == nil || !strings.Contains(err.Error(), "develop") || !strings.Contains(err.Error(), "does not exist") {
+			t.Fatalf("worker guard error = %v, want readable refusal naming absent develop", err)
+		}
+		if got := strings.TrimSpace(repo.Git("rev-parse", "main")); got != mainBefore {
+			t.Fatalf("main moved to %q (half-finished), want untouched %q", got, mainBefore)
+		}
+		assertTagGone(t, repo, "v1.2.0")
+		if !branchExists(t, repo, "release/1.2.0") {
+			t.Fatal("release/1.2.0 deleted despite absent develop")
+		}
+		records, _ := log.Snapshot()
+		if got := mergeCommands(records); got != 0 {
+			t.Fatalf("worker guard ran %d merge commands, want 0", got)
+		}
+	})
+
+	t.Run("main-deleted-externally", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-missing-main")
+		repo.Git("checkout", "-q", "-b", "release/1.2.0", "develop")
+		repo.CommitFile("rel.txt", "release\n", "release work")
+		devBefore := strings.TrimSpace(repo.Git("rev-parse", "develop"))
+
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		openFinishReleaseDialog(t, h, "release", "release/1.2.0")
+		repo.Git("branch", "-D", "main")
+		clickDialogButton(t, h, "Finish")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil || !strings.Contains(err.Error(), "main") || !strings.Contains(err.Error(), "no longer exists") {
+			t.Fatalf("error = %v, want readable refusal naming missing main", err)
+		}
+		assertTagGone(t, repo, "v1.2.0")
+		if got := strings.TrimSpace(repo.Git("rev-parse", "develop")); got != devBefore {
+			t.Fatalf("develop moved to %q despite missing main, want %q", got, devBefore)
+		}
+		if !branchExists(t, repo, "release/1.2.0") {
+			t.Fatal("release/1.2.0 deleted despite missing main")
+		}
+		if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+			t.Fatalf("refused finish ran %d merge commands, want 0", got)
+		}
+	})
+
+	t.Run("tag-created-externally", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-tag-appeared")
+		repo.Git("checkout", "-q", "-b", "release/1.2.0", "develop")
+		repo.CommitFile("rel.txt", "release\n", "release work")
+		repo.Checkout("main")
+		mainBefore := strings.TrimSpace(repo.Git("rev-parse", "main"))
+
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		rightClickSidebarBranch(t, h, "1.2.0")
+		if err := h.ui.ChooseMenuItem("Finish Release 'release/1.2.0'…"); err != nil {
+			t.Fatalf("open Finish Release: %v", err)
+		}
+		h.ui.Frame()
+
+		// Tag appears externally while the dialog stays open.
+		repo.CreateTag("v1.2.0")
+		clickDialogButton(t, h, "Finish")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil || !strings.Contains(err.Error(), "v1.2.0") || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("error = %v, want readable tag-exists refusal", err)
+		}
+		if got := strings.TrimSpace(repo.Git("rev-parse", "main")); got != mainBefore {
+			t.Fatalf("main moved to %q (half-finished before tag check), want untouched %q", got, mainBefore)
+		}
+		if !branchExists(t, repo, "release/1.2.0") {
+			t.Fatal("release/1.2.0 deleted despite tag collision")
+		}
+		if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+			t.Fatalf("refused finish ran %d merge commands, want 0", got)
+		}
+	})
+}
+
+// Tracked edits or an external branch switch arriving after the Finish dialog
+// opened are refused by the backend guard before any merge runs.
+func TestGitFlowFinishGuardTrackedChangesAndHeadSwitch(t *testing.T) {
+	t.Run("tracked-changes-after-open", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-guard-dirty")
+		gitFlowFeatureCommit(t, repo, "feature/pay", "pay.txt")
+		devBefore := strings.TrimSpace(repo.Git("rev-parse", "develop"))
+
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		openFinishFeatureDialog(t, h, "pay", "feature/pay")
+		repo.WriteFile("base.txt", "dirty local change\n")
+		clickDialogButton(t, h, "Finish")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil || !strings.Contains(err.Error(), "uncommitted local changes") {
+			t.Fatalf("error = %v, want uncommitted-local-changes refusal", err)
+		}
+		if got := strings.TrimSpace(repo.Git("rev-parse", "develop")); got != devBefore {
+			t.Fatalf("develop moved to %q despite local changes, want %q", got, devBefore)
+		}
+		if !branchExists(t, repo, "feature/pay") {
+			t.Fatal("feature/pay deleted despite local changes")
+		}
+		if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+			t.Fatalf("refused finish ran %d merge commands, want 0", got)
+		}
+	})
+
+	t.Run("head-switched-after-open", func(t *testing.T) {
+		repo := gitFlowFixture(t, "gf-guard-head")
+		gitFlowFeatureCommit(t, repo, "feature/pay", "pay.txt")
+		devBefore := strings.TrimSpace(repo.Git("rev-parse", "develop"))
+
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		openFinishFeatureDialog(t, h, "pay", "feature/pay")
+		repo.Checkout("develop")
+		clickDialogButton(t, h, "Finish")
+		h.drain()
+
+		err := h.app.session.ActionErr()
+		if err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed") {
+			t.Fatalf("error = %v, want HEAD/branch changed refusal", err)
+		}
+		if got := strings.TrimSpace(repo.Git("rev-parse", "develop")); got != devBefore {
+			t.Fatalf("develop moved to %q despite HEAD switch, want %q", got, devBefore)
+		}
+		if !branchExists(t, repo, "feature/pay") {
+			t.Fatal("feature/pay deleted despite HEAD switch")
+		}
+		if got := mergeCommands(finishWriteCommands(t, h)); got != 0 {
+			t.Fatalf("refused finish ran %d merge commands, want 0", got)
+		}
+	})
+}
+
+// A repository that configures only master and develop without explicit
+// prefix keys is initialized and falls back to the default feature/, release/,
+// and hotfix/ prefixes in menus: release/1.2.0 classifies as release (not
+// feature) and unprefixed develop offers no Finish entry.
+func TestGitFlowDefaultPrefixesWhenPrefixKeysOmitted(t *testing.T) {
+	repo := gitFlowFixture(t, "gf-default-prefixes")
+	for _, key := range []string{"gitflow.prefix.feature", "gitflow.prefix.release", "gitflow.prefix.hotfix", "gitflow.prefix.versiontag"} {
+		repo.Git("config", "--unset", key)
+	}
+	gitFlowFeatureCommit(t, repo, "feature/pay", "pay.txt")
+	gitFlowFeatureCommit(t, repo, "release/1.2.0", "rel.txt")
+	repo.Checkout("release/1.2.0")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	chooseGitFlowItem(t, h, "Finish Release 'release/1.2.0'…")
+	if !hasExactText(h.ui, "Finish Release") {
+		t.Fatalf("Finish Release dialog did not open with default prefix; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel Finish Release: %v", err)
+	}
+	h.ui.Frame()
+
+	rightClickSidebarBranch(t, h, "pay")
+	if !slices.Contains(h.ui.Menu(), "Finish Feature 'feature/pay'…") {
+		t.Fatalf("branch row menu %q missing Finish Feature with default prefix", h.ui.Menu())
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	rightClickSidebarBranch(t, h, "develop")
+	for _, item := range h.ui.Menu() {
+		if strings.HasPrefix(item, "Finish ") {
+			t.Fatalf("unprefixed develop menu %q offered %q when prefix keys omitted", h.ui.Menu(), item)
+		}
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
 }

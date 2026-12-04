@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -361,4 +362,96 @@ func TestFlowFinishStepsShape(t *testing.T) {
 	if len(steps) != len(want) || steps[0] != want[0] || steps[1] != want[1] {
 		t.Fatalf("bare release steps = %q, want %q", steps, want)
 	}
+}
+
+// A real git config failure (exit code other than 1, such as corrupt config)
+// returns an error instead of masquerading as an uninitialized repository.
+func TestFlowConfigCorruptReturnsError(t *testing.T) {
+	dir := flowFixtureRepo(t)
+	cfgPath := filepath.Join(dir, ".git", "config")
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, append(raw, []byte("\n[gitflow \"broken\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(&LocalExecutor{Dir: dir})
+	if _, err := r.FlowConfig(); err == nil {
+		t.Fatal("FlowConfig on a corrupt git config returned nil error")
+	}
+}
+
+// FlowConfig and FlowStart handle unborn repositories, detached HEADs, and
+// repository paths carrying spaces and non-ASCII characters.
+func TestFlowConfigAndStartBoundaries(t *testing.T) {
+	t.Run("empty-unborn-repo", func(t *testing.T) {
+		dir := initRepo(t)
+		r := New(&LocalExecutor{Dir: dir})
+		got, err := r.FlowConfig()
+		if err != nil {
+			t.Fatalf("FlowConfig on unborn repo: %v", err)
+		}
+		if got != (FlowConfig{}) {
+			t.Fatalf("FlowConfig on unborn repo = %+v, want zero", got)
+		}
+		if _, err := r.FlowStart(FlowConfig{Main: "main", Develop: "develop", Feature: "feature/"}, "feature", "x"); err == nil {
+			t.Fatal("FlowStart on unborn repo succeeded")
+		}
+	})
+
+	t.Run("detached-head", func(t *testing.T) {
+		dir := flowFixtureRepo(t)
+		gitRun(t, dir, "checkout", "-q", "develop")
+		writeFile(t, dir, "dev.txt", "dev\n")
+		gitRun(t, dir, "add", "dev.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "develop work")
+		devTip := revOf(t, dir, "develop")
+		mainTip := revOf(t, dir, "main")
+		gitRun(t, dir, "checkout", "-q", "--detach", mainTip)
+
+		r := New(&LocalExecutor{Dir: dir})
+		branch, err := r.FlowStart(FlowConfig{Main: "main", Develop: "develop", Feature: "feature/"}, "feature", "from-detached")
+		if err != nil {
+			t.Fatalf("FlowStart from detached HEAD: %v", err)
+		}
+		if branch != "feature/from-detached" {
+			t.Fatalf("branch = %q, want feature/from-detached", branch)
+		}
+		if got := revOf(t, dir, "refs/heads/feature/from-detached"); got != devTip {
+			t.Fatalf("feature/from-detached = %q, want develop tip %q", got, devTip)
+		}
+	})
+
+	t.Run("space-and-non-ascii-path", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "repo 空格 日本語")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, dir, "init", "-b", "main")
+		gitRun(t, dir, "config", "user.name", "Test")
+		gitRun(t, dir, "config", "user.email", "test@example.com")
+		writeFile(t, dir, "a.txt", "one\n")
+		gitRun(t, dir, "add", "a.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "base")
+		gitRun(t, dir, "branch", "develop")
+
+		r := New(&LocalExecutor{Dir: dir})
+		if err := r.FlowInit(FlowConfig{Main: "main", Develop: "develop", Feature: "feature/", Release: "release/", Hotfix: "hotfix/", Tag: "v"}); err != nil {
+			t.Fatalf("FlowInit in non-ASCII path: %v", err)
+		}
+		got, err := r.FlowConfig()
+		if err != nil {
+			t.Fatalf("FlowConfig in non-ASCII path: %v", err)
+		}
+		if got.Main != "main" || got.Develop != "develop" || got.Tag != "v" {
+			t.Fatalf("FlowConfig = %+v, want initialized", got)
+		}
+		if _, err := r.FlowStart(got, "feature", "unicode-path"); err != nil {
+			t.Fatalf("FlowStart in non-ASCII path: %v", err)
+		}
+		if revMissing(t, dir, "refs/heads/feature/unicode-path") {
+			t.Fatal("feature/unicode-path missing after FlowStart")
+		}
+	})
 }

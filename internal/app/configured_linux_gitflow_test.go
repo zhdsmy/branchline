@@ -26,17 +26,19 @@ func TestConfiguredLinuxGitFlow(t *testing.T) {
 			t.Fatalf("SSH snapshot load failed: %v", err)
 		}
 
-		// Initialize through the dialog's defaults.
+		// Initialize with the default branches/prefixes and version tag prefix "v".
 		chooseGitFlowItem(t, h, "Initialize Git Flow…")
+		typeField(t, h, "Version tag prefix", "v", true)
 		clickDialogButton(t, h, "Initialize")
 		h.drain()
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("initialize errored: %v", err)
 		}
 		for key, want := range map[string]string{
-			"gitflow.branch.master":  "main",
-			"gitflow.branch.develop": "develop",
-			"gitflow.prefix.release": "release/",
+			"gitflow.branch.master":     "main",
+			"gitflow.branch.develop":    "develop",
+			"gitflow.prefix.release":    "release/",
+			"gitflow.prefix.versiontag": "v",
 		} {
 			if got := strings.TrimSpace(srv.RunGit(t, repoDir, "config", "--get", key)); got != want {
 				t.Fatalf("server %s = %q, want %q", key, got, want)

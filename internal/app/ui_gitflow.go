@@ -31,14 +31,18 @@ type gitFlowUIState struct {
 	initHotfix  string
 	initTag     string
 
-	// Start dialog: feature, release or hotfix, with the typed name.
+	// Start dialog: feature, release or hotfix, with the typed name and the
+	// configuration captured when the dialog opened.
 	startKind string
 	startName string
+	startCfg  git.FlowConfig
 
-	// Finish dialog: the branch and its kind captured when the dialog
-	// opened, the checkbox draft, and the tag fields of a release or hotfix.
+	// Finish dialog: the branch, its kind and the configuration captured when
+	// the dialog opened, the checkbox draft, and the tag fields of a release
+	// or hotfix.
 	finishKind      string
 	finishBranch    string
+	finishCfg       git.FlowConfig
 	finishRebase    bool
 	finishNoFF      bool
 	finishDelete    bool
@@ -72,23 +76,24 @@ func flowConfigOf(a *app) (git.FlowConfig, bool) {
 	return snap.Flow, true
 }
 
-// flowInitialized reports the card's definition: the production and the
-// development branch are both configured.
+// flowInitialized reports whether Git Flow is initialized in the repository:
+// both the production and the development branch are configured.
 func flowInitialized(c git.FlowConfig) bool {
 	return c.Main != "" && c.Develop != ""
 }
 
 // flowKindOf names the flow kind a branch belongs to by its prefix, or "".
 // The prefixes compare with the defaults applied, exactly as the git layer
-// starts and finishes them.
+// starts and finishes them; a branch must carry a non-empty name after the
+// prefix.
 func flowKindOf(branch string, c git.FlowConfig) string {
 	c = c.WithDefaults()
 	switch {
-	case strings.HasPrefix(branch, c.Feature):
+	case strings.HasPrefix(branch, c.Feature) && len(branch) > len(c.Feature):
 		return "feature"
-	case strings.HasPrefix(branch, c.Release):
+	case strings.HasPrefix(branch, c.Release) && len(branch) > len(c.Release):
 		return "release"
-	case strings.HasPrefix(branch, c.Hotfix):
+	case strings.HasPrefix(branch, c.Hotfix) && len(branch) > len(c.Hotfix):
 		return "hotfix"
 	}
 	return ""
@@ -271,6 +276,13 @@ func flowLocalBranchExists(a *app, name string) bool {
 // flowInitProblem says why the initialize draft cannot run, empty when it
 // can.
 func (a *app) flowInitProblem(st *gitFlowUIState) string {
+	snap := a.session.Snapshot()
+	if snap.FlowErr != nil {
+		return "Cannot read the Git Flow configuration: " + snap.FlowErr.Error()
+	}
+	if flowInitialized(snap.Flow) {
+		return "Git Flow is already initialized in this repository."
+	}
 	production := strings.TrimSpace(st.initMain)
 	develop := strings.TrimSpace(st.initDevelop)
 	if production == "" {
@@ -345,7 +357,7 @@ func (a *app) flowInitDialog(c *ui.Context) {
 			ui.TextInput(c.Key("gf-init-tag"), &st.initTag).FillWidth().Label("Version tag prefix")
 		})
 		if problem != "" {
-			ui.Text(c, problem).FontSize(12).TextColor(p.danger)
+			ui.Text(c, problem).FontSize(12).TextColor(p.danger).MaxWidth(444)
 		}
 		if err := a.session.ActionErr(); st.submitClicked && err != nil {
 			ui.Text(c, err.Error()).FontSize(12).TextColor(p.danger).MaxWidth(444)
@@ -382,11 +394,12 @@ func (a *app) submitFlowInit() {
 		Tag:     strings.TrimSpace(st.initTag),
 	}
 	snap := a.session.Snapshot()
+	flowErr := snap.FlowErr
 	expectedCfg := snap.Flow
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
 	a.session.doThen("Initialize Git Flow", func(repo *git.Repo) error {
-		return flowInitGuarded(repo, cfg, expectedCfg, expectedHead, expectedBranch)
+		return flowInitGuarded(repo, cfg, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {
 			a.closeGitFlowDialog()
@@ -397,8 +410,12 @@ func (a *app) submitFlowInit() {
 // flowInitGuarded re-validates the repository against what the dialog
 // captured before writing the configuration: the git-flow keys must still
 // be exactly what the user saw — including an initialization that happened
-// after the click — and HEAD and the current branch must not have moved.
-func flowInitGuarded(repo *git.Repo, cfg, expectedCfg git.FlowConfig, expectedHead, expectedBranch string) error {
+// after the click — HEAD and the current branch must not have moved, and
+// the production branch must still exist locally.
+func flowInitGuarded(repo *git.Repo, cfg, expectedCfg git.FlowConfig, expectedHead, expectedBranch string, flowErr error) error {
+	if flowErr != nil {
+		return fmt.Errorf("cannot initialize Git Flow: reading the Git Flow configuration failed: %w", flowErr)
+	}
 	live, err := repo.FlowConfig()
 	if err != nil {
 		return fmt.Errorf("cannot initialize Git Flow: reading the configuration failed: %w", err)
@@ -416,6 +433,9 @@ func flowInitGuarded(repo *git.Repo, cfg, expectedCfg git.FlowConfig, expectedHe
 	if st.Head != expectedHead || st.Branch != expectedBranch {
 		return fmt.Errorf("cannot initialize Git Flow: HEAD or the current branch changed after the dialog opened; review the repository and try again")
 	}
+	if _, err := repo.PathHash("refs/heads/" + cfg.Main); err != nil {
+		return fmt.Errorf("cannot initialize Git Flow: the production branch %s no longer exists; review the repository and try again", cfg.Main)
+	}
 	return repo.FlowInit(cfg)
 }
 
@@ -424,16 +444,25 @@ func flowInitGuarded(repo *git.Repo, cfg, expectedCfg git.FlowConfig, expectedHe
 // openFlowStartDialog opens the start dialog of kind with an empty name.
 func (a *app) openFlowStartDialog(kind string) {
 	st := gitFlowUI(a)
+	cfg, _ := flowConfigOf(a)
 	st.startOpen = true
 	st.startKind = kind
 	st.startName = ""
+	st.startCfg = cfg
 	st.submitClicked = false
 }
 
 // flowStartProblem says why the start draft cannot run, empty when it can:
-// a non-empty name forming a legal branch name that no local branch carries
-// yet, on a start point that exists.
+// a verified initialized configuration, a non-empty name forming a legal
+// branch name that no local branch carries yet, on a start point that exists.
 func (a *app) flowStartProblem(st *gitFlowUIState, cfg git.FlowConfig) string {
+	snap := a.session.Snapshot()
+	if snap.FlowErr != nil {
+		return "Cannot read the Git Flow configuration: " + snap.FlowErr.Error()
+	}
+	if !flowInitialized(snap.Flow) {
+		return "Git Flow is not initialized in this repository."
+	}
 	base := flowBaseOf(cfg, st.startKind)
 	if !flowLocalBranchExists(a, base) {
 		return "The branch " + base + " does not exist as a local branch."
@@ -462,14 +491,12 @@ func (a *app) flowStartDialog(c *ui.Context) {
 	if !st.startOpen {
 		return
 	}
-	cfg, ok := flowConfigOf(a)
-	if !ok {
-		// The configuration vanished behind the open dialog: nothing can
-		// start, and the reload menu explains.
-		a.closeGitFlowDialog()
-		return
+	snap := a.session.Snapshot()
+	rawCfg := snap.Flow
+	if snap.FlowErr != nil || !flowInitialized(rawCfg) {
+		rawCfg = st.startCfg
 	}
-	cfg = cfg.WithDefaults()
+	cfg := rawCfg.WithDefaults()
 	kind := st.startKind
 	title := "Start " + flowKindTitle(kind)
 	prefix := flowPrefixOf(cfg, kind)
@@ -484,7 +511,7 @@ func (a *app) flowStartDialog(c *ui.Context) {
 		})
 		ui.Text(c, "Starts from "+base+".").FontSize(11.5).TextColor(p.muted)
 		if problem != "" {
-			ui.Text(c, problem).FontSize(12).TextColor(p.danger)
+			ui.Text(c, problem).FontSize(12).TextColor(p.danger).MaxWidth(404)
 		}
 		if err := a.session.ActionErr(); st.submitClicked && err != nil {
 			ui.Text(c, err.Error()).FontSize(12).TextColor(p.danger).MaxWidth(404)
@@ -512,11 +539,12 @@ func (a *app) submitFlowStart() {
 	kind := st.startKind
 	name := strings.TrimSpace(st.startName)
 	snap := a.session.Snapshot()
-	expectedCfg := snap.Flow.WithDefaults()
+	flowErr := snap.FlowErr
+	expectedCfg := snap.Flow
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
 	a.session.doThen("Start "+flowKindTitle(kind), func(repo *git.Repo) error {
-		return flowStartGuarded(repo, kind, name, expectedCfg, expectedHead, expectedBranch)
+		return flowStartGuarded(repo, kind, name, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {
 			a.closeGitFlowDialog()
@@ -525,15 +553,21 @@ func (a *app) submitFlowStart() {
 }
 
 // flowStartGuarded re-validates the repository against the capture before
-// creating anything: the configuration, HEAD, the current branch and the
-// absence of an operation must be exactly as the dialog saw them, and the
-// full branch name must still be free.
-func flowStartGuarded(repo *git.Repo, kind, name string, expectedCfg git.FlowConfig, expectedHead, expectedBranch string) error {
+// creating anything: the raw configuration must still be initialized and
+// identical to what the dialog saw, HEAD, the current branch and the absence
+// of an operation must match, and the full branch name must still be free.
+func flowStartGuarded(repo *git.Repo, kind, name string, expectedCfg git.FlowConfig, expectedHead, expectedBranch string, flowErr error) error {
+	if flowErr != nil {
+		return fmt.Errorf("cannot start the %s: reading the Git Flow configuration failed: %w", kind, flowErr)
+	}
+	if !flowInitialized(expectedCfg) {
+		return fmt.Errorf("cannot start the %s: Git Flow is not initialized; review the repository and try again", kind)
+	}
 	live, err := repo.FlowConfig()
 	if err != nil {
 		return fmt.Errorf("cannot start the %s: reading the configuration failed: %w", kind, err)
 	}
-	if live.WithDefaults() != expectedCfg {
+	if !flowInitialized(live) || live != expectedCfg {
 		return fmt.Errorf("cannot start the %s: the Git Flow configuration changed after the dialog opened; review the repository and try again", kind)
 	}
 	st, err := repo.Status()
@@ -546,11 +580,20 @@ func flowStartGuarded(repo *git.Repo, kind, name string, expectedCfg git.FlowCon
 	if st.Head != expectedHead || st.Branch != expectedBranch {
 		return fmt.Errorf("cannot start the %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
 	}
-	_, err = repo.FlowStart(expectedCfg, kind, name)
+	_, err = repo.FlowStart(expectedCfg.WithDefaults(), kind, name)
 	return err
 }
 
 // --- Finish ---
+
+// flowBranchExpectation pairs one local branch name involved in a finish with
+// the commit hash observed in the UI snapshot when the user clicked Finish.
+// An empty oid means the branch was absent from the snapshot and must refuse
+// before any mutating git command runs.
+type flowBranchExpectation struct {
+	name string
+	oid  string
+}
 
 // openFlowFinishDialog opens the finish dialog of the branch: the checkboxes
 // of a feature prefill from the remembered choices, the tag of a release or
@@ -558,11 +601,12 @@ func flowStartGuarded(repo *git.Repo, kind, name string, expectedCfg git.FlowCon
 // name.
 func (a *app) openFlowFinishDialog(kind, branch string) {
 	st := gitFlowUI(a)
-	cfg, _ := flowConfigOf(a)
-	cfg = cfg.WithDefaults()
+	rawCfg, _ := flowConfigOf(a)
+	cfg := rawCfg.WithDefaults()
 	st.finishOpen = true
 	st.finishKind = kind
 	st.finishBranch = branch
+	st.finishCfg = rawCfg
 	st.finishRebase = a.store.Sheet(store.FlowFinishFeatureRebase, false)
 	st.finishNoFF = a.store.Sheet(store.FlowFinishFeatureNoFF, true)
 	st.finishDelete = a.store.Sheet(store.FlowFinishFeatureDelete, true)
@@ -576,10 +620,21 @@ func (a *app) openFlowFinishDialog(kind, branch string) {
 }
 
 // flowFinishProblem says why the finish draft cannot run, empty when it
-// can: a legal tag no existing tag carries, and the branches the finish
-// needs present as local branches — develop for a feature, the production
-// branch for a release or hotfix, and develop again for a back-merge.
+// can: a verified initialized configuration, a legal tag no existing tag
+// carries, and every branch the finish needs present as a local branch —
+// the branch itself, develop for a feature, the production branch for a
+// release or hotfix, and develop again for a back-merge.
 func (a *app) flowFinishProblem(st *gitFlowUIState, cfg git.FlowConfig) string {
+	snap := a.session.Snapshot()
+	if snap.FlowErr != nil {
+		return "Cannot read the Git Flow configuration: " + snap.FlowErr.Error()
+	}
+	if !flowInitialized(snap.Flow) {
+		return "Git Flow is not initialized in this repository."
+	}
+	if !flowLocalBranchExists(a, st.finishBranch) {
+		return "The branch " + st.finishBranch + " does not exist as a local branch."
+	}
 	cfg = cfg.WithDefaults()
 	switch st.finishKind {
 	case "feature":
@@ -597,7 +652,7 @@ func (a *app) flowFinishProblem(st *gitFlowUIState, cfg git.FlowConfig) string {
 			if p := git.ValidateTagName(tag); p != "" {
 				return p
 			}
-			for _, existing := range a.session.Snapshot().Refs.Tags {
+			for _, existing := range snap.Refs.Tags {
 				if existing.Name == tag {
 					return "A tag named " + tag + " already exists"
 				}
@@ -618,12 +673,12 @@ func (a *app) flowFinishDialog(c *ui.Context) {
 	if !st.finishOpen {
 		return
 	}
-	cfg, ok := flowConfigOf(a)
-	if !ok {
-		a.closeGitFlowDialog()
-		return
+	snap := a.session.Snapshot()
+	rawCfg := snap.Flow
+	if snap.FlowErr != nil || !flowInitialized(rawCfg) {
+		rawCfg = st.finishCfg
 	}
-	cfg = cfg.WithDefaults()
+	cfg := rawCfg.WithDefaults()
 	kind := st.finishKind
 	branch := st.finishBranch
 	title := "Finish " + flowKindTitle(kind)
@@ -654,7 +709,7 @@ func (a *app) flowFinishDialog(c *ui.Context) {
 			ui.Text(c, step).Font("monospace").FontSize(11.5).TextColor(p.muted)
 		}
 		if problem != "" {
-			ui.Text(c, problem).FontSize(12).TextColor(p.danger)
+			ui.Text(c, problem).FontSize(12).TextColor(p.danger).MaxWidth(464)
 		}
 		if err := a.session.ActionErr(); st.submitClicked && err != nil {
 			ui.Text(c, err.Error()).FontSize(12).TextColor(p.danger).MaxWidth(464)
@@ -699,9 +754,11 @@ func (a *app) submitFlowFinish() {
 	}
 	st.submitClicked = true
 	snap := a.session.Snapshot()
-	cfg := snap.Flow.WithDefaults()
+	flowErr := snap.FlowErr
+	expectedCfg := snap.Flow
+	cfg := expectedCfg.WithDefaults()
 	o := flowFinishOptionsOf(st, cfg)
-	if st.finishKind == "feature" {
+	if flowErr == nil && st.finishKind == "feature" {
 		if err := a.store.SetSheets(map[string]bool{
 			store.FlowFinishFeatureRebase: st.finishRebase,
 			store.FlowFinishFeatureNoFF:   st.finishNoFF,
@@ -712,10 +769,10 @@ func (a *app) submitFlowFinish() {
 	}
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
-	expectedCfg := cfg
-	// The exact commits every involved branch points at now: the worker
-	// refuses the finish when any of them moved after the click.
-	oids := map[string]string{}
+	// Every branch the finish touches is listed unconditionally in order, with
+	// its observed commit hash (empty if absent from the snapshot): the worker
+	// refuses before running any checkout, merge, tag, or delete whenever any
+	// required branch is missing or moved.
 	names := []string{o.Branch}
 	if o.Kind == "feature" {
 		names = append(names, o.Develop)
@@ -725,15 +782,20 @@ func (a *app) submitFlowFinish() {
 			names = append(names, o.Develop)
 		}
 	}
-	for _, br := range snap.Refs.Branches {
-		for _, name := range names {
+	branchOID := func(name string) string {
+		for _, br := range snap.Refs.Branches {
 			if br.Name == name {
-				oids[name] = br.Hash
+				return br.Hash
 			}
 		}
+		return ""
+	}
+	branches := make([]flowBranchExpectation, 0, len(names))
+	for _, name := range names {
+		branches = append(branches, flowBranchExpectation{name: name, oid: branchOID(name)})
 	}
 	a.session.doThen("Finish "+flowKindTitle(o.Kind)+" "+o.Branch, func(repo *git.Repo) error {
-		return flowFinishGuarded(repo, o, expectedCfg, expectedHead, expectedBranch, oids)
+		return flowFinishGuarded(repo, o, expectedCfg, expectedHead, expectedBranch, branches, flowErr)
 	}, func(err error) {
 		if err == nil {
 			a.closeGitFlowDialog()
@@ -742,18 +804,24 @@ func (a *app) submitFlowFinish() {
 }
 
 // flowFinishGuarded re-validates the repository against what the finish
-// dialog captured before it merges, tags or deletes anything: the
-// configuration, HEAD and the current branch must be exactly as the click
-// saw them, no operation may be in progress, no uncommitted tracked changes
-// may wait, and every branch the finish involves must still exist at the
-// exact commit it pointed at — a branch moved or deleted after the click
-// means the user confirmed a different finish.
-func flowFinishGuarded(repo *git.Repo, o git.FlowFinishOptions, expectedCfg git.FlowConfig, expectedHead, expectedBranch string, oids map[string]string) error {
+// dialog captured before it merges, tags or deletes anything: the raw
+// configuration must still be initialized and identical to what the click
+// saw, HEAD and the current branch must match, no operation may be in
+// progress, no uncommitted tracked changes may wait, every branch the finish
+// involves must exist at its exact captured commit, and any requested tag
+// must still be free.
+func flowFinishGuarded(repo *git.Repo, o git.FlowFinishOptions, expectedCfg git.FlowConfig, expectedHead, expectedBranch string, branches []flowBranchExpectation, flowErr error) error {
+	if flowErr != nil {
+		return fmt.Errorf("cannot finish %s: reading the Git Flow configuration failed: %w", o.Branch, flowErr)
+	}
+	if !flowInitialized(expectedCfg) {
+		return fmt.Errorf("cannot finish %s: Git Flow is not initialized; review the repository and try again", o.Branch)
+	}
 	live, err := repo.FlowConfig()
 	if err != nil {
 		return fmt.Errorf("cannot finish %s: reading the configuration failed: %w", o.Branch, err)
 	}
-	if live.WithDefaults() != expectedCfg {
+	if !flowInitialized(live) || live != expectedCfg {
 		return fmt.Errorf("cannot finish %s: the Git Flow configuration changed after the dialog opened; review the repository and try again", o.Branch)
 	}
 	st, err := repo.Status()
@@ -769,13 +837,23 @@ func flowFinishGuarded(repo *git.Repo, o git.FlowFinishOptions, expectedCfg git.
 	if quickRebaseHasTrackedLocalChanges(st) {
 		return fmt.Errorf("cannot finish %s with uncommitted local changes; commit or stash them first", o.Branch)
 	}
-	for name, expected := range oids {
-		liveOID, err := repo.PathHash("refs/heads/" + name)
-		if err != nil {
-			return fmt.Errorf("cannot finish %s: the branch %s no longer exists; review the repository and try again", o.Branch, name)
+	for _, br := range branches {
+		if br.oid == "" {
+			return fmt.Errorf("cannot finish %s: the branch %s does not exist as a local branch; review the repository and try again", o.Branch, br.name)
 		}
-		if expected != "" && liveOID != expected {
-			return fmt.Errorf("cannot finish %s: the branch %s moved after the dialog opened; review the repository and try again", o.Branch, name)
+		liveOID, err := repo.PathHash("refs/heads/" + br.name)
+		if err != nil {
+			return fmt.Errorf("cannot finish %s: the branch %s no longer exists; review the repository and try again", o.Branch, br.name)
+		}
+		if liveOID != br.oid {
+			return fmt.Errorf("cannot finish %s: the branch %s moved after the dialog opened; review the repository and try again", o.Branch, br.name)
+		}
+	}
+	if o.Kind == "release" || o.Kind == "hotfix" {
+		if tag := strings.TrimSpace(o.Tag); tag != "" {
+			if _, err := repo.PathHash("refs/tags/" + tag); err == nil {
+				return fmt.Errorf("cannot finish %s: a tag named %s already exists; review the repository and try again", o.Branch, tag)
+			}
 		}
 	}
 	return repo.FlowFinish(o)
@@ -816,30 +894,53 @@ func (a *app) flowDeinitDialog(c *ui.Context) {
 	}
 }
 
-// submitFlowDeinit captures the configuration the user answered against and
-// removes it through the session's write path: keys written after the click
-// refuse the removal instead of deleting a configuration the user never saw.
+// submitFlowDeinit captures the configuration and repository state the user
+// answered against and removes the configuration through the session's write
+// path: keys or checkout state changed after the click refuse the removal.
 func (a *app) submitFlowDeinit() {
 	st := gitFlowUI(a)
 	if a.session.Busy() {
 		return
 	}
 	st.submitClicked = true
-	expectedCfg := a.session.Snapshot().Flow
+	snap := a.session.Snapshot()
+	flowErr := snap.FlowErr
+	expectedCfg := snap.Flow
+	expectedHead := snap.Status.Head
+	expectedBranch := snap.Status.Branch
 	a.session.doThen("Deinitialize Git Flow", func(repo *git.Repo) error {
-		live, err := repo.FlowConfig()
-		if err != nil {
-			return fmt.Errorf("cannot deinitialize Git Flow: reading the configuration failed: %w", err)
-		}
-		if live != expectedCfg {
-			return fmt.Errorf("cannot deinitialize Git Flow: the configuration changed after the dialog opened; review the repository and try again")
-		}
-		return repo.FlowDeinit()
+		return flowDeinitGuarded(repo, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {
 			a.closeGitFlowDialog()
 		}
 	})
+}
+
+// flowDeinitGuarded re-validates the repository against what the confirmation
+// captured before unsetting the git-flow keys.
+func flowDeinitGuarded(repo *git.Repo, expectedCfg git.FlowConfig, expectedHead, expectedBranch string, flowErr error) error {
+	if flowErr != nil {
+		return fmt.Errorf("cannot deinitialize Git Flow: reading the Git Flow configuration failed: %w", flowErr)
+	}
+	live, err := repo.FlowConfig()
+	if err != nil {
+		return fmt.Errorf("cannot deinitialize Git Flow: reading the configuration failed: %w", err)
+	}
+	if live != expectedCfg {
+		return fmt.Errorf("cannot deinitialize Git Flow: the configuration changed after the dialog opened; review the repository and try again")
+	}
+	st, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("cannot deinitialize Git Flow: reading the repository state failed: %w", err)
+	}
+	if st.State != "" {
+		return fmt.Errorf("cannot deinitialize Git Flow: a %s is in progress; finish or abort it first", st.State)
+	}
+	if st.Head != expectedHead || st.Branch != expectedBranch {
+		return fmt.Errorf("cannot deinitialize Git Flow: HEAD or the current branch changed after the dialog opened; review the repository and try again")
+	}
+	return repo.FlowDeinit()
 }
 
 // closeGitFlowDialog closes whichever Git Flow dialog is open and drops the
