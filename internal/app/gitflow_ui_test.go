@@ -463,11 +463,11 @@ func TestGitFlowInitializeWritesConfigAndCreatesDevelop(t *testing.T) {
 		t.Fatalf("initialize errored: %v", err)
 	}
 	for key, want := range map[string]string{
-		"gitflow.branch.master":   "main",
-		"gitflow.branch.develop":  "develop",
-		"gitflow.prefix.feature":  "feature/",
-		"gitflow.prefix.release":  "release/",
-		"gitflow.prefix.hotfix":   "hotfix/",
+		"gitflow.branch.master":     "main",
+		"gitflow.branch.develop":    "develop",
+		"gitflow.prefix.feature":    "feature/",
+		"gitflow.prefix.release":    "release/",
+		"gitflow.prefix.hotfix":     "hotfix/",
 		"gitflow.prefix.versiontag": "v",
 	} {
 		if got := strings.TrimSpace(repo.Git("config", "--get", key)); got != want {
