@@ -188,14 +188,19 @@ func TestAuthorAvatarHistoryRows(t *testing.T) {
 	assertAuthorAvatar(t, h.ui, commitRowLabel(hashes["cjk commit"], "cjk commit"), "张三", "张")
 
 	// The empty author's row shows like the others — same labels, hash and
-	// date — but paints no colored circle in the avatar slot, where the
-	// named authors' rows do.
+	// date, with columns staying aligned — but paints no colored circle in the
+	// avatar slot, where the named authors' rows do.
 	emptyRow := commitRowLabel(hashes["empty author commit"], "empty author commit")
 	if got := avatarSlotPixelCount(t, h.ui, emptyRow, short7(hashes["empty author commit"])); got != 0 {
 		t.Errorf("empty author row paints %d saturated pixels in the avatar slot, want none", got)
 	}
 	if got := avatarSlotPixelCount(t, h.ui, commitRowLabel(hashes["ada commit"], "ada commit"), short7(hashes["ada commit"])); got == 0 {
 		t.Error("the ada commit row paints no saturated pixels in the avatar slot, want the avatar's hue")
+	}
+	emptyHash := findText(t, h.ui, short7(hashes["empty author commit"]))
+	adaHash := findText(t, h.ui, short7(hashes["ada commit"]))
+	if emptyHash.X < adaHash.X-0.5 || emptyHash.X > adaHash.X+0.5 {
+		t.Errorf("empty author row hash X %.2f misaligned with named row hash X %.2f", emptyHash.X, adaHash.X)
 	}
 	if !h.ui.HasText("empty author commit") {
 		t.Errorf("empty author row missing its subject; texts=%q", h.ui.Texts())
@@ -329,17 +334,22 @@ func TestAuthorAvatarCommitDetail(t *testing.T) {
 }
 
 // Neither the rows nor the detail read the avatar to assistive technology:
-// no image node appears, no node carries the initials, and the author name
-// is read exactly once per place it shows — the row reads it as text, and
-// the avatar adds nothing.
+// no image node appears for any avatar, no node carries the initials, and
+// the author name is read exactly once per place it shows — the row reads
+// it as text, the detail reads "Name <email>", and the avatars add nothing.
 func TestAuthorAvatarAccessibility(t *testing.T) {
 	repo := authorAvatarFixture(t, "avatar-a11y")
 	hashes := authorFixtureHashes(t, repo)
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, hashes["empty author commit"], "empty author commit")
+	// Select a named commit so the commit detail's Author row renders its
+	// avatar too and both row and detail avatars are verified in the AX tree.
+	clickCommitRow(t, h, hashes["ada commit"], "ada commit")
 	h.drain()
+	if d := h.app.historyView.detail; d.Author != "Ada Lovelace" {
+		t.Fatalf("detail author = %q, want Ada Lovelace", d.Author)
+	}
 
 	names := map[string]int{}
 	all := h.ui.AccessAll()
@@ -350,11 +360,14 @@ func TestAuthorAvatarAccessibility(t *testing.T) {
 				t.Errorf("the initials %q read to assistive technology at %+v", initials, a.Bounds)
 			}
 		}
+		if a.Role == ui.RoleImage && (a.Name == "AL" || a.Name == "M" || a.Name == "张") {
+			t.Errorf("avatar image %q exposed to assistive technology at %+v", a.Name, a.Bounds)
+		}
 	}
-	// "Madonna" is one word, so its initials "M" would be a substring trap
-	// the exact-match scan above avoids; the exact count of the author
-	// names is what proves the avatar adds no second reading of them.
-	for _, author := range []string{"Ada Lovelace", "Madonna", "张三"} {
+	// "Madonna" is one word, so its initials "M" can collide with the file
+	// status badge text, which is why the RoleImage check above guards it
+	// while the exact author name counts prove no avatar duplicates a name.
+	for _, author := range []string{"Ada Lovelace", "Ada Lovelace <ada@branchline.test>", "Madonna", "张三"} {
 		if names[author] != 1 {
 			t.Errorf("author %q is named %d times in the accessibility tree, want exactly 1", author, names[author])
 		}
@@ -381,5 +394,179 @@ func TestAuthorAvatarNameKeepsWidth(t *testing.T) {
 	name := findText(t, h.ui, "Bartholomew Maximilian Featherstonehaugh")
 	if name.W < 108 {
 		t.Errorf("author name width %.2f < 108: the avatar ate into the 110 DIP the name always had", name.W)
+	}
+}
+
+// The commit detail inside Search results carries the same 20 DIP author
+// avatar as History detail and swaps it when choosing another result,
+// omitting the circle for an empty author.
+func TestAuthorAvatarSearchDetail(t *testing.T) {
+	repo := authorAvatarFixture(t, "avatar-search-detail")
+	hashes := authorFixtureHashes(t, repo)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openSearchView(t, h)
+	submitSearchQuery(t, h, "commit")
+
+	if err := h.ui.Click(searchRowLabel(hashes["ada commit"], "ada commit")); err != nil {
+		t.Fatalf("click ada search result: %v", err)
+	}
+	h.drain()
+	if d := searchState(h).detail; d.Author != "Ada Lovelace" {
+		t.Fatalf("search detail author = %q, want Ada Lovelace", d.Author)
+	}
+	assertDetailAvatar(t, h.ui, "Ada Lovelace", "ada@branchline.test", "AL")
+
+	if err := h.ui.Click(searchRowLabel(hashes["empty author commit"], "empty author commit")); err != nil {
+		t.Fatalf("click empty author search result: %v", err)
+	}
+	h.drain()
+	if d := searchState(h).detail; d.Author != "" {
+		t.Fatalf("search detail author = %q, want empty", d.Author)
+	}
+	if got := detailAvatarSlotPixels(t, h.ui, " <nobody@branchline.test>"); got != 0 {
+		t.Errorf("search empty author detail paints %d saturated pixels in the avatar slot, want none", got)
+	}
+	if got := countExactText(h.ui, "AL"); got != 1 {
+		t.Errorf("after selecting empty author in search, Ada's initials show %d times, want 1", got)
+	}
+
+	if err := h.ui.Click(searchRowLabel(hashes["cjk commit"], "cjk commit")); err != nil {
+		t.Fatalf("click cjk search result: %v", err)
+	}
+	h.drain()
+	if d := searchState(h).detail; d.Author != "张三" {
+		t.Fatalf("search detail author = %q, want 张三", d.Author)
+	}
+	assertDetailAvatar(t, h.ui, "张三", "zhangsan@branchline.test", "张")
+}
+
+// Authors whose names contain only punctuation produce no initials, so
+// neither the commit row nor the commit detail paints a bare colored circle,
+// while the row columns remain aligned with named commits.
+func TestAuthorAvatarPunctuationOnlyNoCircle(t *testing.T) {
+	repo := newGitRepo(t, "avatar-punct")
+	fastImportAuthors(t, repo, []authorCommit{
+		{author: "Ada Lovelace", email: "ada@branchline.test", subject: "named commit"},
+		{author: "...", email: "dots@branchline.test", subject: "punct commit"},
+	})
+	hashes := authorFixtureHashes(t, repo)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	punctRow := commitRowLabel(hashes["punct commit"], "punct commit")
+	if got := avatarSlotPixelCount(t, h.ui, punctRow, short7(hashes["punct commit"])); got != 0 {
+		t.Errorf("punctuation-only author row paints %d saturated pixels in the avatar slot, want none", got)
+	}
+	punctHash := findText(t, h.ui, short7(hashes["punct commit"]))
+	adaHash := findText(t, h.ui, short7(hashes["named commit"]))
+	if punctHash.X < adaHash.X-0.5 || punctHash.X > adaHash.X+0.5 {
+		t.Errorf("punctuation-only author row hash X %.2f misaligned with named row hash X %.2f", punctHash.X, adaHash.X)
+	}
+
+	clickCommitRow(t, h, hashes["punct commit"], "punct commit")
+	h.drain()
+	if got := detailAvatarSlotPixels(t, h.ui, "... <dots@branchline.test>"); got != 0 {
+		t.Errorf("punctuation-only author detail paints %d saturated pixels in the avatar slot, want none", got)
+	}
+}
+
+// The avatar theme cache reuses its scaled theme across steady frames and
+// recomputes when the base font size, font family or light/dark appearance
+// changes, so switching appearance at runtime renders the same avatar as a
+// fresh window in the target appearance.
+func TestAuthorAvatarThemeCacheAndAppearance(t *testing.T) {
+	var cache authorAvatarThemes
+	light := ui.LightTheme()
+	light.FontSize = 13
+	light.Font = "System"
+
+	t1 := cache.theme(light, authorAvatarRowSize)
+	if t2 := cache.theme(light, authorAvatarRowSize); t1 != t2 {
+		t.Fatal("unchanged base theme allocated a new avatar theme copy")
+	}
+
+	otherFont := *light
+	otherFont.Font = "Monospace"
+	tFont := cache.theme(&otherFont, authorAvatarRowSize)
+	if tFont == t1 || tFont.Font != "Monospace" {
+		t.Fatalf("changing base Font did not refresh cached avatar theme (got %q)", tFont.Font)
+	}
+
+	otherSize := otherFont
+	otherSize.FontSize = 15
+	tSize := cache.theme(&otherSize, authorAvatarRowSize)
+	if tSize == tFont {
+		t.Fatal("changing base FontSize did not refresh cached avatar theme")
+	}
+
+	dark := ui.DarkTheme()
+	dark.FontSize = otherSize.FontSize
+	dark.Font = otherSize.Font
+	tDark := cache.theme(dark, authorAvatarRowSize)
+	if tDark == tSize || !tDark.Dark {
+		t.Fatalf("changing base Dark did not refresh cached avatar theme (Dark=%v)", tDark.Dark)
+	}
+
+	// Render a History row in light mode, then switch the same app to dark
+	// mode and verify the cached theme flips Dark and the avatar renders
+	// identically to a fresh dark window.
+	repo := authorAvatarFixture(t, "avatar-appearance")
+	hashes := authorFixtureHashes(t, repo)
+
+	h := newTestApp(t)
+	h.ui.SetDark(false)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, hashes["ada commit"], "ada commit")
+	h.drain()
+
+	if cached := h.app.authorAvatars().themes.sizes[authorAvatarRowSize]; cached == nil || cached.Dark {
+		t.Fatalf("light mode cached theme Dark=%v, want false", cached != nil && cached.Dark)
+	}
+
+	h.ui.SetDark(true)
+	h.ui.Frame()
+	h.ui.Frame()
+
+	if cached := h.app.authorAvatars().themes.sizes[authorAvatarRowSize]; cached == nil || !cached.Dark {
+		t.Fatalf("after switching to dark, cached theme Dark=%v, want true", cached != nil && cached.Dark)
+	}
+
+	fresh := newTestApp(t)
+	fresh.ui.SetDark(true)
+	openHistoryPage(t, fresh, repo.StoreRepo())
+	clickCommitRow(t, fresh, hashes["ada commit"], "ada commit")
+	fresh.drain()
+	fresh.ui.Frame()
+
+	rowSwitched, ok := h.ui.Access(commitRowLabel(hashes["ada commit"], "ada commit"))
+	if !ok {
+		t.Fatal("missing ada row after switching to dark")
+	}
+	nameSwitched := findText(t, h.ui, "Ada Lovelace")
+	sx := int(nameSwitched.X) - int(authorAvatarCellGap) - int(authorAvatarRowSize)
+	sy := int(rowSwitched.Bounds.Y + (rowSwitched.Bounds.H-authorAvatarRowSize)/2)
+
+	rowFresh, ok := fresh.ui.Access(commitRowLabel(hashes["ada commit"], "ada commit"))
+	if !ok {
+		t.Fatal("missing ada row in fresh dark app")
+	}
+	nameFresh := findText(t, fresh.ui, "Ada Lovelace")
+	fx := int(nameFresh.X) - int(authorAvatarCellGap) - int(authorAvatarRowSize)
+	fy := int(rowFresh.Bounds.Y + (rowFresh.Bounds.H-authorAvatarRowSize)/2)
+
+	imgSwitched, imgFresh := h.ui.Image(), fresh.ui.Image()
+	diffs := 0
+	for dy := 0; dy < int(authorAvatarRowSize); dy++ {
+		for dx := 0; dx < int(authorAvatarRowSize); dx++ {
+			if imgSwitched.RGBAAt(sx+dx, sy+dy) != imgFresh.RGBAAt(fx+dx, fy+dy) {
+				diffs++
+			}
+		}
+	}
+	if diffs != 0 {
+		t.Errorf("switched light->dark avatar differs from fresh dark avatar by %d pixels", diffs)
 	}
 }

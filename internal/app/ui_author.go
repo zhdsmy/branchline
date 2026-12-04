@@ -38,22 +38,25 @@ const (
 
 // authorAvatarThemes caches the scaled-down themes the avatars build with:
 // a copy of the surrounding theme with its FontSize set to circle÷2.25. A
-// commit list rebuilds its visible rows every frame, and the themes depend
-// only on the base theme's font size and family — the circle's colors come
-// from the name, not the theme — so they are computed once per font change
-// instead of once per row per frame.
+// commit list rebuilds its visible rows every frame, so the copies are
+// computed once per font or appearance change instead of once per row per
+// frame. Keying on FontSize, Font and Dark avoids stale theme fields across
+// runtime light/dark switches while staying stable when the window theme
+// struct is rebuilt each frame.
 type authorAvatarThemes struct {
 	baseFontSize float32
 	baseFont     string
+	baseDark     bool
 	sizes        map[float32]*ui.Theme
 }
 
 // theme returns the avatar theme of one circle size for a base theme,
-// recomputing the cache when the base font changes.
+// recomputing the cache when the base font or appearance changes.
 func (th *authorAvatarThemes) theme(base *ui.Theme, size float32) *ui.Theme {
-	if th.sizes == nil || th.baseFontSize != base.FontSize || th.baseFont != base.Font {
+	if th.sizes == nil || th.baseFontSize != base.FontSize || th.baseFont != base.Font || th.baseDark != base.Dark {
 		th.baseFontSize = base.FontSize
 		th.baseFont = base.Font
+		th.baseDark = base.Dark
 		th.sizes = map[float32]*ui.Theme{}
 	}
 	if t, ok := th.sizes[size]; ok {
