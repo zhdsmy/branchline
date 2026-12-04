@@ -144,3 +144,50 @@ printf '%s' "${repo}" > out-repo.txt
 		}
 	}
 }
+
+// A tag custom command with Show output on a configured Linux SSH container
+// (sshlab): chosen from the tag row's context menu, its git runs on the
+// server, and the output dialog reports the success with what the remote git
+// printed — the subject of the commit the tag peels to.
+func TestConfiguredLinuxCustomCommandTagOutput(t *testing.T) {
+	repo, srv := configuredLinuxRepo(t)
+	head := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
+	srv.RunGit(t, repo.Path, "tag", "-a", "linux-ann", "-m", "linux release", head)
+
+	h := newTestApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{
+			Name:       "Linux tag subject",
+			Command:    "log -1 --format=ccout-linux-%s ${sha}",
+			Kind:       "git",
+			Target:     "tag",
+			ShowOutput: true,
+		},
+	)
+
+	openSSHRepoThroughSwitcher(t, h, repo)
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("Linux SSH snapshot load failed: %v", err)
+	}
+
+	if err := h.ui.RightClick("linux-ann"); err != nil {
+		t.Fatalf("right-click linux-ann: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Linux tag subject"); err != nil {
+		t.Fatalf("choose Linux tag subject: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("Linux tag subject failed on Linux SSH: %v", err)
+	}
+	if !h.ui.HasText("Finished.") {
+		t.Fatalf("output dialog misses the success status; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("ccout-linux-initial commit") {
+		t.Fatalf("output dialog misses the remote git output; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Linux tag subject finished") {
+		t.Fatal("a Show output command still toasted its success")
+	}
+}

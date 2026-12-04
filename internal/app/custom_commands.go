@@ -30,6 +30,10 @@ func customCommandTargetVars(target string) []string {
 		return []string{"sha", "repo"}
 	case "branch":
 		return []string{"branch", "ref", "sha", "repo"}
+	case "tag":
+		return []string{"tag", "ref", "sha", "repo"}
+	case "stash":
+		return []string{"stash", "sha", "repo"}
 	default:
 		return nil
 	}
@@ -240,17 +244,24 @@ func placeholderHelp(target string) string {
 }
 
 // customCommandUIState is the per-app state of running custom commands: the
-// confirmation dialog's draft, with the command name and target it looks the
-// command up by again before running, the placeholder values captured when
-// the menu item was chosen, and the rendered command the dialog shows.
+// confirmation dialog's draft, with the whole command as it showed when the
+// dialog opened, the placeholder values captured when the menu item was
+// chosen, and the rendered command the dialog shows. The output dialog's
+// copy of a finished run joins them: its status line, its output truncated
+// for display, and the count of bytes the truncation cut off.
 type customCommandUIState struct {
 	repoGen uint64
 
 	confirmOpen    bool
-	confirmName    string
-	confirmTarget  string
+	confirmCmd     store.CustomCommand
 	confirmValues  [][2]string
 	confirmDisplay string
+
+	outputOpen    bool
+	outputName    string
+	outputStatus  string
+	outputBody    string
+	outputDropped int
 }
 
 // customCommandUI returns the app's custom command state, creating it on
@@ -262,10 +273,14 @@ func customCommandUI(a *app) *customCommandUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		st.confirmOpen = false
-		st.confirmName = ""
-		st.confirmTarget = ""
+		st.confirmCmd = store.CustomCommand{}
 		st.confirmValues = nil
 		st.confirmDisplay = ""
+		st.outputOpen = false
+		st.outputName = ""
+		st.outputStatus = ""
+		st.outputBody = ""
+		st.outputDropped = 0
 	}
 	return st
 }
@@ -300,12 +315,18 @@ func findCustomCommand(cmds []store.CustomCommand, target, name string) (store.C
 // the branch's name, ref and hash for a branch, and the repository's
 // top-level path as it is stored for both.
 func customCommandValues(target, repoPath, branchName, branchRef, sha string) [][2]string {
-	vals := map[string]string{
+	return customCommandValuesFromMap(target, map[string]string{
 		"branch": branchName,
 		"ref":    branchRef,
 		"sha":    sha,
 		"repo":   repoPath,
-	}
+	})
+}
+
+// customCommandValuesFromMap orders the given placeholder values in the
+// order customCommandTargetVars fixes for the target, dropping the entries
+// the target does not offer.
+func customCommandValuesFromMap(target string, vals map[string]string) [][2]string {
 	vars := customCommandTargetVars(target)
 	out := make([][2]string, 0, len(vars))
 	for _, name := range vars {
@@ -354,11 +375,40 @@ func (a *app) customCommandBranchMenuItems(m *ui.Menu, br git.Branch) {
 	a.customCommandMenuItems(m, "branch", values)
 }
 
+// customCommandTagMenuItems adds the Custom Commands submenu to the context
+// menu of the tag: its name, its full ref and the commit it points at are
+// its placeholders. The hash the scan peeled is the commit an annotated tag
+// names, never the tag object — the target's ${sha} is the commit either
+// way.
+func (a *app) customCommandTagMenuItems(m *ui.Menu, tag git.Tag) {
+	values := customCommandValuesFromMap("tag", map[string]string{
+		"tag":  tag.Name,
+		"ref":  "refs/tags/" + tag.Name,
+		"sha":  tag.Hash,
+		"repo": a.session.Meta().Path,
+	})
+	a.customCommandMenuItems(m, "tag", values)
+}
+
+// customCommandStashMenuItems adds the Custom Commands submenu to the
+// context menu of the stash entry s: its reflog name, its commit and the
+// repository's path are its placeholders. The reflog name is positional —
+// a newer stash moves every position behind it — so the run re-verifies it
+// still names the same entry before anything executes.
+func (a *app) customCommandStashMenuItems(m *ui.Menu, s git.Stash) {
+	values := customCommandValuesFromMap("stash", map[string]string{
+		"stash": s.Name,
+		"sha":   s.Hash,
+		"repo":  a.session.Meta().Path,
+	})
+	a.customCommandMenuItems(m, "stash", values)
+}
+
 // customCommandChosen is what choosing one item of the submenu does. A
-// command that asks first opens the confirmation with the rendered command;
-// any other runs at once. Either way the run looks the command up again by
-// name and target when it goes, because the settings can change between the
-// click and the write.
+// command that asks first opens the confirmation with the rendered command,
+// the whole command stored with it; any other runs at once, looking the
+// command up again by name and target when it goes, because the settings
+// can change between the click and the write.
 func (a *app) customCommandChosen(target, name string, values [][2]string) {
 	cmd, ok := findCustomCommand(a.store.Settings().Commands, target, name)
 	if !ok {
@@ -370,8 +420,7 @@ func (a *app) customCommandChosen(target, name string, values [][2]string) {
 	}
 	st := customCommandUI(a)
 	st.confirmOpen = true
-	st.confirmName = name
-	st.confirmTarget = target
+	st.confirmCmd = cmd
 	st.confirmValues = append([][2]string(nil), values...)
 	st.confirmDisplay = customCommandDisplayText(cmd, values)
 }
@@ -399,56 +448,195 @@ func customCommandDisplayText(cmd store.CustomCommand, values [][2]string) strin
 // runCustomCommand runs the command through the session's write path. The
 // settings answer its lookup again here, on the UI thread just before the
 // write starts — a command renamed, retargeted or deleted between the click
-// and the run never executes. A Git command goes to repo.Run argument by
-// argument, a shell script to repo.Script behind its export prefix, and the
-// activity entry carries the command's name. A success toasts it; a failure
-// surfaces as every write failure does.
+// and the run never executes. The fresh content is what runs: a menu choice
+// is one click, and the command the menu offered is the current one.
 func (a *app) runCustomCommand(target, name string, values [][2]string) {
 	cmd, ok := findCustomCommand(a.store.Settings().Commands, target, name)
 	if !ok {
 		return
 	}
+	a.executeCustomCommand(cmd, cmd.ShowOutput, values)
+}
+
+// verifyCustomCommandUnchanged compares the command the confirmation dialog
+// stored at its opening with the settings as they are now. The command still
+// standing under its name and target with the same kind and the same text is
+// unchanged, even if its flags moved — the confirmation itself or the
+// output choice are not part of what the dialog showed.
+func verifyCustomCommandUnchanged(cmds []store.CustomCommand, stored store.CustomCommand) (store.CustomCommand, bool) {
+	target := commandTargetOf(stored.Target)
+	cmd, ok := findCustomCommand(cmds, target, stored.Name)
+	if !ok {
+		return store.CustomCommand{}, false
+	}
+	if commandKindOf(cmd.Kind) != commandKindOf(stored.Kind) || cmd.Command != stored.Command {
+		return store.CustomCommand{}, false
+	}
+	return cmd, true
+}
+
+// executeCustomCommand runs one captured command through the session's write
+// path: a Git command goes to repo.Output argument by argument, a shell
+// script to repo.Script behind its export prefix, and the activity entry
+// carries the command's name. What the command printed is collected either
+// way: a command showing its output opens the output dialog when the write
+// ends, success or failure, where a failure's standard error joins the
+// standard output; any other success toasts and any failure surfaces as
+// every write failure does. A stash command first verifies the reflog
+// position the menu captured still resolves to the same entry, because a
+// newer stash or a drop moves every position behind it: a moved position
+// means the values belong to another entry, and nothing of the command runs.
+func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, values [][2]string) {
+	name := cmd.Name
 	line := cmd.Command
 	kind := commandKindOf(cmd.Kind)
+	target := commandTargetOf(cmd.Target)
 	vals := append([][2]string(nil), values...)
+	// res carries what the command printed from the worker to the completion.
+	// The worker writes it before the completion is posted, and the queue
+	// runs the completion after — one direction, never concurrent.
+	res := &customCommandResult{}
 	a.session.doThen(name, func(repo *git.Repo) error {
+		if target == "stash" {
+			if err := verifyStashPositionUnmoved(repo, vals); err != nil {
+				return err
+			}
+		}
 		if kind == "bash" {
-			_, err := repo.Script(customCommandScript(line, vals))
+			out, err := repo.Script(customCommandScript(line, vals))
+			res.stdout = out
 			return err
 		}
 		args, err := substituteGitArgs(line, vals)
 		if err != nil {
 			return err
 		}
-		return repo.Run(args...)
+		out, runErr := repo.Output(args...)
+		res.stdout = out
+		return runErr
 	}, func(err error) {
+		if showOutput {
+			st := customCommandUI(a)
+			st.outputOpen = true
+			st.outputName = name
+			status := "Finished."
+			if err != nil {
+				// The error of the command is error text, redacted as every
+				// displayed one is; the output below is the command's own and
+				// shows byte for byte.
+				status = "Failed. " + git.RedactText(err.Error())
+			}
+			st.outputStatus = status
+			full := res.stdout
+			if err != nil {
+				if stderr := stderrOfError(err); stderr != "" {
+					if full != "" && !strings.HasSuffix(full, "\n") {
+						full += "\n"
+					}
+					full += stderr
+				}
+			}
+			shown, dropped := truncateCustomCommandOutput(full)
+			st.outputBody = shown
+			st.outputDropped = dropped
+			return
+		}
+		if errors.Is(err, errStashPositionMoved) {
+			a.toast = errStashPositionMoved.Error()
+			return
+		}
 		if err == nil {
 			a.toast = name + " finished"
 		}
 	})
 }
 
-// customCommandModals mounts the confirmation dialog of a custom command —
-// the composition point refsSidebar calls on every frame. The dialog names
-// the command and shows the rendered command in monospace; Cancel runs
-// nothing, Run is the one way through.
+// customCommandResult carries the standard output of one custom command run
+// out of its worker. The write path orders the worker before the completion
+// callback, so no synchronization beyond theirs is needed.
+type customCommandResult struct {
+	stdout string
+}
+
+// stderrOfError reads the standard error of a failed git command, empty for
+// any other error.
+func stderrOfError(err error) string {
+	var ge *git.Error
+	if errors.As(err, &ge) {
+		return strings.TrimSpace(ge.Stderr)
+	}
+	return ""
+}
+
+// errStashPositionMoved is the refusal of a stash command whose reflog
+// position no longer resolves to the entry the menu captured: the stash list
+// moved after the menu opened, and running the values of the old entry
+// against the new one would act on something the user never chose.
+var errStashPositionMoved = errors.New("The stash list changed after the menu opened. Choose the command again.")
+
+// verifyStashPositionUnmoved re-reads the reflog position the values were
+// captured at and refuses the run when it no longer names the same entry.
+// A failed read means the position is unverifiable, which is a move the
+// command must not run behind either.
+func verifyStashPositionUnmoved(repo *git.Repo, values [][2]string) error {
+	stash := ""
+	sha := ""
+	for _, v := range values {
+		switch v[0] {
+		case "stash":
+			stash = v[1]
+		case "sha":
+			sha = v[1]
+		}
+	}
+	if stash == "" {
+		return errStashPositionMoved
+	}
+	out, err := repo.Output("rev-parse", "--verify", stash)
+	if err != nil || strings.TrimSpace(out) != sha {
+		return errStashPositionMoved
+	}
+	return nil
+}
+
+// customCommandModals mounts the confirmation and output dialogs of the
+// custom commands — the composition point refsSidebar calls on every frame.
+// The confirmation names the command and shows the rendered command in
+// monospace; Cancel runs nothing, Run is the one way through. What Run runs
+// is the copy the dialog stored when it opened: the settings are checked
+// again at the click, and a command renamed, retargeted, rewritten or
+// deleted while the dialog waited never runs — the dialog closes with an
+// explanation instead. A command only reflagged in the meantime is still
+// the one the dialog showed, and the fresh flags apply.
 func (a *app) customCommandModals(c *ui.Context) {
+	a.customCommandOutputDialog(c)
+	a.customCommandConfirmDialog(c)
+}
+
+// customCommandConfirmDialog mounts the confirmation dialog of a custom
+// command. It names the command and shows the rendered command in monospace;
+// Cancel runs nothing, Run is the one way through.
+func (a *app) customCommandConfirmDialog(c *ui.Context) {
 	p := a.pal
 	st := customCommandUI(a)
 	if !st.confirmOpen {
 		return
 	}
-	name := st.confirmName
-	target := st.confirmTarget
+	cmd := st.confirmCmd
 	values := append([][2]string(nil), st.confirmValues...)
-	dismissed, cancelled, confirmed := dialogFrame(c, p, "custom-command-confirm", &st.confirmOpen, `Run "`+name+`"?`, 480, func() {
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "custom-command-confirm", &st.confirmOpen, `Run "`+cmd.Name+`"?`, 480, func() {
 		ui.Text(c, st.confirmDisplay).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(444)
 	},
 		dialogAction{key: "custom-command-cancel", text: "Cancel", label: "Cancel"},
 		dialogAction{key: "custom-command-run", text: "Run", label: "Run", autoFocus: true})
 	if confirmed {
 		st.confirmOpen = false
-		a.runCustomCommand(target, name, values)
+		fresh, ok := verifyCustomCommandUnchanged(a.store.Settings().Commands, cmd)
+		if !ok {
+			a.toast = `"` + cmd.Name + `" changed after this dialog opened. Choose it again to run the new version.`
+			return
+		}
+		a.executeCustomCommand(cmd, fresh.ShowOutput, values)
 	}
 	if cancelled || dismissed {
 		st.confirmOpen = false

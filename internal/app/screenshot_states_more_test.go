@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // The setup functions of the second batch of screenshot scenes: the conflict
@@ -408,6 +410,42 @@ func setupScreenshotPushDialog(t *testing.T) *testHarness {
 	openToolbarPushDialog(t, h)
 	if !h.ui.HasText("Set upstream tracking") || !h.ui.HasText("Force push (with lease)") {
 		t.Fatalf("push-dialog state missing its checkboxes; texts=%q", h.ui.Texts())
+	}
+	return h
+}
+
+// setupScreenshotCustomCommandOutput runs a shell custom command of the
+// feature branch — output a few fixed lines, nothing of the repository in
+// them — and captures the output dialog the finished run opens: the success
+// status, the output in its scroll, and the Copy Output and Close buttons.
+func setupScreenshotCustomCommandOutput(t *testing.T) *testHarness {
+	t.Helper()
+	r, _ := buildRichRepo(t, "branchline")
+
+	h := newSnapshotApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{
+			Name:       "Review recent commits",
+			Command:    `printf '%s\n' '8f4d2c1 Use greeting helper in main' 'a1b9e07 Handle empty names in greeting' 'c3e5f28 Add greeting helper'`,
+			Kind:       "bash",
+			Target:     "branch",
+			ShowOutput: true,
+		},
+	)
+	h.openRepo(r.StoreRepo())
+	h.drain()
+	if err := h.ui.RightClick("feature"); err != nil {
+		t.Fatalf("right-click feature: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	if err := h.ui.ChooseMenuItem("Custom Commands", "Review recent commits"); err != nil {
+		t.Fatalf("choose Review recent commits: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+	if !h.ui.HasText("Finished.") || !h.ui.HasText("8f4d2c1 Use greeting helper in main") {
+		t.Fatalf("custom-command-output state missing status or output; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleDialog, "Review recent commits"); !ok {
+		t.Fatalf("custom-command-output state missing its dialog; texts=%q", h.ui.Texts())
 	}
 	return h
 }
