@@ -691,7 +691,7 @@ func (a *app) fileHistoryCommitRow(c *ui.Context, p palette, emphasized bool, cm
 		AlignItems(ui.Center).
 		Children(func() {
 			ui.Text(c, cm.Subject).FontSize(12.5).TextColor(subjectColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).Grow(1)
-			ui.Text(c, cm.Author).FontSize(11.5).TextColor(metaColor).SingleLine().Width(110).Shrink(0).Ellipsis("…")
+			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
 			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
 		})
