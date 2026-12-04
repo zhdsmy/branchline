@@ -521,7 +521,10 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 			st.outputName = name
 			status := "Finished."
 			if err != nil {
-				status = "Failed. " + err.Error()
+				// The error of the command is error text, redacted as every
+				// displayed one is; the output below is the command's own and
+				// shows byte for byte.
+				status = "Failed. " + git.RedactText(err.Error())
 			}
 			st.outputStatus = status
 			full := res.stdout
