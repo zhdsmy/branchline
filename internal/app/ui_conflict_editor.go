@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
@@ -55,12 +56,22 @@ type conflictEditorState struct {
 	draftSynced string
 	draftDirty  bool
 
-	// scan is the cached conflict-marker scan of the draft: the text area
-	// edits the draft in place without a callback, so the draft itself is the
+	// scan is the cached conflict-marker scan of the draft: the editor
+	// writes the draft without a callback, so the draft itself is the
 	// cache key. An unchanged draft compares in constant time — the strings
 	// share their backing bytes — and every consumer of the scan reads this
 	// entry instead of parsing the whole draft once per frame.
 	scan conflictScan
+
+	// resultEditor is the merge result's code editor. resultEditorVer is
+	// the buffer version the draft was last synchronized at: a later
+	// version is an edit of the editor, folded back into the draft with the
+	// line endings the buffer keeps. resultDecorVer and resultDecorDark
+	// key the cached line washes and action bars, recomputed when the text
+	// or the theme's polarity changes; resultBackgrounds and resultBlocks
+	// reuse their backing memory between those recomputations.
+	resultEditor    editor.State
+	resultEditorVer uint64
 
 	// hunkList is the place of the merge view's conflict block list, which
 	// draws only the blocks in view.
@@ -112,6 +123,7 @@ func (st *conflictEditorState) resetDraft() {
 	st.activeHunk = 0
 	st.scrollHunk = false
 	st.hunkList = ui.ListState{}
+	st.writeResultDraft("")
 }
 
 // resetConflictEditor drops the entire conflict editor state: the cached
@@ -135,10 +147,12 @@ func (st *conflictEditorState) userEditSynced() {
 }
 
 // writeDraft records a value the editor itself composed or loaded, so a later
-// mismatch against the draft means the user typed it.
+// mismatch against the draft means the user typed it. The result editor's
+// buffer follows the draft it views.
 func (st *conflictEditorState) writeDraft(text string) {
 	st.draft = text
 	st.draftSynced = text
+	st.writeResultDraft(text)
 }
 
 // draftScan returns the cached marker scan of the current draft, computing it
@@ -230,6 +244,9 @@ func (a *app) syncConflictEditor(st *conflictEditorState, f git.FileChange) {
 		// Typing of the current frame is not folded into draftDirty until the
 		// next one, so the edit check runs here too: a publish that lands
 		// between the keystroke and its frame must not reseed over the input.
+		// The editor's buffer syncs back first, so the check reads what the
+		// user actually sees.
+		st.syncResultDraft()
 		st.userEditSynced()
 		if st.draftDirty && !identityChanged {
 			// A status refresh of the same conflict keeps the user's draft —
@@ -694,15 +711,6 @@ func conflictHunkSide(c *ui.Context, st *conflictEditorState, index int, ours bo
 	})
 }
 
-// conflictResultEditor renders the editable merge result: the resolution the
-// checkboxes compose, freely editable by hand down to a zero-byte file.
-func (a *app) conflictResultEditor(c *ui.Context, st *conflictEditorState, p palette) {
-	ui.Column(c.Key("conflict-result-pane")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Padding(8, 10, 10, 10).Gap(6).Children(func() {
-		ui.Text(c, "Result").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine().Shrink(0)
-		ui.TextArea(c.Key("conflict-result"), &st.draft).Grow(1).Basis(0).FillWidth().MinHeight(80).FontSize(12).Font("monospace").Label("Conflict result")
-	})
-}
-
 // saveResolvedConflict writes the resolution draft as the file's resolution
 // and stages it. Everything the write needs is captured here on the UI
 // thread: the path, the exact bytes, and the conflict identity the inspection
@@ -718,6 +726,7 @@ func (a *app) saveResolvedConflict(f git.FileChange, st *conflictEditorState) {
 		return
 	}
 	path := f.Path
+	st.syncResultDraft()
 	st.userEditSynced()
 	content := st.draft
 	expected := st.inspection.Identity
