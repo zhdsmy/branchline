@@ -46,6 +46,11 @@ const (
 // click time and a click arriving before Run's WhenReady assigned it is a
 // no-op; tests pass their own app's getter instead.
 //
+// The items carrying an ID come from the appCommands table: their titles,
+// accelerators and actions live there once, so the Quick Launch palette
+// lists the same commands. Separators, role items and the order of the
+// items are the menu bar's own and never moved here.
+//
 // A Click runs on the main thread, where the application state lives, so it
 // mutates that state directly rather than posting. Menu clicks are native
 // menu events, not input of the window's content, so nothing builds a frame
@@ -80,14 +85,22 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			a.redraw()
 		}
 	}
+	// cmd builds the menu item of one table entry. The entry is the single
+	// source of the item's ID, title, accelerator and action; a missing
+	// entry is a programming error the menu shape test would pin down.
+	cmd := func(id string) *mygo.MenuItem {
+		entry := appCommandOf(id)
+		if entry == nil {
+			panic("app: menu item without a command table entry: " + id)
+		}
+		return &mygo.MenuItem{ID: entry.ID, Label: entry.Title, Accelerator: entry.Accelerator, Click: click(entry.Run)}
+	}
 	appName := mygo.App.Name()
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: appName, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
 			mygo.Separator(),
-			{ID: menuIDSettings, Label: "Settings…", Accelerator: "CmdOrCtrl+,", Click: click(func(a *app) {
-				a.openSettings()
-			})},
+			cmd(menuIDSettings),
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
 			mygo.Separator(),
@@ -98,131 +111,49 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			{Role: mygo.RoleQuit},
 		}},
 		{Label: "File", Submenu: []*mygo.MenuItem{
-			{ID: menuIDNewRepository, Label: "New Repository…", Click: click(func(a *app) {
-				a.showNewRepoDialog()
-			})},
-			{ID: menuIDClone, Label: "Clone…", Accelerator: "Shift+CmdOrCtrl+N", Click: click(func(a *app) {
-				a.showCloneDialog()
-			})},
-			{ID: menuIDAddLocalRepository, Label: "Add Local Repository…", Accelerator: "CmdOrCtrl+O", Click: click(func(a *app) {
-				a.addLocalRepo(a.reposUI())
-			})},
-			{ID: menuIDAddSSHRepository, Label: "Add SSH Repository…", Click: click(func(a *app) {
-				a.reposUI().showSSHForm()
-			})},
-			{ID: menuIDScanRepositories, Label: "Scan for Repositories…", Click: click(func(a *app) {
-				a.scanReposShowDialog()
-			})},
-			{ID: menuIDQuickLaunch, Label: "Quick Launch…", Accelerator: "CmdOrCtrl+P", Click: click(func(a *app) {
-				a.openQuickLaunch()
-			})},
+			cmd(menuIDNewRepository),
+			cmd(menuIDClone),
+			cmd(menuIDAddLocalRepository),
+			cmd(menuIDAddSSHRepository),
+			cmd(menuIDScanRepositories),
+			cmd(menuIDQuickLaunch),
 			mygo.Separator(),
 			{Role: mygo.RoleClose},
 		}},
 		{Role: mygo.RoleEditMenu},
 		{Label: "View", Submenu: []*mygo.MenuItem{
-			{ID: menuIDLocalChanges, Label: "Local Changes", Accelerator: "CmdOrCtrl+1", Click: click(func(a *app) {
-				a.menuShowPage(pageChanges)
-			})},
-			{ID: menuIDHistory, Label: "History", Accelerator: "CmdOrCtrl+2", Click: click(func(a *app) {
-				a.menuShowPage(pageHistory)
-			})},
+			cmd(menuIDLocalChanges),
+			cmd(menuIDHistory),
 			mygo.Separator(),
-			{ID: menuIDRefresh, Label: "Refresh", Accelerator: "CmdOrCtrl+R", Click: click(func(a *app) {
-				a.session.Reload()
-			})},
-			{ID: menuIDActivity, Label: "Activity", Accelerator: "Alt+CmdOrCtrl+A", Click: click(func(a *app) {
-				a.openActivity()
-			})},
+			cmd(menuIDRefresh),
+			cmd(menuIDActivity),
 			mygo.Separator(),
 			{Role: mygo.RoleToggleFullScreen},
 		}},
 		{Label: "Repository", Submenu: []*mygo.MenuItem{
-			{ID: menuIDFetch, Label: "Fetch…", Accelerator: "Shift+CmdOrCtrl+F", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.openFetchDialog()
-				}
-			})},
-			{ID: menuIDQuickFetch, Label: "Quick Fetch", Accelerator: "Alt+Shift+CmdOrCtrl+F", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.syncFetch()
-				}
-			})},
-			{ID: menuIDPull, Label: "Pull…", Accelerator: "Shift+CmdOrCtrl+L", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.openPullDialog()
-				}
-			})},
-			{ID: menuIDQuickPull, Label: "Quick Pull", Accelerator: "Alt+Shift+CmdOrCtrl+L", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.syncPull()
-				}
-			})},
-			{ID: menuIDPush, Label: "Push…", Accelerator: "Shift+CmdOrCtrl+P", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.openPushDialog()
-				}
-			})},
-			{ID: menuIDQuickPush, Label: "Quick Push", Accelerator: "Alt+Shift+CmdOrCtrl+P", Click: click(func(a *app) {
-				if a.syncActionsEnabled() {
-					a.syncPush()
-				}
-			})},
+			cmd(menuIDFetch),
+			cmd(menuIDQuickFetch),
+			cmd(menuIDPull),
+			cmd(menuIDQuickPull),
+			cmd(menuIDPush),
+			cmd(menuIDQuickPush),
 			mygo.Separator(),
-			{ID: menuIDSaveStash, Label: "Save Stash…", Accelerator: "Shift+CmdOrCtrl+H", Click: click(func(a *app) {
-				if a.session.HasRepo() {
-					a.openSaveStashDialog()
-				}
-			})},
-			{ID: menuIDQuickStash, Label: "Quick Stash", Accelerator: "Alt+Shift+CmdOrCtrl+H", Click: click(func(a *app) {
-				a.quickStash()
-			})},
+			cmd(menuIDSaveStash),
+			cmd(menuIDQuickStash),
 			mygo.Separator(),
-			{ID: menuIDNewBranch, Label: "New Branch…", Accelerator: "Shift+CmdOrCtrl+B", Click: click(func(a *app) {
-				a.menuOpenBranchCreate()
-			})},
-			{ID: menuIDNewTag, Label: "New Tag…", Accelerator: "Shift+CmdOrCtrl+G", Click: click(func(a *app) {
-				if a.menuCreateEnabled() {
-					a.openNewTagDialog("")
-				}
-			})},
-			{ID: menuIDNewWorktree, Label: "New Worktree…", Click: click(func(a *app) {
-				a.menuOpenWorktreeNew()
-			})},
+			cmd(menuIDNewBranch),
+			cmd(menuIDNewTag),
+			cmd(menuIDNewWorktree),
 			mygo.Separator(),
-			{ID: menuIDApplyPatch, Label: "Apply Patch…", Click: click(func(a *app) {
-				if a.session.HasRepo() {
-					a.startPatchPicking()
-				}
-			})},
-			{ID: menuIDUpdateSubmodules, Label: "Update Submodules", Click: click(func(a *app) {
-				if a.menuUpdateSubmodulesEnabled() {
-					a.startSubmoduleUpdate(nil, true)
-				}
-			})},
-			{ID: menuIDAddSubmodule, Label: "Add Submodule…", Click: click(func(a *app) {
-				if a.menuAddSubmoduleEnabled() {
-					a.openSubmoduleAddDialog()
-				}
-			})},
+			cmd(menuIDApplyPatch),
+			cmd(menuIDUpdateSubmodules),
+			cmd(menuIDAddSubmodule),
 			mygo.Separator(),
-			{ID: menuIDShowInFinder, Label: "Show in Finder", Accelerator: "Ctrl+CmdOrCtrl+O", Click: click(func(a *app) {
-				a.showActiveInFinder()
-			})},
-			{ID: menuIDOpenInTerminal, Label: "Open in Terminal", Accelerator: "Ctrl+CmdOrCtrl+T", Click: click(func(a *app) {
-				a.openActiveInTerminal()
-			})},
-			{ID: menuIDOpenInEditor, Label: "Open in Editor", Click: click(func(a *app) {
-				if a.menuOpenInEditorEnabled() {
-					a.openInEditor(a.session.Meta())
-				}
-			})},
+			cmd(menuIDShowInFinder),
+			cmd(menuIDOpenInTerminal),
+			cmd(menuIDOpenInEditor),
 			mygo.Separator(),
-			{ID: menuIDRepoSettings, Label: "Repository Settings…", Click: click(func(a *app) {
-				if a.session.HasRepo() {
-					a.openRepoSettingsDialog()
-				}
-			})},
+			cmd(menuIDRepoSettings),
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
@@ -286,28 +217,31 @@ func (a *app) menuUpdateSubmodulesEnabled() bool {
 	return a.session.HasRepo() && !a.session.Busy() && len(a.session.Snapshot().Submodules) > 0
 }
 
-// menuBarEnabledStates computes the enabled state of every menu item the
-// menu bar manages. The state follows the repository first: the six sync
-// items share the toolbar's condition, New Branch…, New Tag… and New
-// Worktree… share the create condition of the reference context menus,
-// Quick Stash shares its own working-tree condition, Open in Editor needs
-// a repository on this Mac, and the page, Finder, Terminal, Save Stash…,
-// Apply Patch… and Repository Settings… items need only an open
+// commandEnabledStates computes the enabled state of every command the
+// menu bar manages, before the dialog gate: the states the menu items
+// would hold with no dialog open. The state follows the repository first:
+// the six sync items share the toolbar's condition, New Branch…, New Tag…
+// and New Worktree… share the create condition of the reference context
+// menus, Quick Stash shares its own working-tree condition, Open in Editor
+// needs a repository on this Mac, and the page, Finder, Terminal, Save
+// Stash…, Apply Patch… and Repository Settings… items need only an open
 // repository. Refresh joins them: with no repository open a reload answers
 // nothing, so the item is disabled rather than clickable for no effect.
-// The File menu's entries alone have no repository side at all. Over that
-// the dialog gate of the main window sits: a frame that drew a dialog
-// disables every managed item, so nothing a menu click would do — opening
-// a second dialog over the first, starting a git operation, moving the
-// page under the dialog — runs while one is open. Settings… and Activity
-// are no entries of the table on purpose: their windows are not part of
-// the main window the gate watches, and opening either never conflicts
-// with a dialog.
-func (a *app) menuBarEnabledStates() map[string]bool {
+// The File menu's entries alone have no repository side at all.
+//
+// menuBarEnabledStates gates this table with the dialog count for the
+// menu bar. The Quick Launch palette reads the ungated table instead: the
+// open palette itself counts as a dialog of the window, so the gated table
+// is false everywhere in exactly the frames the palette needs it.
+//
+// Settings… and Activity are no entries of the table on purpose: their
+// windows are not part of the main window the gate watches, and opening
+// either never conflicts with a dialog.
+func (a *app) commandEnabledStates() map[string]bool {
 	syncOK := a.syncActionsEnabled()
 	createOK := a.menuCreateEnabled()
 	hasRepo := a.session.HasRepo()
-	states := map[string]bool{
+	return map[string]bool{
 		menuIDNewRepository:      true,
 		menuIDClone:              true,
 		menuIDAddLocalRepository: true,
@@ -336,6 +270,16 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 		menuIDOpenInEditor:       a.menuOpenInEditorEnabled(),
 		menuIDRepoSettings:       hasRepo,
 	}
+}
+
+// menuBarEnabledStates computes the enabled state of every menu item the
+// menu bar manages: commandEnabledStates with the dialog gate of the main
+// window over it, so a frame that drew a dialog disables every managed
+// item and nothing a menu click would do — opening a second dialog over
+// the first, starting a git operation, moving the page under the dialog —
+// runs while one is open.
+func (a *app) menuBarEnabledStates() map[string]bool {
+	states := a.commandEnabledStates()
 	if a.dialogOpen {
 		for id := range states {
 			states[id] = false
