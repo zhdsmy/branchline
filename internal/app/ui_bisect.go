@@ -60,12 +60,13 @@ type bisectIdentity struct {
 
 // captureBisectIdentity snapshots the bisect the snapshot is showing.
 func captureBisectIdentity(p git.BisectProgress) bisectIdentity {
+	goodTerm, badTerm := bisectTermsOf(p)
 	return bisectIdentity{
 		phase:    p.Phase,
 		head:     p.FullHead,
 		started:  p.Started,
-		goodTerm: p.GoodTerm,
-		badTerm:  p.BadTerm,
+		goodTerm: goodTerm,
+		badTerm:  badTerm,
 	}
 }
 
@@ -127,7 +128,7 @@ func (a *app) commitBisectMenuItems(m *ui.Menu, cm git.Commit) {
 	snap := a.session.Snapshot()
 	m.Submenu("Bisect", func(m *ui.Menu) {
 		if !snap.Bisecting {
-			disabled := a.session.Busy() || snap.Status.Head == "" || snap.Status.State != ""
+			disabled := a.session.Busy() || !a.session.Loaded() || snap.Status.Head == "" || snap.Status.State != ""
 			if m.Item("Start Bisect: This Commit Is Bad").Disabled(disabled).Chosen() {
 				a.startBisect(cm, false)
 			}
@@ -252,14 +253,29 @@ func markBisectCommitWithGuard(repo *git.Repo, term, targetHash, goodTerm, badTe
 	return err
 }
 
+// commitBisectBanner renders the bisect-in-progress banner when a bisect is
+// active and mounts the End Bisect confirmation on pages outside History
+// (History mounts it in commitActionModals). Keeping the non-History modal
+// mount outside the bisecting branch prevents a confirmation left open while
+// the terminal resets the bisect from hiding on Local Changes and reappearing
+// later on History; because only one page builds per frame, the two mounts
+// never both run in the same frame.
+func (a *app) commitBisectBanner(c *ui.Context, p palette) bool {
+	bisecting := a.session.Snapshot().Status.State == "bisect"
+	if bisecting {
+		a.bisectBanner(c, p)
+	}
+	if a.route.page != pageHistory {
+		a.bisectEndModal(c)
+	}
+	return bisecting
+}
+
 // bisectBanner renders the bisect-in-progress banner at the top of the
 // History and Local Changes pages while a bisect runs: its phase's progress
 // or result, the marks in the bisect's own words, and End Bisect. It shares
 // the operation banner's wash, edge, padding and role, so the two banners
-// read as one interface. The End Bisect confirmation builds here on the
-// pages whose modal mounting the banner owns — everywhere but History, which
-// mounts it through commitActionModals — because only one page is on screen
-// per frame, so the two mounts never both build it.
+// read as one interface.
 func (a *app) bisectBanner(c *ui.Context, p palette) {
 	snap := a.session.Snapshot()
 	prog := snap.Bisect
@@ -281,9 +297,9 @@ func (a *app) bisectBanner(c *ui.Context, p palette) {
 	case git.BisectCompleted:
 		hash, subject := git.ParseBisectResultHash(prog.Result)
 		if hash == "" {
-			msg = "First bad commit found."
+			msg = "First " + badTerm + " commit found."
 		} else {
-			msg = "First bad commit: " + bisectShortHash(hash)
+			msg = "First " + badTerm + " commit: " + bisectShortHash(hash)
 			if subject != "" {
 				msg += " " + subject
 			}
@@ -331,9 +347,6 @@ func (a *app) bisectBanner(c *ui.Context, p palette) {
 			}
 		})
 	})
-	if a.route.page != pageHistory {
-		a.bisectEndModal(c)
-	}
 }
 
 // bisectWaitingCopy composes the waiting banner's guidance from which
@@ -449,17 +462,25 @@ func (a *app) endBisect(captured bisectIdentity) {
 	})
 }
 
-// endBisectWithGuard re-reads the bisect before the reset: it must still be
-// the bisect the user saw — same phase, same HEAD, same start point, same
-// words — because a reset of a bisect that changed underneath could abandon
-// a search the user is still working through in the terminal. A failure of
-// the reset itself — local changes in the way of the checkout back — returns
-// as git's own error: the bisect state stays exactly as it was.
+// endBisectWithGuard re-reads the bisect before the reset: it only verifies
+// that the same bisect is still in progress — active, same start point, same
+// words. A checkout or phase change in the terminal does not make resetting
+// back to the start point unsafe, whereas a terminal reset followed by a
+// different bisect must not be abandoned silently. A failure of the reset
+// itself — local changes in the way of the checkout back — returns as git's
+// own error: the bisect state stays exactly as it was.
 func endBisectWithGuard(repo *git.Repo, captured bisectIdentity) error {
-	if _, _, err := bisectGuardProgress(repo, captured); err != nil {
-		return err
+	live, ok, err := repo.BisectProgress()
+	if err != nil {
+		return fmt.Errorf("bisect action refused: reading the bisect state failed: %w", err)
 	}
-	_, err := repo.Bisect("reset")
+	if !ok {
+		return fmt.Errorf("bisect action refused: the bisect is no longer in progress; review the repository and try again")
+	}
+	if live.Started != captured.started || live.GoodTerm != captured.goodTerm || live.BadTerm != captured.badTerm {
+		return fmt.Errorf("bisect action refused: a different bisect is now in progress; review the repository and try again")
+	}
+	_, err = repo.Bisect("reset")
 	return err
 }
 

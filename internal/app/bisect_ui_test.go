@@ -121,13 +121,19 @@ func bisectTestCount(left, steps int) string {
 // passing through it. Unlike a command log it has no capacity to fill, so a
 // long test still counts the marks of its last writes exactly.
 type bisectMarkCountingExecutor struct {
-	real  git.Executor
-	count atomic.Int64
+	real   git.Executor
+	count  atomic.Int64
+	resets atomic.Int64
 }
 
 func (e *bisectMarkCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) >= 2 && args[0] == "bisect" && (args[1] == "good" || args[1] == "bad") {
-		e.count.Add(1)
+	if len(args) >= 2 && args[0] == "bisect" {
+		switch args[1] {
+		case "good", "bad":
+			e.count.Add(1)
+		case "reset":
+			e.resets.Add(1)
+		}
 	}
 	return e.real.Run(ctx, stdin, args...)
 }
@@ -468,6 +474,9 @@ func TestBisectUIEndConfirmation(t *testing.T) {
 		t.Fatalf("click End Bisect: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
+	if framedDialogs != 1 {
+		t.Fatalf("framedDialogs on History with End confirmation open = %d, want 1", framedDialogs)
+	}
 	if !hasExactText(h.ui, "End bisect?") {
 		t.Fatalf("end confirmation missing its title; texts=%q", h.ui.Texts())
 	}
@@ -590,37 +599,58 @@ func TestBisectUICustomTerms(t *testing.T) {
 		t.Fatalf("bisect log missing the custom-term mark: %q", got)
 	}
 
-	// The banner buttons of the searching phase speak the custom words too.
+	// The banner buttons of the searching phase speak the custom words too,
+	// and driving the search all the way through reaches the completed banner
+	// with the custom bad term and Show Commit.
 	if p := h.app.session.Snapshot().Bisect; p.Phase != git.BisectSearching {
 		t.Fatalf("phase after both boundaries = %q, want searching", p.Phase)
 	}
-	assertBisectBanner(t, h, "Bisect Mark Fast", "Bisect Mark Slow", "Bisect Skip", "End Bisect")
-	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
-	idx := slices.Index(hashes, head)
-	if idx < 0 {
-		t.Fatalf("bisect checked out %q, no fixture commit", head)
+	firstSlow := hashes[4]
+	for step := 0; step < 16; step++ {
+		if h.app.session.Snapshot().Bisect.Phase == git.BisectCompleted {
+			break
+		}
+		assertBisectBanner(t, h, "Bisect Mark Fast", "Bisect Mark Slow", "Bisect Skip", "End Bisect")
+		head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+		idx := slices.Index(hashes, head)
+		if idx < 0 {
+			t.Fatalf("bisect checked out %q, no fixture commit", head)
+		}
+		label := "Bisect Mark Slow"
+		word := "slow"
+		if idx <= 3 {
+			label = "Bisect Mark Fast"
+			word = "fast"
+		}
+		if err := h.ui.Click(label); err != nil {
+			t.Fatalf("click %s: %v\ntexts=%q", label, err, h.ui.Texts())
+		}
+		h.drain()
+		if err := h.app.session.ActionErr(); err != nil {
+			t.Fatalf("marking through the custom-word button failed: %v", err)
+		}
+		if got := repo.Git("bisect", "log"); !strings.Contains(got, "git bisect "+word) {
+			t.Fatalf("bisect log missing a mark in the custom word %q: %q", word, got)
+		}
 	}
-	label := "Bisect Mark Slow"
-	word := "slow"
-	if idx <= 3 {
-		label = "Bisect Mark Fast"
-		word = "fast"
+	if got := h.app.session.Snapshot().Bisect.Phase; got != git.BisectCompleted {
+		t.Fatalf("custom-terms phase after search = %q, want completed", got)
 	}
-	if err := h.ui.Click(label); err != nil {
-		t.Fatalf("click %s: %v\ntexts=%q", label, err, h.ui.Texts())
+	wantDone := "First slow commit: " + short7(firstSlow) + " revision 5"
+	if !hasExactText(h.ui, wantDone) {
+		t.Fatalf("custom-terms completed copy missing %q; texts=%q", wantDone, h.ui.Texts())
+	}
+	assertBisectBanner(t, h, "Bisect Show Commit", "End Bisect")
+
+	// End Bisect of the completed custom-terms search resets without asking.
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect after custom-terms completion: %v", err)
 	}
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
-		t.Fatalf("marking through the custom-word button failed: %v", err)
+		t.Fatalf("ending custom-terms bisect failed: %v", err)
 	}
-	if got := repo.Git("bisect", "log"); !strings.Contains(got, "git bisect "+word) {
-		t.Fatalf("bisect log missing a mark in the custom word %q: %q", word, got)
-	}
-
-	// Cleanup in the terminal: the custom-terms fixture ends here.
-	repo.Git("bisect", "reset")
-	h.app.session.Reload()
-	h.drain()
+	assertNoBisectBanner(t, h)
 }
 
 // The banner's marks are guarded against the repository moving underneath:
@@ -842,6 +872,17 @@ func TestBisectUIEndToEndLoopbackSSH(t *testing.T) {
 	if !hasExactText(h.ui, "First bad commit: "+short7(firstBad)+" revision 5") {
 		t.Fatalf("completed banner missing over SSH; texts=%q", h.ui.Texts())
 	}
+	if err := h.ui.Click("Bisect Show Commit"); err != nil {
+		t.Fatalf("click Bisect Show Commit over SSH: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if hv := &h.app.historyView; hv.sel != firstBad {
+		t.Fatalf("SSH history selection after Show Commit = %q, want %q", hv.sel, firstBad)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, commitRowLabel(firstBad, "revision 5")); !ok || !row.Selected {
+		t.Fatalf("SSH first bad commit row access = %+v (found=%v), want Selected=true", row, ok)
+	}
 
 	// The completed search ends without a confirmation: the server returns
 	// to main with no bisect refs and no leftover state.
@@ -942,15 +983,18 @@ func TestBisectUIEndFailureKeepsState(t *testing.T) {
 }
 
 // The banner is the bisect's home on both pages it tops: on the Local
-// Changes page it shows the same progress and its End Bisect opens the
-// confirmation there, because the page mounts it outside the History page's
-// modal root.
+// Changes page it shows the same progress, mounts the End Bisect confirmation
+// once per frame (never colliding with History), lets Enter confirm it,
+// drops the confirmation draft on repository switch, and jumps back to
+// History when Show Commit is clicked from a completed bisect.
 func TestBisectUIBannerOnChangesPage(t *testing.T) {
 	repo := newGitRepo(t, "bisect-changes-page")
 	hashes := bisectLinearFixture(t, repo, 8)
-	tip, oldest := hashes[7], hashes[0]
+	tip, oldest, firstBad := hashes[7], hashes[0], hashes[4]
+	otherRepo := newGitRepo(t, "bisect-changes-other")
+	otherRepo.CommitFile("other.txt", "other\n", "other commit")
 
-	h := newTestApp(t)
+	h := newTestApp(t, otherRepo.StoreRepo())
 	openHistoryPage(t, h, repo.StoreRepo())
 	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
 	h.drain()
@@ -969,6 +1013,9 @@ func TestBisectUIBannerOnChangesPage(t *testing.T) {
 		t.Fatalf("click End Bisect on the Changes page: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
+	if framedDialogs != 1 {
+		t.Fatalf("framedDialogs on Local Changes with End confirmation open = %d, want 1", framedDialogs)
+	}
 	if !hasExactText(h.ui, "End bisect?") {
 		t.Fatalf("end confirmation missing on the Changes page; texts=%q", h.ui.Texts())
 	}
@@ -983,7 +1030,322 @@ func TestBisectUIBannerOnChangesPage(t *testing.T) {
 		t.Fatalf("bisect refs gone after Cancel: %q", refs)
 	}
 
-	// Cleanup: end the bisect in the terminal.
+	// Switching repositories while the End Bisect confirmation is open drops
+	// the draft so nothing carries over onto the next repository or back.
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("reopen End Bisect on Changes page: %v", err)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "End bisect?") || framedDialogs != 1 {
+		t.Fatalf("reopened confirmation missing or duplicate (framedDialogs=%d); texts=%q", framedDialogs, h.ui.Texts())
+	}
+	savedOther, ok := h.store.Get(h.store.Repos()[0].ID)
+	if !ok {
+		t.Fatal("second repository missing from store")
+	}
+	h.app.openRepo(savedOther)
+	h.ui.Frame()
+	h.drain()
+	st := bisectUI(h.app)
+	if st.endOpen || st.endStarted != "" || st.endTarget != (bisectIdentity{}) {
+		t.Fatalf("end confirmation draft survived repo switch: %+v", st)
+	}
+	if framedDialogs != 0 || hasExactText(h.ui, "End bisect?") {
+		t.Fatalf("end confirmation still rendered after repo switch (framedDialogs=%d)", framedDialogs)
+	}
+
+	// Reopen the bisecting repo on Local Changes: Enter confirms the End
+	// Bisect dialog and resets back to main.
+	openHistoryPage(t, h, repo.StoreRepo())
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes after returning: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect for Enter confirm on Changes page: %v", err)
+	}
+	h.ui.Frame()
+	if framedDialogs != 1 {
+		t.Fatalf("framedDialogs before Enter on Changes page = %d, want 1", framedDialogs)
+	}
+	h.ui.Key(0, ui.KeyEnter)
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("confirming End Bisect with Enter on Changes page failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD after Enter confirm on Changes page = %q, want %q", head, tip)
+	}
+	if refs := bisectRefs(t, repo); refs != "" {
+		t.Fatalf("bisect refs survived Enter confirm on Changes page: %q", refs)
+	}
+	assertNoBisectBanner(t, h)
+
+	// Drive a completed bisect in the terminal while sitting on Local Changes:
+	// clicking Show Commit must switch the page to History and select the
+	// first bad commit.
+	repo.Git("bisect", "start")
+	repo.Git("bisect", "bad", tip)
+	repo.Git("bisect", "good", oldest)
+	for step := 0; step < 16; step++ {
+		if strings.Contains(repo.Git("bisect", "log"), "first bad commit") {
+			break
+		}
+		head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+		if slices.Index(hashes, head) <= 3 {
+			repo.Git("bisect", "good")
+		} else {
+			repo.Git("bisect", "bad")
+		}
+	}
+	h.app.session.Reload()
+	h.drain()
+	if h.app.route.page != pageChanges {
+		t.Fatalf("fixture: expected pageChanges before Show Commit, got %v", h.app.route.page)
+	}
+	if err := h.ui.Click("Bisect Show Commit"); err != nil {
+		t.Fatalf("click Bisect Show Commit on Changes page: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	if h.app.route.page != pageHistory {
+		t.Fatalf("route page after Show Commit from Changes = %v, want pageHistory", h.app.route.page)
+	}
+	if hv := &h.app.historyView; hv.sel != firstBad {
+		t.Fatalf("history selection after Show Commit from Changes = %q, want %q", hv.sel, firstBad)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, commitRowLabel(firstBad, "revision 5")); !ok || !row.Selected {
+		t.Fatalf("first bad commit row after Show Commit from Changes = %+v (found=%v), want Selected=true", row, ok)
+	}
+
+	// Cleanup: end the bisect cleanly.
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect cleanup: %v", err)
+	}
+	h.drain()
+	assertNoBisectBanner(t, h)
+}
+
+// Starting a bisect from the good boundary leaves HEAD on main, tells the
+// user to mark a bad commit, keeps both Good and Bad enabled because HEAD is
+// not the bad boundary, and enters searching once Bad is clicked.
+func TestBisectUIStartGoodBoundary(t *testing.T) {
+	repo := newGitRepo(t, "bisect-start-good")
+	hashes := bisectLinearFixture(t, repo, 8)
+	tip, oldest := hashes[7], hashes[0]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	chooseBisectMenu(t, h, oldest, "revision 1", "Start Bisect: This Commit Is Good")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("starting bisect with good boundary failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved during waiting after good boundary: %q, want %q", head, tip)
+	}
+	if !hasExactText(h.ui, "Bisect started from main. Mark a bad commit to start testing.") {
+		t.Fatalf("waiting copy missing bad-boundary guidance; texts=%q", h.ui.Texts())
+	}
+	assertBisectBanner(t, h, "Bisect Mark Good", "Bisect Mark Bad", "End Bisect")
+	if btn, ok := bisectBannerButton(t, h, "Bisect Mark Good"); !ok || btn.Disabled {
+		t.Fatalf("Bisect Mark Good after good start = %+v found=%v, want enabled", btn, ok)
+	}
+	if btn, ok := bisectBannerButton(t, h, "Bisect Mark Bad"); !ok || btn.Disabled {
+		t.Fatalf("Bisect Mark Bad after good start = %+v found=%v, want enabled", btn, ok)
+	}
+
+	// Marking current HEAD (tip) bad from the banner provides the second
+	// boundary and starts searching.
+	if err := h.ui.Click("Bisect Mark Bad"); err != nil {
+		t.Fatalf("click Bisect Mark Bad: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("marking HEAD bad failed: %v", err)
+	}
+	if p := h.app.session.Snapshot().Bisect; p.Phase != git.BisectSearching {
+		t.Fatalf("phase after both boundaries = %q, want searching", p.Phase)
+	}
+
+	repo.Git("bisect", "reset")
+	h.app.session.Reload()
+	h.drain()
+}
+
+// End Bisect relaxes its guard to bisect identity (active, same Started,
+// same terms): checking out another commit in the terminal still lets End
+// Bisect reset back to the original branch, whereas resetting and starting a
+// different bisect in the terminal causes End Bisect to refuse without
+// running git bisect reset.
+func TestBisectUIEndRelaxedGuard(t *testing.T) {
+	repo := newGitRepo(t, "bisect-end-relaxed-guard")
+	hashes := bisectLinearFixture(t, repo, 8)
+	tip, oldest := hashes[7], hashes[0]
+	repo.Git("branch", "other", hashes[6])
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	counter := installBisectMarkCounter(t, h)
+
+	// Part 1: drive to completed, then check out a different commit in the
+	// terminal (HEAD changes underneath). End Bisect still succeeds and
+	// returns to main.
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+	for step := 0; step < 16; step++ {
+		if strings.Contains(repo.Git("bisect", "log"), "first bad commit") {
+			break
+		}
+		head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+		if slices.Index(hashes, head) <= 3 {
+			repo.Git("bisect", "good")
+		} else {
+			repo.Git("bisect", "bad")
+		}
+	}
+	h.app.session.Reload()
+	h.drain()
+	if got := h.app.session.Snapshot().Bisect.Phase; got != git.BisectCompleted {
+		t.Fatalf("fixture: phase = %q, want completed", got)
+	}
+	repo.Git("checkout", "-q", hashes[1])
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("click End Bisect after terminal checkout: %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("End Bisect after terminal checkout failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD after End Bisect = %q, want %q", head, tip)
+	}
+	if branch := gitOutTrim(t, repo.Path(), "symbolic-ref", "--short", "HEAD"); branch != "main" {
+		t.Fatalf("branch after End Bisect = %q, want main", branch)
+	}
+	if refs := bisectRefs(t, repo); refs != "" {
+		t.Fatalf("bisect refs survived End Bisect: %q", refs)
+	}
+
+	// Part 2a: start a bisect on main (searching), then in the terminal reset
+	// and start a new bisect from branch "other" (Started differs). End Bisect
+	// must refuse without running git bisect reset.
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("open End confirmation before terminal replacement: %v", err)
+	}
+	h.ui.Frame()
+
+	repo.Git("bisect", "reset")
+	repo.Git("checkout", "-q", "other")
+	repo.Git("bisect", "start")
+	repo.Git("bisect", "bad", hashes[6])
+
+	resetsBefore := counter.resets.Load()
+	if err := h.ui.Click("Confirm End Bisect"); err != nil {
+		t.Fatalf("click Confirm End Bisect on stale confirmation: %v", err)
+	}
+	h.drain()
+	if got := counter.resets.Load(); got != resetsBefore {
+		t.Fatalf("git bisect reset count = %d, want %d (must not run on new bisect)", got, resetsBefore)
+	}
+	if err := h.app.session.ActionErr(); err == nil {
+		t.Fatal("expected error refusing End Bisect on a different bisect (Started changed)")
+	}
+	if got := strings.TrimSpace(repo.Git("rev-parse", "--verify", "refs/bisect/bad")); got != hashes[6] {
+		t.Fatalf("new bisect bad ref changed: %q, want %q", got, hashes[6])
+	}
+
+	// Part 2b: reset back to main, start a bisect with default terms, then in
+	// the terminal reset and start a new bisect on main with custom terms.
+	// End Bisect must refuse without running git bisect reset.
+	repo.Git("bisect", "reset")
+	repo.Git("checkout", "-q", "main")
+	h.app.session.Reload()
+	h.drain()
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+	if err := h.ui.Click("End Bisect"); err != nil {
+		t.Fatalf("open End confirmation before custom-term replacement: %v", err)
+	}
+	h.ui.Frame()
+
+	repo.Git("bisect", "reset")
+	repo.Git("bisect", "start", "--term-old=fast", "--term-new=slow")
+	repo.Git("bisect", "slow", tip)
+
+	resetsBefore = counter.resets.Load()
+	if err := h.ui.Click("Confirm End Bisect"); err != nil {
+		t.Fatalf("click Confirm End Bisect on term-changed replacement: %v", err)
+	}
+	h.drain()
+	if got := counter.resets.Load(); got != resetsBefore {
+		t.Fatalf("git bisect reset count after term change = %d, want %d", got, resetsBefore)
+	}
+	if err := h.app.session.ActionErr(); err == nil {
+		t.Fatal("expected error refusing End Bisect when terms changed")
+	}
+	if got := strings.TrimSpace(repo.Git("rev-parse", "--verify", "refs/bisect/slow")); got != tip {
+		t.Fatalf("custom-term bisect bad ref lost: %q, want %q", got, tip)
+	}
+
+	repo.Git("bisect", "reset")
+	h.app.session.Reload()
+	h.drain()
+}
+
+// Choosing a context-menu bisect mark after the bisect already finished in
+// the terminal is refused by markBisectCommitWithGuard without executing
+// git bisect good/bad.
+func TestBisectUIMenuMarkGuardFinished(t *testing.T) {
+	repo := newGitRepo(t, "bisect-menu-guard-finished")
+	hashes := bisectLinearFixture(t, repo, 8)
+	tip, oldest := hashes[7], hashes[0]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	counter := installBisectMarkCounter(t, h)
+
+	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
+	h.drain()
+	chooseBisectMenu(t, h, oldest, "revision 1", "Mark as Good")
+	h.drain()
+	if got := h.app.session.Snapshot().Bisect.Phase; got != git.BisectSearching {
+		t.Fatalf("fixture: phase = %q, want searching", got)
+	}
+
+	// Finish the bisect in the terminal without refreshing the UI so the
+	// context menu still shows enabled Mark as Good.
+	for step := 0; step < 16; step++ {
+		if strings.Contains(repo.Git("bisect", "log"), "first bad commit") {
+			break
+		}
+		head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+		if slices.Index(hashes, head) <= 3 {
+			repo.Git("bisect", "good")
+		} else {
+			repo.Git("bisect", "bad")
+		}
+	}
+
+	marksBefore := counter.count.Load()
+	chooseBisectMenu(t, h, hashes[2], "revision 3", "Mark as Good")
+	h.drain()
+	if got := counter.count.Load(); got != marksBefore {
+		t.Fatalf("git bisect mark count = %d, want %d — menu mark ran on a finished bisect", got, marksBefore)
+	}
+	if err := h.app.session.ActionErr(); err == nil {
+		t.Fatal("expected guard error when marking a commit after bisect finished")
+	}
+
 	repo.Git("bisect", "reset")
 	h.app.session.Reload()
 	h.drain()

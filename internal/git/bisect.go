@@ -19,7 +19,10 @@ func (r *Repo) Bisect(args ...string) (string, error) {
 // bisectOutcome reports output that ends the search. Git uses a nonzero
 // status for that output even though the session and its result remain.
 func bisectOutcome(output string) bool {
-	return strings.Contains(output, "first bad commit") || strings.Contains(output, "no single first bad commit") || strings.Contains(output, "only skipped commits left to test")
+	return strings.Contains(output, "first bad commit") ||
+		strings.Contains(output, "no single first bad commit") ||
+		strings.Contains(output, "only skipped commits left to test") ||
+		strings.Contains(output, "only 'skip'ped commits left to test")
 }
 
 // BisectPhase is the state read from the bisection. Waiting has not
@@ -122,7 +125,7 @@ func (r *Repo) BisectProgress() (p BisectProgress, ok bool, err error) {
 		boundaries++
 	}
 	var vars []byte
-	if hasBad && hasGood && !bisectFinished(logText) {
+	if hasBad && hasGood && !bisectFinished(logText, badTerm) {
 		vars, err = r.run(quick, "rev-list", "--bisect-vars", badRef, "--not", "--glob="+goodRef+"-*")
 		if err != nil {
 			return BisectProgress{}, false, fmt.Errorf("read bisect progress: %w", err)
@@ -132,7 +135,7 @@ func (r *Repo) BisectProgress() (p BisectProgress, ok bool, err error) {
 	p.Head = strings.TrimSpace(string(head))
 	p.FullHead = strings.TrimSpace(string(headFull))
 	p.Started = bisectStart(string(start))
-	p.Phase = bisectPhase(logText, hasBad && hasGood)
+	p.Phase = bisectPhase(logText, hasBad && hasGood, badTerm)
 	p.Boundaries = boundaries
 	p.GoodTerm = goodTerm
 	p.BadTerm = badTerm
@@ -147,7 +150,7 @@ func (r *Repo) BisectProgress() (p BisectProgress, ok bool, err error) {
 	}
 	p.Marked = p.Phase == BisectSearching
 	if p.Phase == BisectCompleted || p.Phase == BisectAmbiguous {
-		p.Result = bisectResult(logText)
+		p.Result = bisectResult(logText, badTerm)
 	}
 	return p, true, nil
 }
@@ -171,13 +174,25 @@ func (r *Repo) matchingRefExists(pattern string) (bool, error) {
 	return strings.TrimSpace(string(out)) != "", nil
 }
 
-func bisectFinished(logText string) bool {
-	return strings.Contains(logText, "# first bad commit:") || strings.Contains(logText, "There is no single first bad commit") || strings.Contains(logText, "# only skipped commits left to test")
+func bisectFirstBadPrefix(badTerm string) string {
+	if badTerm == "" {
+		badTerm = "bad"
+	}
+	return "first " + badTerm + " commit:"
 }
 
-func bisectPhase(logText string, bounded bool) BisectPhase {
+func bisectFinished(logText, badTerm string) bool {
+	prefix := bisectFirstBadPrefix(badTerm)
+	return strings.Contains(logText, "# "+prefix) ||
+		strings.Contains(logText, "# first bad commit:") ||
+		strings.Contains(logText, "There is no single first bad commit") ||
+		strings.Contains(logText, "# only skipped commits left to test")
+}
+
+func bisectPhase(logText string, bounded bool, badTerm string) BisectPhase {
+	prefix := bisectFirstBadPrefix(badTerm)
 	switch {
-	case strings.Contains(logText, "# first bad commit:"):
+	case strings.Contains(logText, "# "+prefix) || strings.Contains(logText, "# first bad commit:"):
 		return BisectCompleted
 	case strings.Contains(logText, "There is no single first bad commit") || strings.Contains(logText, "# only skipped commits left to test"):
 		return BisectAmbiguous
@@ -188,11 +203,12 @@ func bisectPhase(logText string, bounded bool) BisectPhase {
 	}
 }
 
-func bisectResult(logText string) string {
+func bisectResult(logText, badTerm string) string {
+	prefix := bisectFirstBadPrefix(badTerm)
 	var result string
 	for _, line := range strings.Split(logText, "\n") {
 		line = strings.TrimSpace(strings.TrimPrefix(line, "#"))
-		if strings.HasPrefix(line, "first bad commit:") || strings.HasPrefix(line, "There is no single first bad commit") || strings.HasPrefix(line, "only skipped commits left to test") {
+		if strings.HasPrefix(line, prefix) || strings.HasPrefix(line, "first bad commit:") || strings.HasPrefix(line, "There is no single first bad commit") || strings.HasPrefix(line, "only skipped commits left to test") {
 			result = line
 		}
 	}
@@ -223,15 +239,21 @@ func bisectStart(status string) string {
 
 // ParseBisectResultHash reads the full hash and the subject of the first bad
 // commit out of the result line of a completed bisection, shaped as
-// "first bad commit: [<hash>] <subject>". A line without the bracketed hash —
-// and the no-result lines of an ambiguous bisection — parse to nothing rather
-// than a partial answer.
+// "first <term> commit: [<hash>] <subject>". A line without the bracketed
+// hash — and the no-result lines of an ambiguous bisection — parse to
+// nothing rather than a partial answer.
 func ParseBisectResultHash(result string) (hash, subject string) {
-	const prefix = "first bad commit: ["
-	if !strings.HasPrefix(result, prefix) {
+	const lead = "first "
+	const marker = " commit: ["
+	if !strings.HasPrefix(result, lead) {
 		return "", ""
 	}
-	rest := result[len(prefix):]
+	rest := result[len(lead):]
+	idx := strings.Index(rest, marker)
+	if idx <= 0 || strings.ContainsAny(rest[:idx], " \t[]") {
+		return "", ""
+	}
+	rest = rest[idx+len(marker):]
 	end := strings.IndexByte(rest, ']')
 	if end < 0 {
 		return "", ""

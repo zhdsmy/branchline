@@ -302,11 +302,10 @@ func operationBannerColors(p palette) (bg, edge ui.Color) {
 // progress the banner builds nothing at all, so the idle pages keep exactly
 // the pixels they had.
 func (a *app) commitOperationBanner(c *ui.Context, p palette) {
-	st := a.session.Snapshot().Status
-	if st.State == "bisect" {
-		a.bisectBanner(c, p)
+	if a.commitBisectBanner(c, p) {
 		return
 	}
+	st := a.session.Snapshot().Status
 	show := st.State == "cherry-pick" || st.State == "revert" ||
 		((st.State == "merge" || st.State == "rebase" || st.State == "am") && st.Operation != "")
 	if !show {
