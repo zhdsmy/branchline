@@ -162,6 +162,7 @@ func screenshotStates() []screenshotState {
 		{name: "settings-commit", setup: setupScreenshotSettingsCommit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-git", setup: setupScreenshotSettingsGit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-ssh-keys", setup: setupScreenshotSettingsSSHKeys, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
+		{name: "settings-custom-commands", setup: setupScreenshotSettingsCustomCommands, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "fetch-dialog", setup: setupScreenshotFetchDialog, crop: screenshotCropDialog},
 		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
 		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
@@ -176,6 +177,37 @@ func screenshotStates() []screenshotState {
 		{name: "batch-delete-branches", setup: setupScreenshotBatchBatchDeleteBranches, crop: screenshotCropDialog},
 		{name: "remote-manage-dialog", setup: setupScreenshotBatchRemoteManageDialog, crop: screenshotCropDialog},
 	}
+}
+
+// setupScreenshotSettingsCustomCommands captures the Custom Commands page of
+// the Settings window with one Git command and one shell script listed.
+func setupScreenshotSettingsCustomCommands(t *testing.T) *testHarness {
+	t.Helper()
+	stubEditorScan(t)
+	h := newSnapshotApp(t)
+	seedCommands(t, h,
+		store.CustomCommand{
+			Name:    "Tag release",
+			Command: "tag -a release-${sha} -m release ${sha}",
+			Kind:    "git",
+			Target:  "commit",
+		},
+		store.CustomCommand{
+			Name:    "Export branch info",
+			Command: `printf '%s\n' "${branch}" > branch.txt`,
+			Kind:    "bash",
+			Target:  "branch",
+			Confirm: true,
+		},
+	)
+	tt := openSettingsTester(t, h)
+	clickSettingsTab(t, tt, "Custom Commands")
+	for _, want := range []string{"Tag release", "Commit · Git", "Export branch info", "Branch · Shell script", "Add Command…"} {
+		if !tt.HasText(want) {
+			t.Fatalf("settings-custom-commands state missing %q; texts=%q", want, tt.Texts())
+		}
+	}
+	return h
 }
 
 // setupScreenshotCheckoutBlockedDialog blocks a double-click checkout of the
