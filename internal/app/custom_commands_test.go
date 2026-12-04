@@ -9,17 +9,6 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// branchScriptValues are the placeholders of a branch-targeted command in
-// the order the script prefix exports them.
-func branchScriptValues(branch, sha, repo string) [][2]string {
-	return [][2]string{
-		{"branch", branch},
-		{"ref", "refs/heads/" + branch},
-		{"sha", sha},
-		{"repo", repo},
-	}
-}
-
 // Splitting the arguments of a Git custom command follows the shell's
 // quoting without any expansion: whitespace separates arguments, single and
 // double quotes group text into one argument, a backslash escapes the next
