@@ -24,6 +24,19 @@ func TestRebaseAutostashSurvivesStops(t *testing.T) {
 						if abort {
 							action = "abort"
 						}
+						if server != nil {
+							// Over SSH one cell per executor path proves the
+							// transport: interactive/continue is the only cell
+							// feeding a todo through stdin, reading the
+							// rebase-merge/interactive marker and running a
+							// prepared rebase --continue, ordinary/abort the
+							// only one with plain rebase invocations. The full
+							// matrix runs on the local leg.
+							keep := (interactive && !abort) || (!interactive && abort)
+							if !keep {
+								continue
+							}
+						}
 						t.Run(action, func(t *testing.T) {
 							dir := initRepo(t)
 							t.Setenv("GIT_EDITOR", "false")
