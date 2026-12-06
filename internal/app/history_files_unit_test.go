@@ -144,7 +144,7 @@ func TestHistoryFilesFlattenTable(t *testing.T) {
 				fileEntry("héllo wörld/说明.txt"),
 			},
 			expanded: map[string]bool{"with space": true, "héllo wörld": true},
-			want: "F:héllo wörld\n>:héllo wörld/说明.txt\nF:with space\n>:with space/inner file.txt\n:new\nline.txt\n:tab\there.txt",
+			want:     "F:héllo wörld\n>:héllo wörld/说明.txt\nF:with space\n>:with space/inner file.txt\n:new\nline.txt\n:tab\there.txt",
 		},
 		{
 			name: "submodule and symlink entries carry their modes",

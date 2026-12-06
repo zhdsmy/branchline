@@ -140,6 +140,12 @@ type historyState struct {
 	// switch.
 	selCache historySelectionCache
 
+	// filesView is the state of the file list header's Changes/All Files
+	// choice and of the whole-repository tree and file content the All
+	// Files view shows. Its reads publish through sessionRead with the
+	// fixed scopes "history-files-tree" and "history-file-content".
+	filesView historyFilesView
+
 	diff diffPanel
 
 	splitSize float32
@@ -202,6 +208,8 @@ func (a *app) historyPage(c *ui.Context) {
 	// repository, before any state of it can be read below.
 	if gen := a.session.Generation(); hv.repoGen != gen {
 		a.session.cancelRead("history-detail")
+		a.session.cancelRead(historyFilesTreeScope)
+		a.session.cancelRead(historyFilesContentScope)
 		hv.diff.Clear(a.session, "history-diff")
 		hv.resetForRepo(gen)
 		if a.store != nil {
@@ -541,6 +549,9 @@ func (a *app) selectHistoryCommit(cm git.Commit) {
 	hv.fileSel = -1
 	hv.fileList = ui.ListState{}
 	hv.diff.Clear(a.session, "history-diff")
+	// The all-files view drops the tree and content of the commit before;
+	// the expansion set and the selected file's path survive inside it.
+	a.historyFilesCommitChanged(cm.Hash)
 	a.startHistoryDetailLoad(cm)
 }
 
@@ -596,6 +607,12 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 // files changed between them; with three or more it shows a placeholder.
 func (a *app) historyDetailPane(c *ui.Context, p palette) {
 	hv := &a.historyView
+	if hv.mode != historySingleCommit {
+		// Outside the single-commit view the all-files state belongs to no
+		// commit: dropping it here means a comparison round trip can never
+		// surface one commit's tree under another.
+		hv.filesView.resetForModeChange()
+	}
 	ui.Row(c.Key("history-detail-pane")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Column(c.Key("history-detail-left")).Width(320).FillHeight().Shrink(0).Children(func() {
 			switch hv.mode {
@@ -617,7 +634,11 @@ func (a *app) historyDetailPane(c *ui.Context, p palette) {
 		})
 		ui.Box(c).Width(1).FillHeight().Background(p.hairline).Shrink(0)
 		ui.Box(c.Key("history-detail-right")).Grow(1).FillHeight().MinWidth(0).Children(func() {
-			hv.diff.View(c, a.session, "history-diff", p)
+			if hv.mode == historySingleCommit && hv.filesView.view == historyFilesAllView {
+				a.historyFileContentPane(c, p)
+			} else {
+				hv.diff.View(c, a.session, "history-diff", p)
+			}
 		})
 	})
 }
@@ -683,22 +704,30 @@ func (a *app) historyCommitInfo(c *ui.Context, p palette) {
 	}
 }
 
-// historyFileList renders the files the selected commit changes. Clicking a
-// file loads its diff into the shared diff panel. The header carries the
-// icon button switching the list between the flat list and the tree, its
-// label the view a click turns on.
+// historyFileList renders the files of the selected commit: the files the
+// commit changes, or — after the header's switch to All Files — the whole
+// tree of the repository at the commit. In Changes the header carries the
+// file count and the icon button switching the list between the flat list
+// and the tree, its label the view a click turns on; All Files hides both
+// and the right pane shows the selected file's content instead of the diff.
 func (a *app) historyFileList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	ui.Column(c.Key("history-files")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Row(c.Key("history-files-header")).Height(26).FillWidth().PaddingX(14).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Text(c, "Changed files").FontSize(11).FontWeight(600).TextColor(p.muted).SingleLine()
-			if len(hv.files) > 0 {
-				ui.Text(c, fmt.Sprint(len(hv.files))).FontSize(11).TextColor(p.faint).SingleLine()
+			ui.Segmented(c.Key("history-files-view"), &hv.filesView.view, "Changes", "All Files").FontSize(11).Height(20).Label("History Files View")
+			if hv.filesView.view == historyFilesChangesView {
+				if len(hv.files) > 0 {
+					ui.Text(c, fmt.Sprint(len(hv.files))).FontSize(11).TextColor(p.faint).SingleLine()
+				}
+				ui.Spacer(c)
+				a.historyFileViewToggle(c, "history-files-view-toggle", p)
 			}
-			ui.Spacer(c)
-			a.historyFileViewToggle(c, "history-files-view-toggle", p)
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
+		if hv.filesView.view == historyFilesAllView {
+			a.historyAllFilesTree(c, p)
+			return
+		}
 		switch {
 		case hv.sel == "" || hv.detailLoading || hv.detailErr != nil:
 			// Nothing to list yet; the info section above reports the state.
