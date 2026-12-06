@@ -447,11 +447,11 @@ func TestSidebarPickRightClickChoosesBatchOrSingleMenu(t *testing.T) {
 		t.Fatalf("right-click unselected row beta: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	menu = h.ui.Menu()
-	if len(menu) < 5 {
+	if len(menu) < 7 {
 		t.Fatalf("single-branch menu %q too short for the management tail", menu)
 	}
-	tail := menu[len(menu)-5:]
-	wantTail := []string{"-", "Rename…", "Delete…", "-", "Copy Branch Name"}
+	tail := menu[len(menu)-7:]
+	wantTail := []string{"-", "Pin", "Hide", "Rename…", "Delete…", "-", "Copy Branch Name"}
 	if !slices.Equal(tail, wantTail) {
 		t.Fatalf("single-branch menu %q tail = %q, want %q", menu, tail, wantTail)
 	}

@@ -201,6 +201,8 @@ func TestRefCreateTagMenuOrder(t *testing.T) {
 		"-",
 		"New Branch…",
 		"New Tag…",
+		"Pin",
+		"Hide",
 		"Delete…",
 		"Delete from Remote…",
 		"-",

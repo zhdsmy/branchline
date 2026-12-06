@@ -23,6 +23,8 @@ func cloneSettings(v Settings) Settings {
 func cloneRepoSettings(v RepoSettings) RepoSettings {
 	v.NoAutoFetch = slices.Clone(v.NoAutoFetch)
 	v.SidebarClosed = slices.Clone(v.SidebarClosed)
+	v.PinnedRefs = slices.Clone(v.PinnedRefs)
+	v.HiddenRefs = slices.Clone(v.HiddenRefs)
 	v.SidebarSections.Branches = cloneBool(v.SidebarSections.Branches)
 	v.SidebarSections.Remotes = cloneBool(v.SidebarSections.Remotes)
 	v.SidebarSections.Tags = cloneBool(v.SidebarSections.Tags)

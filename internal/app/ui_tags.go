@@ -109,7 +109,7 @@ func (a *app) tagsSidebarHeaderActions(c *ui.Context) {
 // filtered sidebar's flat rows have no folders ahead of them to shorten
 // against — and then carries no tooltip: the visible text already is the
 // name.
-func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount int, padLeft float32, fullName bool) {
+func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount int, padLeft float32, fullName bool, pinnedRow, hiddenRow bool) {
 	p := a.pal
 	key := tagPickKey(tag.Name)
 	picked := a.refsView.pick[key]
@@ -138,7 +138,22 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 		if fullName {
 			text = tag.Name
 		}
-		ui.Text(c, text).FontSize(12.5).FontWeight(400).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		textColor := p.text
+		if hiddenRow {
+			// A hidden row the Show Hidden choice reveals reads faint, as
+			// the hidden branch rows do.
+			textColor = p.faint
+		}
+		ui.Text(c, text).FontSize(12.5).FontWeight(400).TextColor(textColor).SingleLine().Shrink(1).MinWidth(0)
+		if pinnedRow || hiddenRow {
+			ui.Spacer(c)
+			if pinnedRow {
+				sidebarMarkerIcon(c, "pin.fill", fallbackPin, "Pinned", p.faint)
+			}
+			if hiddenRow {
+				sidebarMarkerIcon(c, "eye.slash", fallbackEyeSlash, "Hidden", p.faint)
+			}
+		}
 	})
 	row.ContextMenu(func(m *ui.Menu) {
 		pick := a.refsView.pick
@@ -205,6 +220,7 @@ func (a *app) tagRowContextMenu(m *ui.Menu, tag git.Tag) {
 	}
 	a.tagMergeRebaseMenuItems(m, tag)
 	a.tagCreateMenuItems(m, tag)
+	a.sidebarPinHideMenuItems(m, tagPickKey(tag.Name), "refs/tags/"+tag.Name, false)
 	if m.Item("Delete…").Disabled(a.session.Busy()).Chosen() {
 		a.openDeleteTagDialog(tag.Name)
 	}
