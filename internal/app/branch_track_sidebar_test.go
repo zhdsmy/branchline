@@ -406,3 +406,132 @@ func TestBranchTrackSidebarFrameCost(t *testing.T) {
 		t.Fatalf("the count rows add %.0f allocations per frame, past the %.0f ceiling — the rows must read precomputed strings, not format per frame", delta, limit)
 	}
 }
+
+// External changes picked up by the automatic refresh update the sidebar's
+// counts and gone icon, even when the branch list itself is unchanged: a
+// terminal commit makes the current branch ↑1, an external fetch moving
+// only a remote-tracking branch makes a clean branch ↓1 and the committed
+// branch ↓1 ↑1, and an external fetch --prune turns a deleted upstream
+// into the gone icon.
+func TestBranchTrackSidebarAutoRefresh(t *testing.T) {
+	repo := newGitRepo(t, "track-auto-refresh")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	bareDir := repo.AddBareRemote("origin")
+
+	repo.CheckoutNewBranch("clean0")
+	repo.Git("push", "-q", "-u", "origin", "clean0")
+	repo.Checkout("main")
+	repo.CheckoutNewBranch("trackme")
+	repo.Git("push", "-q", "-u", "origin", "trackme")
+
+	h := newTestApp(t)
+	rig := installAutoRefresh(t, h)
+	openAutoRefreshRepo(t, h, rig, repo.StoreRepo())
+
+	wantBranchTrackRow(t, h, "clean0", "", "")
+	wantBranchTrackRow(t, h, "trackme", "", "")
+	beforeRows := h.app.refsView.sidebarRows.rows
+
+	// An external commit on the checked-out branch moves HEAD ahead of its
+	// upstream; the next automatic refresh reloads and rebuilds the row table.
+	repo.CommitFile("ext.txt", "ext\n", "external commit")
+	rig.clock.advance(61 * time.Second)
+	tickAutoRefresh(t, h)
+	if sameBackingSlice(beforeRows, h.app.refsView.sidebarRows.rows) {
+		t.Fatal("sidebar row cache did not rebuild after an external commit")
+	}
+	wantBranchTrackRow(t, h, "trackme", "origin/trackme: 1 ahead", "")
+	wantBranchTrackRow(t, h, "clean0", "", "")
+	afterCommitRows := h.app.refsView.sidebarRows.rows
+
+	// An external fetch updates only remote-tracking refs: the local branch
+	// list and local branch tips stay identical, yet the row cache must
+	// still invalidate so the updated counts show on both branches.
+	pushPeerCommit(t, bareDir, "clean0", "peer-c.txt", "peer\n", "peer on clean0")
+	pushPeerCommit(t, bareDir, "trackme", "peer-t.txt", "peer\n", "peer on trackme")
+	repo.Git("fetch", "-q", "origin")
+	rig.clock.advance(61 * time.Second)
+	tickAutoRefresh(t, h)
+	if sameBackingSlice(afterCommitRows, h.app.refsView.sidebarRows.rows) {
+		t.Fatal("sidebar row cache did not rebuild after an external fetch")
+	}
+	wantBranchTrackRow(t, h, "clean0", "origin/clean0: 1 behind", "")
+	wantBranchTrackRow(t, h, "trackme", "origin/trackme: 1 ahead, 1 behind", "")
+
+	// An external fetch --prune after the upstream branch is deleted on the
+	// remote turns the behind count into the gone icon.
+	runGitCommand(t, bareDir, "update-ref", "-d", "refs/heads/clean0")
+	repo.Git("fetch", "-q", "--prune", "origin")
+	rig.clock.advance(61 * time.Second)
+	tickAutoRefresh(t, h)
+	wantBranchTrackRow(t, h, "clean0", "", "Upstream origin/clean0 is gone")
+	wantBranchTrackRow(t, h, "trackme", "origin/trackme: 1 ahead, 1 behind", "")
+}
+
+// Only local branch rows carry upstream counts and the gone icon: remote
+// branch rows and tag rows never show them, and each marker appears once
+// inside its own local branch row.
+func TestBranchTrackSidebarOnlyLocalBranches(t *testing.T) {
+	repo, _ := branchTrackFixture(t, "track-only-local")
+	repo.Git("tag", "v1.0", "div1")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	all := h.ui.AccessAll()
+	for _, tc := range []struct {
+		branch string
+		marker string
+	}{
+		{"ahead1", "origin/ahead1: 1 ahead"},
+		{"behind1", "origin/behind1: 1 behind"},
+		{"div1", "origin/div1: 1 ahead, 1 behind"},
+		{"gone1", "Upstream origin/gone1 is gone"},
+	} {
+		row, ok := h.ui.AccessByRole(ui.RoleListItem, tc.branch)
+		if !ok {
+			t.Fatalf("local branch row %q missing; texts=%q", tc.branch, h.ui.Texts())
+		}
+		var matches []ui.AccessInfo
+		for _, a := range all {
+			if a.Name == tc.marker {
+				matches = append(matches, a)
+			}
+		}
+		if len(matches) != 1 {
+			t.Fatalf("marker %q appeared %d times, want 1", tc.marker, len(matches))
+		}
+		m := matches[0]
+		cy := m.Bounds.Y + m.Bounds.H/2
+		if m.Bounds.H <= 0 || cy < row.Bounds.Y || cy > row.Bounds.Y+row.Bounds.H {
+			t.Fatalf("marker %q bounds %+v lie outside local branch row %q bounds %+v", tc.marker, m.Bounds, tc.branch, row.Bounds)
+		}
+	}
+
+	// Remote branch rows and the tag row are mounted in the same sidebar
+	// and must not carry any count or gone-upstream element.
+	for _, name := range []string{"origin/ahead1", "origin/behind1", "origin/div1", "origin/clean0", "origin/main", "v1.0"} {
+		row, ok := h.ui.AccessByRole(ui.RoleListItem, name)
+		if !ok {
+			t.Fatalf("non-local sidebar row %q missing; texts=%q", name, h.ui.Texts())
+		}
+		for _, a := range all {
+			if a.Role == ui.RoleListItem || a.Bounds.H <= 0 || a.Bounds.X >= row.Bounds.X+row.Bounds.W {
+				continue
+			}
+			cy := a.Bounds.Y + a.Bounds.H/2
+			if cy < row.Bounds.Y || cy > row.Bounds.Y+row.Bounds.H {
+				continue
+			}
+			if strings.Contains(a.Name, " ahead") ||
+				strings.Contains(a.Name, " behind") ||
+				strings.Contains(a.Name, "is gone") ||
+				strings.Contains(a.Name, "↑") ||
+				strings.Contains(a.Name, "↓") ||
+				a.Name == "icloud.slash" {
+				t.Fatalf("non-local row %q unexpectedly shows upstream marker %q (%+v)", name, a.Name, a)
+			}
+		}
+	}
+}
