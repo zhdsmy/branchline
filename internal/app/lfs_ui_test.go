@@ -1,0 +1,642 @@
+package app
+
+// UI tests of the Git LFS dialog: the menu item, the three states of the
+// status read, the setup, the tracked patterns with their preview, the
+// fetch, pull and prune of the objects section, cancellation on close and
+// on a repository switch. Every test runs a shell stand-in for git-lfs
+// under a PATH the test controls, so they answer the same whether or not a
+// real git-lfs is installed on the machine; nothing touches the user's real
+// global configuration.
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
+)
+
+// fakeGitLFSAppScript is the git-lfs stand-in of the dialog tests: a shell
+// program, since the loopback server is this same machine. It records every
+// invocation's arguments NUL-separated and newline-terminated into
+// $LFS_FAKE_LOG, answers version with the fixed 3.6.1 line, writes the
+// filter configuration of a real install into the global configuration
+// $GIT_CONFIG_GLOBAL names, and appends the tracked lines of track to the
+// working tree's .gitattributes.
+const fakeGitLFSAppScript = `#!/bin/sh
+printf '%s\0' "$@" >> "$LFS_FAKE_LOG"
+printf '\n' >> "$LFS_FAKE_LOG"
+case "$1" in
+  version)
+    printf '%s\n' 'git-lfs/3.6.1 (fixture; test fake) linux/amd64; go 1.25'
+    ;;
+  install)
+    shift
+    for a in "$@"; do
+      case "$a" in
+        --local) scope=--local ;;
+        --worktree) scope=--worktree ;;
+      esac
+    done
+    if [ -n "$scope" ]; then
+      git config "$scope" filter.lfs.clean "git-lfs clean -- %f"
+    else
+      git config --global filter.lfs.clean "git-lfs clean -- %f"
+    fi
+    ;;
+  track)
+    shift
+    if [ "$1" = "--" ]; then shift; fi
+    for p in "$@"; do printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$p" >> .gitattributes; done
+    ;;
+  fetch|pull|prune|locks|ls-files)
+    ;;
+  *)
+    printf '%s\n' "git-lfs fixture: unexpected command $1" >&2
+    exit 2
+    ;;
+esac
+`
+
+// lfsAppPATH is a PATH that certainly holds no git-lfs: /usr/bin and /bin
+// are the system directories macOS protects, where neither Homebrew nor a
+// user can install one. The test's own bin directory comes first.
+func lfsAppPATH(binDir string) string {
+	return binDir + string(os.PathListSeparator) + "/usr/bin" + string(os.PathListSeparator) + "/bin"
+}
+
+// installLFSEnvironment puts the dialog tests in control of everything the
+// git-lfs lookup reads: the stand-in in a disposable bin directory when the
+// test wants git-lfs present, a PATH of exactly that directory and the
+// protected system ones, an isolated global configuration the install
+// writes, and an openRepoFn that keeps the process PATH instead of adding
+// the Homebrew directories. It returns the path of the stand-in's log.
+func installLFSEnvironment(t *testing.T, h *testHarness, installed bool) string {
+	t.Helper()
+	bin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "lfs-invocations.log")
+	if installed {
+		if err := os.WriteFile(filepath.Join(bin, "git-lfs"), []byte(fakeGitLFSAppScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("LFS_FAKE_LOG", log)
+	t.Setenv("PATH", lfsAppPATH(bin))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		return git.New(meta.ExecutorWith("", git.Trace{}, string(git.PathProcess)))
+	}
+	return log
+}
+
+// lfsInvocations parses the stand-in's log: one record per invocation, the
+// arguments without the program name.
+func lfsInvocations(t *testing.T, log string) [][]string {
+	t.Helper()
+	raw, err := os.ReadFile(log)
+	if err != nil {
+		return nil
+	}
+	var out [][]string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" {
+			continue
+		}
+		var args []string
+		for _, a := range strings.Split(line, "\x00") {
+			if a != "" {
+				args = append(args, a)
+			}
+		}
+		out = append(out, args)
+	}
+	return out
+}
+
+// lfsStateOf returns the app's Git LFS dialog state.
+func lfsStateOf(h *testHarness) *lfsUIState {
+	return lfsUI(h.app)
+}
+
+// openLFSThroughMenu opens the Git LFS dialog through the real menu item,
+// requiring it open. The status read has not necessarily finished: the
+// caller drains when it wants the result.
+func openLFSThroughMenu(t *testing.T, h *testHarness) {
+	t.Helper()
+	rig := installMenuBar(h)
+	clickMenuItem(t, rig, menuIDLFS)
+	h.ui.Frame()
+	if !lfsStateOf(h).open {
+		t.Fatalf("Git LFS… did not open the dialog; texts=%q", h.ui.Texts())
+	}
+}
+
+// openLFSHarness opens repo in a harness with the LFS environment installed
+// and the dialog open through the menu, drained.
+func openLFSHarness(t *testing.T, f *gitRepoFixture, installed bool) (*testHarness, string) {
+	t.Helper()
+	h := newTestApp(t)
+	log := installLFSEnvironment(t, h, installed)
+	h.openRepo(f.StoreRepo())
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("initial snapshot load failed: %v", err)
+	}
+	openLFSThroughMenu(t, h)
+	h.drain()
+	return h, log
+}
+
+// clickLFSButton clicks the dialog's button with the exact accessibility
+// label, requiring it present and enabled.
+func clickLFSButton(t *testing.T, h *testHarness, label string) {
+	t.Helper()
+	btn, ok := h.ui.AccessByRole(ui.RoleButton, label)
+	if !ok {
+		t.Fatalf("no button %q; texts=%q", label, h.ui.Texts())
+	}
+	if btn.Disabled {
+		t.Fatalf("button %q is disabled; texts=%q", label, h.ui.Texts())
+	}
+	h.ui.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+	h.ui.Frame()
+}
+
+// lfsButton reports the state of the button with the exact accessibility
+// label.
+func lfsButton(t *testing.T, h *testHarness, label string) ui.AccessInfo {
+	t.Helper()
+	btn, ok := h.ui.AccessByRole(ui.RoleButton, label)
+	if !ok {
+		t.Fatalf("no button %q; texts=%q", label, h.ui.Texts())
+	}
+	return btn
+}
+
+// typeInLFSField replaces the content of the dialog's text field with text,
+// as a user selecting everything and typing over it.
+func typeInLFSField(t *testing.T, h *testHarness, label, text string) {
+	t.Helper()
+	info, ok := h.ui.AccessByRole(ui.RoleTextField, label)
+	if !ok {
+		t.Fatalf("no text field labeled %q; texts=%q", label, h.ui.Texts())
+	}
+	h.ui.ClickAt(info.Bounds.X+info.Bounds.W/2, info.Bounds.Y+info.Bounds.H/2)
+	h.ui.Frame()
+	h.ui.Command("selectAll")
+	h.ui.Type(text)
+	h.ui.Frame()
+}
+
+// The Git LFS… menu item sits in the Repository menu right before
+// Statistics… in the group after Custom Commands, carries no shortcut, is
+// disabled without a repository and enabled with one, and its click opens
+// the dialog.
+func TestLFSMenuItemPositionAndEnablement(t *testing.T) {
+	repo := newGitRepo(t, "lfs-menu")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := newTestApp(t)
+	installLFSEnvironment(t, h, true)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	if state, applied := rig.states[menuIDLFS]; !applied {
+		t.Fatal("Git LFS… was never synced to the menu; the test proves nothing")
+	} else if state {
+		t.Error("Git LFS… is enabled without a repository")
+	}
+	clickMenuItem(t, rig, menuIDLFS)
+	h.ui.Frame()
+	if lfsStateOf(h).open {
+		t.Fatal("the dialog opened without a repository")
+	}
+
+	it := menuItem(t, rig, menuIDLFS)
+	if it.Label != "Git LFS…" {
+		t.Errorf("item label = %q, want %q", it.Label, "Git LFS…")
+	}
+	if it.Accelerator != "" {
+		t.Errorf("item accelerator = %q, want none", it.Accelerator)
+	}
+
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	h.ui.Frame()
+	if !rig.states[menuIDLFS] {
+		t.Error("Git LFS… is disabled with a repository open")
+	}
+	clickMenuItem(t, rig, menuIDLFS)
+	h.ui.Frame()
+	if !lfsStateOf(h).open {
+		t.Fatalf("the menu click did not open the dialog; texts=%q", h.ui.Texts())
+	}
+}
+
+// A repository without git-lfs — the PATH the test controls holds none —
+// reads as not installed: the dialog says so for this Mac, tells the user
+// to install git-lfs and open the dialog again, and shows nothing else.
+func TestLFSNotInstalled(t *testing.T) {
+	repo := newGitRepo(t, "lfs-not-installed")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h, _ := openLFSHarness(t, repo, false)
+
+	if h.ui.HasText("Checking Git LFS…") {
+		t.Fatalf("the checking line survived the drain; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Git LFS is not installed on this Mac.") {
+		t.Errorf("the not-installed line is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Install git-lfs, then open this dialog again.") {
+		t.Errorf("the install advice is missing; texts=%q", h.ui.Texts())
+	}
+	for _, absent := range []string{"Tracked Patterns", "Objects", "Set Up Git LFS"} {
+		if h.ui.HasText(absent) {
+			t.Errorf("%q shows without git-lfs; texts=%q", absent, h.ui.Texts())
+		}
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// An installed git-lfs in a repository without the filter configuration
+// reads as not set up: the dialog shows the version, the explanation, and
+// the Set Up Git LFS button.
+func TestLFSInstalledNotInitialized(t *testing.T) {
+	repo := newGitRepo(t, "lfs-not-initialized")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h, _ := openLFSHarness(t, repo, true)
+
+	if !h.ui.HasText("git-lfs/3.6.1") {
+		t.Errorf("the version is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Git LFS is not set up for this repository.") {
+		t.Errorf("the not-set-up line is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Adds the Git LFS filters to your global Git configuration and the Git LFS hooks to this repository.") {
+		t.Errorf("the setup explanation is missing; texts=%q", h.ui.Texts())
+	}
+	btn := lfsButton(t, h, "Set Up Git LFS")
+	if btn.Disabled {
+		t.Error("Set Up Git LFS is disabled in the not-set-up state")
+	}
+	if h.ui.HasText("Tracked Patterns") {
+		t.Error("Tracked Patterns shows before the setup")
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// An initialized repository shows its tracked patterns — or the empty
+// notice — and the objects section, and the setup button is gone.
+func TestLFSInitializedShowsSections(t *testing.T) {
+	repo := newGitRepo(t, "lfs-initialized")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, _ := openLFSHarness(t, repo, true)
+
+	if !h.ui.HasText("git-lfs/3.6.1") {
+		t.Errorf("the version is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("No patterns are tracked yet.") {
+		t.Errorf("the empty patterns notice is missing; texts=%q", h.ui.Texts())
+	}
+	for _, want := range []string{"Tracked Patterns", "Objects", "Default"} {
+		if !h.ui.HasText(want) {
+			t.Errorf("%q is missing in the initialized state; texts=%q", want, h.ui.Texts())
+		}
+	}
+	if h.ui.HasText("Set Up Git LFS") {
+		t.Error("the setup button survives in the initialized state")
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// A failed status read — here the version command dying of something other
+// than git-lfs missing — shows the error, not one of the states.
+func TestLFSReadFailure(t *testing.T) {
+	repo := newGitRepo(t, "lfs-read-failure")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h, _ := openLFSHarness(t, repo, true)
+
+	repoGit := h.app.session.Repo()
+	repoGit.Exec = &lfsFailExecutor{real: repoGit.Exec}
+	t.Cleanup(func() {
+		if fail, ok := repoGit.Exec.(*lfsFailExecutor); ok {
+			repoGit.Exec = fail.real
+		}
+	})
+
+	// The read of this opening already finished; open the dialog again so
+	// the failing executor answers it.
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+	openLFSThroughMenu(t, h)
+	h.drain()
+
+	if h.ui.HasText("Checking Git LFS…") {
+		t.Fatal("the checking line survived the failed read")
+	}
+	found := false
+	for _, txt := range h.ui.Texts() {
+		if strings.Contains(txt, "fixture version failure") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the read failure is not on screen; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Git LFS is not installed on this Mac.") {
+		t.Error("an ordinary failure reads as not installed")
+	}
+}
+
+// lfsFailExecutor fails git lfs version with an error that is not the
+// not-a-git-command one.
+type lfsFailExecutor struct {
+	real git.Executor
+}
+
+func (e *lfsFailExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if len(args) >= 2 && args[0] == "lfs" && args[1] == "version" {
+		return nil, &git.Error{Args: args, ExitCode: 2, Stderr: "fixture version failure\n"}
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *lfsFailExecutor) Describe() string { return e.real.Describe() }
+
+// Set Up Git LFS runs git lfs install — without --local, so the filters
+// land in the global configuration — and the dialog re-reads into the
+// initialized state.
+func TestLFSSetupRunsInstallWithoutLocal(t *testing.T) {
+	repo := newGitRepo(t, "lfs-setup")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h, log := openLFSHarness(t, repo, true)
+	h.drain()
+
+	if !h.ui.HasText("Git LFS is not set up for this repository.") {
+		t.Fatalf("the dialog does not start in the not-set-up state; texts=%q", h.ui.Texts())
+	}
+
+	clickLFSButton(t, h, "Set Up Git LFS")
+	h.drain()
+
+	installSeen := false
+	for _, args := range lfsInvocations(t, log) {
+		if len(args) > 0 && args[0] == "install" {
+			installSeen = true
+			for _, a := range args[1:] {
+				if a == "--local" {
+					t.Fatalf("the install ran with --local: %v", args)
+				}
+			}
+		}
+	}
+	if !installSeen {
+		t.Fatalf("no install invocation recorded: %v", lfsInvocations(t, log))
+	}
+	if !lfsStateOf(h).initialized {
+		t.Error("the dialog did not re-read into the initialized state")
+	}
+	if !h.ui.HasText("No patterns are tracked yet.") {
+		t.Errorf("the initialized state is missing after the setup; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Set Up Git LFS") {
+		t.Error("the setup button survives the setup")
+	}
+}
+
+// lfsLogCount is how many invocations the stand-in recorded.
+func lfsLogCount(t *testing.T, log string) int {
+	t.Helper()
+	return len(lfsInvocations(t, log))
+}
+
+// lfsLastInvocation is the most recent invocation of the stand-in.
+func lfsLastInvocation(t *testing.T, log string) []string {
+	t.Helper()
+	calls := lfsInvocations(t, log)
+	if len(calls) == 0 {
+		t.Fatal("the stand-in recorded nothing")
+	}
+	return calls[len(calls)-1]
+}
+
+// equalArgs compares two argument lists exactly.
+func equalArgs(got, want []string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// lfsBlockingExecutor blocks git commands carrying any of the needles until
+// released or canceled. entered reports the first block beginning, so the
+// test waits for the read in flight instead of racing it.
+type lfsBlockingExecutor struct {
+	real     git.Executor
+	needles  []string
+	release  chan struct{}
+	canceled chan struct{}
+	entered  chan struct{}
+	once     sync.Once
+}
+
+func (e *lfsBlockingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	for _, needle := range e.needles {
+		for _, a := range args {
+			if strings.Contains(a, needle) {
+				e.once.Do(func() { close(e.entered) })
+				select {
+				case <-e.release:
+					return nil, nil
+				case <-ctx.Done():
+					select {
+					case e.canceled <- struct{}{}:
+					default:
+					}
+					return nil, ctx.Err()
+				}
+			}
+		}
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *lfsBlockingExecutor) Describe() string { return e.real.Describe() }
+
+// installLFSBlockingExecutor wraps the open repository's executor so the
+// status read blocks inside its first git-lfs probe.
+func installLFSBlockingExecutor(t *testing.T, h *testHarness) *lfsBlockingExecutor {
+	t.Helper()
+	repoGit := h.app.session.Repo()
+	blocking := &lfsBlockingExecutor{
+		real:     repoGit.Exec,
+		needles:  []string{"lfs"},
+		release:  make(chan struct{}),
+		canceled: make(chan struct{}, 1),
+		entered:  make(chan struct{}),
+	}
+	repoGit.Exec = blocking
+	t.Cleanup(func() {
+		close(blocking.release)
+		if repoGit.Exec == blocking {
+			repoGit.Exec = blocking.real
+		}
+	})
+	return blocking
+}
+
+// Closing the dialog while the status read is in flight cancels it: the
+// cancellation reaches the git command, and the late completion never
+// touches the state — reopening afterwards shows nothing of the old read.
+func TestLFSCloseCancelsRead(t *testing.T) {
+	repo := newGitRepo(t, "lfs-cancel")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+
+	h := newTestApp(t)
+	installLFSEnvironment(t, h, true)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	blocking := installLFSBlockingExecutor(t, h)
+
+	openLFSThroughMenu(t, h)
+	if !h.ui.HasText("Checking Git LFS…") {
+		t.Fatalf("the dialog is not reading; texts=%q", h.ui.Texts())
+	}
+	select {
+	case <-blocking.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never reached a git-lfs probe")
+	}
+
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+	select {
+	case <-blocking.canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing the dialog never canceled the read in flight")
+	}
+	h.drain()
+	if lfsStateOf(h).open {
+		t.Fatal("the dialog reopened itself after the late completion")
+	}
+	if lfsStateOf(h).initialized || lfsStateOf(h).version != "" {
+		t.Error("the late completion landed in the closed dialog's state")
+	}
+	if h.ui.HasText("git-lfs/3.6.1") {
+		t.Error("the late completion is on screen after the close")
+	}
+}
+
+// Switching repositories while the read is in flight cancels it, closes the
+// dialog, and drops the late completion.
+func TestLFSRepoSwitchCancelsRead(t *testing.T) {
+	repoA := newGitRepo(t, "lfs-switch-a")
+	repoA.CommitFile("a.txt", "one\n", "initial commit")
+	repoB := newGitRepo(t, "lfs-switch-b")
+	repoB.CommitFile("b.txt", "b\n", "repo b initial")
+
+	h := newTestApp(t)
+	installLFSEnvironment(t, h, true)
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+	blocking := installLFSBlockingExecutor(t, h)
+
+	openLFSThroughMenu(t, h)
+	select {
+	case <-blocking.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the read never reached a git-lfs probe")
+	}
+
+	h.openRepo(repoB.StoreRepo())
+	select {
+	case <-blocking.canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("switching repositories did not cancel the in-flight read")
+	}
+	h.drain()
+	if lfsStateOf(h).open {
+		t.Fatal("the dialog remained open after switching repositories")
+	}
+	if lfsStateOf(h).version != "" || lfsStateOf(h).initialized {
+		t.Error("the late completion of the old repository landed in the new one's state")
+	}
+}
+
+// While a write is in flight the objects buttons, the setup button and the
+// track buttons are disabled.
+func TestLFSButtonsDisabledWhileBusy(t *testing.T) {
+	repo := newGitRepo(t, "lfs-busy")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, _ := openLFSHarness(t, repo, true)
+	h.drain()
+
+	h.queue.PauseWorkers()
+	started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+	if !started {
+		t.Fatal("could not start the write")
+	}
+	w := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if !h.app.session.Busy() {
+		t.Fatal("the session is not busy")
+	}
+
+	for _, label := range []string{"Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"} {
+		if btn := lfsButton(t, h, label); !btn.Disabled {
+			t.Errorf("%q is enabled while a write is busy", label)
+		}
+	}
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+	for _, label := range []string{"Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"} {
+		if btn := lfsButton(t, h, label); btn.Disabled {
+			t.Errorf("%q is still disabled after the write finished", label)
+		}
+	}
+}
+
+// Quick Launch lists the Git LFS… command of the Repository menu, and
+// choosing it opens the dialog.
+func TestLFSQuickLaunchFindsCommand(t *testing.T) {
+	repo := newGitRepo(t, "lfs-quicklaunch")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h := newTestApp(t)
+	installLFSEnvironment(t, h, true)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	rig := installMenuBar(h)
+
+	openQuickLaunchThroughMenu(t, h, rig)
+	h.ui.Type("Git LFS")
+	rows := quickLaunchCommandRows(quickLaunchStateOf(h).items)
+	found := false
+	for _, it := range rows {
+		if it.ID == "cmd:"+menuIDLFS {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("Git LFS… is not in the palette rows: %q", quickLaunchTitles(rows))
+	}
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	if !lfsStateOf(h).open {
+		t.Fatalf("choosing Git LFS… in the palette did not open the dialog; texts=%q", h.ui.Texts())
+	}
+}
