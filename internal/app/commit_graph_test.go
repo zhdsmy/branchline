@@ -110,8 +110,9 @@ func (e *recordingExecutor) Describe() string { return e.real.Describe() }
 
 // Worktree delegates the working-tree-root probe the diff reads type-assert
 // on the executor: a plain wrapper would make a local repository's reads
-// fall to "cannot read the working tree". An SSH executor keeps answering ""
-// exactly as before, so its reads still go through RunShell below.
+// fall to "cannot read the working tree". An SSH or non-local executor keeps
+// answering "", which localWorktreeRoot treats identically to no Worktree
+// method at all.
 func (e *recordingExecutor) Worktree() string {
 	if rooted, ok := e.real.(interface{ Worktree() string }); ok {
 		return rooted.Worktree()
@@ -122,24 +123,56 @@ func (e *recordingExecutor) Worktree() string {
 	return ""
 }
 
-// RunShell delegates the remote-shell probe the SSH working-tree reads
-// type-assert on the executor.
-func (e *recordingExecutor) RunShell(ctx context.Context, command string) ([]byte, error) {
-	shell, ok := e.real.(interface {
+// recordingSSHExecutor wraps an executor that also exposes RunShell and
+// DirPath, so remote-shell interface assertions succeed only when the
+// underlying executor actually supports them.
+type recordingSSHExecutor struct {
+	*recordingExecutor
+	shell interface {
 		RunShell(context.Context, string) ([]byte, error)
-	})
-	if !ok {
-		return nil, fmt.Errorf("executor %s cannot run remote shell commands", e.real.Describe())
+		DirPath() string
 	}
-	return shell.RunShell(ctx, command)
 }
 
-// DirPath delegates the remote directory probe alongside RunShell.
-func (e *recordingExecutor) DirPath() string {
-	if shell, ok := e.real.(interface{ DirPath() string }); ok {
-		return shell.DirPath()
+func (e *recordingSSHExecutor) RunShell(ctx context.Context, command string) ([]byte, error) {
+	return e.shell.RunShell(ctx, command)
+}
+
+func (e *recordingSSHExecutor) DirPath() string {
+	return e.shell.DirPath()
+}
+
+// recordingRemoteEditExecutor extends recordingSSHExecutor with RunShellInput
+// when the underlying executor supports remote file edits too.
+type recordingRemoteEditExecutor struct {
+	*recordingSSHExecutor
+	edit interface {
+		RunShellInput(context.Context, string, []byte) ([]byte, error)
 	}
-	return ""
+}
+
+func (e *recordingRemoteEditExecutor) RunShellInput(ctx context.Context, command string, stdin []byte) ([]byte, error) {
+	return e.edit.RunShellInput(ctx, command, stdin)
+}
+
+// wrapRecordingExecutor wraps real in a recorder preserving only the optional
+// remote-shell and remote-edit interfaces that real itself implements.
+func wrapRecordingExecutor(real git.Executor, rec *commandRecorder) git.Executor {
+	base := &recordingExecutor{real: real, shared: rec}
+	shell, ok := real.(interface {
+		RunShell(context.Context, string) ([]byte, error)
+		DirPath() string
+	})
+	if !ok {
+		return base
+	}
+	sshExec := &recordingSSHExecutor{recordingExecutor: base, shell: shell}
+	if edit, ok := real.(interface {
+		RunShellInput(context.Context, string, []byte) ([]byte, error)
+	}); ok {
+		return &recordingRemoteEditExecutor{recordingSSHExecutor: sshExec, edit: edit}
+	}
+	return sshExec
 }
 
 // gitSubcommandIs reports whether the invocation's first real argument —
@@ -201,7 +234,7 @@ func recordingOpenRepoFn(h *testHarness, rec *commandRecorder) func(store.Repo) 
 	return func(meta store.Repo) *git.Repo {
 		prefs := h.app.store.Settings()
 		repo := git.New(meta.ExecutorFor(prefs))
-		repo.Exec = &recordingExecutor{real: repo.Exec, shared: rec}
+		repo.Exec = wrapRecordingExecutor(repo.Exec, rec)
 		return repo
 	}
 }

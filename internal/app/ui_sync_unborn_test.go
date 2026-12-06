@@ -339,6 +339,7 @@ func TestSyncPushBornBranchSkipsHeadStateProbe(t *testing.T) {
 		t.Fatalf("bare refs/heads/main = %q, want %q", got, head)
 	}
 
+	requireCommandLogComplete(t, cmdLog)
 	afterRecords, _ := cmdLog.Snapshot()
 	sawPush := false
 	for _, r := range afterRecords[startIdx:] {
