@@ -202,8 +202,14 @@ func (a *app) reflogList(c *ui.Context, p palette, st *reflogUIState) {
 	listTheme := *c.Theme()
 	listTheme.Accent = p.listSelected
 	listTheme.AccentText = p.onAccent
+	// The list takes the height of its rows up to the cap: a short reflog
+	// leaves no empty band beneath it, and a long one scrolls.
+	height := float32(len(st.entries)*23 + 5)
+	if height > 300 {
+		height = 300
+	}
 	ui.Themed(c.Key("reflog-list-theme"), &listTheme).
-		FillWidth().Height(300).Shrink(0).Background(ui.Transparent).
+		FillWidth().Height(height).Shrink(0).Background(ui.Transparent).
 		Children(func() {
 			ui.List(c.Key("reflog-list"), &st.list, len(st.entries)).
 				FillWidth().FillHeight().Gap(1).Padding(2, 2).
@@ -240,7 +246,7 @@ func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
 		textColor = p.onAccent
 	}
 	ui.Row(c).
-		Height(24).
+		Height(22).
 		FillWidth().
 		PaddingX(6).
 		Gap(8).
@@ -248,9 +254,9 @@ func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
 		Children(func() {
 			ui.Text(c, e.Selector).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(66).Shrink(0)
 			ui.Text(c, e.Commit.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(54).Shrink(0)
-			ui.Text(c, e.Action).FontSize(12).TextColor(textColor).SingleLine().Ellipsis("…").Width(196).Shrink(0)
-			ui.Text(c, historyRelDate(e.Time)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(84).Shrink(0)
-			ui.Text(c, e.Commit.Subject).FontSize(12).TextColor(textColor).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, e.Action).FontSize(11).TextColor(textColor).SingleLine().Ellipsis("…").Width(192).Shrink(0)
+			ui.Text(c, historyRelDate(e.Time)).FontSize(11).TextColor(metaColor).SingleLine().Width(76).Shrink(0)
+			ui.Text(c, e.Commit.Subject).FontSize(11).TextColor(textColor).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		}).
 		ContextMenu(func(m *ui.Menu) {
 			a.reflogEntryMenu(m, e)
