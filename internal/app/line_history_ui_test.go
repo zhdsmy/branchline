@@ -763,3 +763,79 @@ func setupScreenshotLineHistory(t *testing.T) *testHarness {
 	}
 	return h
 }
+
+// Over a real loopback SSH connection the line history of a range chosen in
+// the blame of a server-side repository lists exactly the commits of the
+// server's own git log -L, and the chosen commit's patch renders in the
+// diff panel.
+func TestLineHistoryLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	sshHistoryFixture(t, srv, repo.Path)
+
+	h := newTestApp(t, repo)
+	openSSHRepoInApp(t, h, repo)
+
+	chooseFileMenuItem(t, h, "Unstaged history.txt", "Blame…")
+	h.drain()
+	openBlameLinesHarness(t, h, 2, 3)
+	h.drain()
+
+	st := h.app.fileInspectorUI()
+	if st.mode != inspectorModeLines {
+		t.Fatalf("mode over SSH = %d, want inspectorModeLines", st.mode)
+	}
+	if st.lines.err != nil {
+		t.Fatalf("SSH line history errored: %v", st.lines.err)
+	}
+
+	// The list matches the server's own git log -L exactly. Lines 2-3 of
+	// the fixture changed in two commits: their creation, and nothing else —
+	// line one and line four changed in the others, outside the range.
+	wantOut := srv.RunGit(t, repo.Path, "log", "-L2,3:history.txt", "--format=%H", "HEAD")
+	var oracle []string
+	for _, line := range strings.Split(wantOut, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) == 40 || len(line) == 64 {
+			hexOnly := true
+			for _, c := range line {
+				if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+					hexOnly = false
+				}
+			}
+			if hexOnly {
+				oracle = append(oracle, line)
+			}
+		}
+	}
+	if len(oracle) == 0 {
+		t.Fatal("fixture: the server's git log -L lists no commits")
+	}
+	if len(st.lines.commits) != len(oracle) {
+		t.Fatalf("SSH line history commits = %d, server oracle = %d", len(st.lines.commits), len(oracle))
+	}
+	for i, hash := range oracle {
+		if st.lines.commits[i].Hash != hash {
+			t.Fatalf("SSH commit %d = %q, oracle = %q", i, st.lines.commits[i].Hash, hash)
+		}
+	}
+
+	// The newest commit of the range is the file's creation: its patch adds
+	// lines two and three, and choosing it renders exactly them — nothing of
+	// the lines outside the range.
+	if st.lines.commits[0].Subject != "create history" {
+		t.Fatalf("newest range commit over SSH = %q, want create history", st.lines.commits[0].Subject)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "two") || !containsString(ins, "three") {
+		t.Fatalf("SSH diff insertions = %q, want the range's lines two and three", ins)
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); containsString(ins, "one") || containsString(ins, "four") {
+		t.Fatalf("SSH diff leaks lines outside the range: %q", ins)
+	}
+
+	// The badge names the range at the revision the blame resolved to: the
+	// server-side HEAD commit.
+	head := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
+	if !h.ui.HasText("Lines 2–3 at " + short7(head)) {
+		t.Fatalf("missing the SSH range badge; texts=%q", h.ui.Texts())
+	}
+}
