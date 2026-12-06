@@ -26,9 +26,10 @@ type gitignoreTemplateUIState struct {
 
 	// templates is the built-in template list in the template file's own
 	// order; selected is the row the user chose, -1 for none yet.
-	templates []git.GitignoreTemplate
-	selected  int
-	list      ui.ListState
+	templates     []git.GitignoreTemplate
+	selected      int
+	list          ui.ListState
+	previewScroll ui.ScrollState
 
 	// counting is a count read in flight; countFor names the template the
 	// last finished count belongs to, count its untracked files, and
@@ -121,6 +122,7 @@ func (a *app) startGitignoreTemplateCount() {
 // count starts reading.
 func (a *app) gitignoreTemplateSelectionChanged() {
 	st := gitignoreTemplateUI(a)
+	st.previewScroll.Y = 0
 	st.countFor = ""
 	st.countErr = ""
 	a.startGitignoreTemplateCount()
@@ -247,7 +249,7 @@ func (a *app) gitignoreTemplatePreview(c *ui.Context, p palette, st *gitignoreTe
 		ui.Text(c, "Choose a template to preview its rules.").FontSize(12).TextColor(p.muted).MaxWidth(400)
 		return
 	}
-	ui.Scroll(c.Key("gnt-preview-scroll")).FillWidth().MaxHeight(132).Shrink(0).Children(func() {
+	ui.Scroll(c.Key("gnt-preview-scroll")).FillWidth().MaxHeight(132).Shrink(0).TrackScroll(&st.previewScroll).Children(func() {
 		ui.Text(c, st.templates[st.selected].Patterns).Font("monospace").FontSize(11).TextColor(p.text)
 	})
 }
@@ -296,7 +298,7 @@ func (a *app) changesIgnoreSubmenu(m *ui.Menu, f git.FileChange) {
 	m.Submenu("Ignore", func(sub *ui.Menu) {
 		for _, rule := range rules {
 			if sub.Item(rule.Pattern).ID("ignore-" + rule.Pattern).Disabled(busy).Chosen() {
-				a.addIgnoreRule(f.Path, rule.Pattern)
+				a.addIgnoreRule(rule.Pattern)
 			}
 		}
 	}).Disabled(busy)
@@ -308,7 +310,7 @@ func (a *app) changesIgnoreSubmenu(m *ui.Menu, f git.FileChange) {
 // so the file and its bytes stay exactly as they were. The write never
 // stages .gitignore, so after the refresh the ignored file is gone from
 // the change list and .gitignore shows as an ordinary worktree change.
-func (a *app) addIgnoreRule(path, rule string) {
+func (a *app) addIgnoreRule(rule string) {
 	if a.session.Busy() {
 		return
 	}

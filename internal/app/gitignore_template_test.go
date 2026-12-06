@@ -547,3 +547,109 @@ func TestGitignoreTemplateQuickLaunchFindsCommand(t *testing.T) {
 		t.Fatalf("choosing Add .gitignore Template… in the palette did not open the dialog; texts=%q", h.ui.Texts())
 	}
 }
+
+// Long template previews are capped at 132pt and scroll vertically so the
+// last line (go.work in the Go template) reaches the visible viewport, and
+// switching templates resets scroll to the top.
+func TestGitignoreTemplatePreviewScrollsToLastLine(t *testing.T) {
+	repo := gitignoreTemplateFixture(t, "gnt-scroll")
+	h := openChangesHarness(t, repo)
+	openGitignoreTemplateThroughMenu(t, h)
+	selectGitignoreTemplate(t, h, "Go")
+
+	st := gitignoreTemplateStateOf(h)
+	if !strings.HasSuffix(strings.TrimSpace(st.templates[st.selected].Patterns), "go.work") {
+		t.Fatalf("fixture broken: Go template does not end with go.work: %q", st.templates[st.selected].Patterns)
+	}
+	if st.previewScroll.Y != 0 {
+		t.Fatalf("initial previewScroll.Y = %v, want 0", st.previewScroll.Y)
+	}
+	if st.previewScroll.MaxY <= 0 {
+		t.Fatalf("expected Go preview to overflow 132pt viewport, got MaxY=%v", st.previewScroll.MaxY)
+	}
+
+	var preview ui.AccessInfo
+	found := false
+	for _, n := range h.ui.AccessAll() {
+		if n.Role == ui.RoleText && strings.Contains(n.Name, "go.work") && strings.Contains(n.Name, "# Binaries") {
+			preview = n
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("Go preview node missing from access tree; texts=%q", h.ui.Texts())
+	}
+
+	cx := preview.Bounds.X + preview.Bounds.W/2
+	cy := preview.Bounds.Y + preview.Bounds.H/2
+	h.ui.Move(cx, cy)
+	h.ui.Scroll(cx, cy, 0, 500)
+	h.ui.Frame()
+
+	if st.previewScroll.Y <= 0 || st.previewScroll.Y < st.previewScroll.MaxY-0.5 {
+		t.Fatalf("preview did not scroll to bottom (go.work): Y=%v MaxY=%v", st.previewScroll.Y, st.previewScroll.MaxY)
+	}
+
+	// Switching templates resets the preview scroll back to the top.
+	selectGitignoreTemplate(t, h, "C")
+	if st.previewScroll.Y != 0 {
+		t.Fatalf("switching template kept previewScroll.Y = %v, want 0", st.previewScroll.Y)
+	}
+	escapeCloses(t, h, func() bool { return !gitignoreTemplateStateOf(h).open })
+}
+
+// Directory patterns in built-in templates (such as vendor/ in Go and build/
+// in Dart) count untracked files inside those top-level directories.
+func TestGitignoreTemplateCountsDirectoryRuleFiles(t *testing.T) {
+	repo := newGitRepo(t, "gnt-dir-count")
+	repo.CommitFile("main.go", "package main\n", "initial commit")
+	repo.WriteFile("vendor/pkg/dep.go", "package pkg\n")
+	repo.WriteFile("build/out.log", "log\n")
+
+	h := openChangesHarness(t, repo)
+	openGitignoreTemplateThroughMenu(t, h)
+
+	selectGitignoreTemplate(t, h, "Go")
+	if !h.ui.HasText("Ignores 1 untracked file.") {
+		t.Fatalf("Go template did not count vendor/pkg/dep.go; texts=%q", h.ui.Texts())
+	}
+	selectGitignoreTemplate(t, h, "Dart")
+	if !h.ui.HasText("Ignores 1 untracked file.") {
+		t.Fatalf("Dart template did not count build/out.log; texts=%q", h.ui.Texts())
+	}
+	escapeCloses(t, h, func() bool { return !gitignoreTemplateStateOf(h).open })
+}
+
+// While a repository write is in flight, the template dialog's Add button
+// stays disabled and cannot write .gitignore.
+func TestGitignoreTemplateAddDisabledWhileBusy(t *testing.T) {
+	repo := gitignoreTemplateFixture(t, "gnt-busy")
+	h := openChangesHarness(t, repo)
+	openGitignoreTemplateThroughMenu(t, h)
+	selectGitignoreTemplate(t, h, "Go")
+
+	h.app.session.busy = true
+	h.app.session.busyLabel = "Busy for test"
+	h.ui.Frame()
+
+	btn, ok := h.ui.AccessByRole(ui.RoleButton, "Add")
+	if !ok {
+		t.Fatal("Add button missing while busy")
+	}
+	if !btn.Disabled {
+		t.Fatal("Add button is enabled while session is busy")
+	}
+	_ = h.ui.Click("Add")
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	if !gitignoreTemplateStateOf(h).open {
+		t.Fatal("clicking disabled Add or pressing Enter closed the dialog while busy")
+	}
+	h.app.session.busy = false
+	h.app.session.busyLabel = ""
+	if h.queue.Drain(t) != 0 {
+		t.Fatal("disabled Add queued a write while busy")
+	}
+	escapeCloses(t, h, func() bool { return !gitignoreTemplateStateOf(h).open })
+}

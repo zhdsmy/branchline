@@ -3,6 +3,7 @@ package git
 import (
 	_ "embed"
 	"strings"
+	"unicode"
 )
 
 // GitignoreTemplate is a named list of patterns for one language, tool or
@@ -34,12 +35,34 @@ func GitignoreTemplates() []GitignoreTemplate {
 	return list
 }
 
+// trimIgnoreLine normalizes one gitignore line for comparison and filtering:
+// leading whitespace, a trailing CR, and unescaped trailing ASCII spaces are
+// removed. A trailing space preceded by an odd number of backslashes is
+// escaped (such as `\ ` or `\\\ `) and stays intact, while one preceded by an
+// even number (such as `\\ `) is unescaped and dropped, matching gitignore(5).
+func trimIgnoreLine(line string) string {
+	line = strings.TrimRight(line, "\r")
+	line = strings.TrimLeftFunc(line, unicode.IsSpace)
+	for len(line) > 0 && line[len(line)-1] == ' ' {
+		bs := 0
+		for i := len(line) - 2; i >= 0 && line[i] == '\\'; i-- {
+			bs++
+		}
+		if bs%2 == 1 {
+			break
+		}
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
 // IgnorePatterns turns the text typed in the sheet, one pattern per line,
-// into the lines to append: blank lines are dropped, comments stay.
+// into the lines to append: blank lines are dropped, comments stay, and
+// escaped trailing spaces survive intact.
 func IgnorePatterns(text string) []string {
 	var lines []string
 	for _, line := range strings.Split(text, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
+		if line = trimIgnoreLine(line); line != "" {
 			lines = append(lines, line)
 		}
 	}
@@ -59,8 +82,11 @@ func (r *Repo) AddToGitignore(text string) (int, error) {
 		return 0, err
 	}
 	have := map[string]bool{}
-	for _, l := range strings.Split(current, "\n") {
-		have[strings.TrimSpace(l)] = true
+	for i, l := range strings.Split(current, "\n") {
+		if i == 0 {
+			l = strings.TrimPrefix(l, "\ufeff")
+		}
+		have[trimIgnoreLine(l)] = true
 	}
 	var add []string
 	for _, l := range IgnorePatterns(text) {
@@ -114,13 +140,25 @@ func IgnoreRules(path string) []IgnoreRule {
 	if path == "" || strings.ContainsAny(path, "\n") {
 		return nil
 	}
-	comps := strings.Split(path, "/")
+	isDir := strings.HasSuffix(path, "/")
+	trimmed := strings.TrimRight(path, "/")
+	if trimmed == "" {
+		return nil
+	}
+	comps := strings.Split(trimmed, "/")
 	escaped := make([]string, len(comps))
 	for i, comp := range comps {
-		// Only the file name itself ends the line it stands on: the spaces
+		// Only a file's own name ends the line it stands on: the spaces
 		// ending it are trailing in the pattern and each one is escaped,
 		// while a folder's spaces end in a slash that already keeps them.
-		escaped[i] = escapeGitignoreComponent(comp, i == len(comps)-1)
+		escaped[i] = escapeGitignoreComponent(comp, !isDir && i == len(comps)-1)
+	}
+	if isDir {
+		rules := make([]IgnoreRule, 0, len(escaped))
+		for i := len(escaped); i > 0; i-- {
+			rules = append(rules, IgnoreRule{Pattern: "/" + strings.Join(escaped[:i], "/") + "/", Kind: "folder"})
+		}
+		return rules
 	}
 	full := "/" + strings.Join(escaped, "/")
 	rules := []IgnoreRule{{Pattern: full, Kind: "file"}}

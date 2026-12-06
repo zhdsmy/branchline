@@ -337,3 +337,53 @@ func TestIgnoreMenuOffersEveryRuleInOrder(t *testing.T) {
 		})
 	}
 }
+
+// An untracked nested repository reports a trailing-slash path like
+// nested/sub.mod/: its Ignore submenu offers one folder rule per directory
+// level without duplicating the nested repository itself and without
+// inventing an extension rule from the folder name.
+func TestIgnoreMenuNestedRepoTrailingSlash(t *testing.T) {
+	repo := gitignoreMenuFixture(t, "ign-nested-repo")
+	nestedDir := filepath.Join(repo.Path(), "nested", "sub.mod")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatalf("mkdir nested repo: %v", err)
+	}
+	runGitCommand(t, nestedDir, "init", "-q", "-b", "main")
+	runGitCommand(t, nestedDir, "config", "user.name", "Test")
+	runGitCommand(t, nestedDir, "config", "user.email", "test@branchline.local")
+	if err := os.WriteFile(filepath.Join(nestedDir, "inner.txt"), []byte("inner\n"), 0o644); err != nil {
+		t.Fatalf("write nested repo file: %v", err)
+	}
+	runGitCommand(t, nestedDir, "add", "inner.txt")
+	runGitCommand(t, nestedDir, "commit", "-q", "-m", "nested init")
+
+	h := openChangesHarness(t, repo)
+	if !h.ui.HasText("Unstaged nested/sub.mod/") {
+		t.Fatalf("nested repository did not appear as trailing-slash untracked row; texts=%q", h.ui.Texts())
+	}
+	if rules := git.IgnoreRules("nested/sub.mod/"); len(rules) != 2 || rules[0].Pattern != "/nested/sub.mod/" || rules[1].Pattern != "/nested/" {
+		t.Fatalf("IgnoreRules(\"nested/sub.mod/\") = %+v, want [/nested/sub.mod/ /nested/]", rules)
+	}
+
+	if err := h.ui.RightClick("Unstaged nested/sub.mod/"); err != nil {
+		t.Fatalf("right-click nested repo row: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	if err := h.ui.ChooseMenuItem("Ignore", "*.mod"); err == nil {
+		t.Fatal("trailing-slash nested repo offered an extension rule *.mod")
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	chooseIgnoreRule(t, h, "Unstaged nested/sub.mod/", "/nested/sub.mod/")
+	if got := string(repoFileBytes(t, repo, ".gitignore")); got != "/nested/sub.mod/\n" {
+		t.Fatalf(".gitignore = %q, want /nested/sub.mod/", got)
+	}
+	h.ui.Frame()
+	if !hasToastAccessNode(h.ui, "Added /nested/sub.mod/ to .gitignore") {
+		t.Fatalf("the added toast is missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Unstaged nested/sub.mod/") {
+		t.Fatalf("the ignored nested repo still lists in Unstaged; texts=%q", h.ui.Texts())
+	}
+	assertGitignoreInWorktreeOnly(t, h)
+}

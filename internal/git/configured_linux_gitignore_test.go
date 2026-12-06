@@ -68,9 +68,9 @@ func TestConfiguredLinuxGitignore(t *testing.T) {
 		t.Fatalf(".gitignore staged on the server: %q", staged)
 	}
 
-	// A name with a bracket and a space: the exact row and the extension
-	// row the rules offer both stand on the server, the lookalike the glob
-	// would catch without the escaping stays free.
+	// A name with a bracket and a space: the exact file rule stands on the
+	// server, while the lookalike the glob would catch without the escaping
+	// stays free.
 	srv.WriteFile(t, workDir, ".gitignore", nil)
 	srv.WriteFile(t, workDir, "a[1] x.log", []byte("x\n"))
 	srv.WriteFile(t, workDir, "a1 x.log", []byte("x\n"))
@@ -78,18 +78,33 @@ func TestConfiguredLinuxGitignore(t *testing.T) {
 	if len(rules) < 2 {
 		t.Fatalf("IgnoreRules of a[1] x.log = %+v, want at least file and extension", rules)
 	}
-	var lines []string
-	for _, rule := range rules {
-		lines = append(lines, rule.Pattern)
-	}
-	if n, err := repo.AddToGitignore(strings.Join(lines, "\n")); err != nil || n != len(rules) {
-		t.Fatalf("AddToGitignore of the bracketed rules: %d, err %v, want %d", n, err, len(rules))
+	if n, err := repo.AddToGitignore(rules[0].Pattern); err != nil || n != 1 {
+		t.Fatalf("AddToGitignore of the bracketed rule: %d, err %v, want 1", n, err)
 	}
 	if !checkRemote("a[1] x.log") {
-		t.Error("the server's check-ignore does not ignore a[1] x.log under its own rules")
+		t.Error("the server's check-ignore does not ignore a[1] x.log under its own rule")
 	}
 	if checkRemote("a1 x.log") {
 		t.Error("the server's check-ignore ignores the unescaped lookalike a1 x.log")
+	}
+
+	// A name ending in a space keeps its escaped trailing space through
+	// AddToGitignore on the server.
+	srv.WriteFile(t, workDir, ".gitignore", nil)
+	srv.WriteFile(t, workDir, "trail.txt ", []byte("x\n"))
+	srv.WriteFile(t, workDir, "trail.txt", []byte("x\n"))
+	trailRules := git.IgnoreRules("trail.txt ")
+	if len(trailRules) < 2 {
+		t.Fatalf("IgnoreRules of trail.txt  = %+v, want file and extension", trailRules)
+	}
+	if n, err := repo.AddToGitignore(trailRules[0].Pattern); err != nil || n != 1 {
+		t.Fatalf("AddToGitignore of trailing-space rule: %d, err %v, want 1", n, err)
+	}
+	if !checkRemote("trail.txt ") {
+		t.Error("the server's check-ignore does not ignore trail.txt  under its escaped rule")
+	}
+	if checkRemote("trail.txt") {
+		t.Error("the server's check-ignore ignores trail.txt under the trailing-space rule")
 	}
 	if staged := srv.RunGit(t, workDir, "diff", "--cached", "--name-only"); strings.Contains(staged, ".gitignore") {
 		t.Fatalf(".gitignore staged on the server after the rules: %q", staged)

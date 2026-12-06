@@ -1,6 +1,8 @@
 package git
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +164,9 @@ func TestAddToGitignorePreservesBytesAndNewlines(t *testing.T) {
 		if got := string(gitignoreBytes(t, dir)); got != want {
 			t.Fatalf(".gitignore = %q, want the BOM untouched %q", got, want)
 		}
+		if n, err := add(t, dir, "*.log\n", false); err != nil || n != 0 {
+			t.Fatalf("duplicate first line after BOM: %d, err %v", n, err)
+		}
 	})
 }
 
@@ -208,4 +213,91 @@ func TestAddToGitignoreNoDuplicatesNeverWrites(t *testing.T) {
 	if got := string(gitignoreBytes(t, dir)); got != "*.log\nbuild/\nuser draft line\nout/\n" {
 		t.Fatalf(".gitignore = %q, the user draft must survive byte for byte", got)
 	}
+
+	// An edit the user already staged for .gitignore stays untouched in the
+	// index when another rule is appended to the working tree.
+	writeFile(t, dir, ".gitignore", "*.log\nbuild/\nstaged-by-user/\n")
+	gitRun(t, dir, "add", ".gitignore")
+	if n, err := r.AddToGitignore("extra/\n"); err != nil || n != 1 {
+		t.Fatalf("add with staged .gitignore: %d, err %v", n, err)
+	}
+	if stagedBody := gitOut(t, dir, "show", ":.gitignore"); stagedBody != "*.log\nbuild/\nstaged-by-user/" {
+		t.Fatalf("staged .gitignore blob changed: %q", stagedBody)
+	}
+	if got := string(gitignoreBytes(t, dir)); got != "*.log\nbuild/\nstaged-by-user/\nextra/\n" {
+		t.Fatalf("working-tree .gitignore = %q", got)
+	}
+}
+
+type failFirstRunExecutor struct {
+	real  Executor
+	calls int
+	err   error
+}
+
+func (e *failFirstRunExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	e.calls++
+	if e.calls == 1 {
+		return nil, e.err
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *failFirstRunExecutor) Describe() string { return e.real.Describe() }
+
+// When reading .gitignore fails, AddToGitignore returns the error and never
+// overwrites the existing file.
+func TestAddToGitignoreReadFailureNeverWrites(t *testing.T) {
+	t.Run("executor read error stops before write", func(t *testing.T) {
+		dir := initRepo(t)
+		const original = "*.log\n"
+		writeFile(t, dir, ".gitignore", original)
+		exec := &failFirstRunExecutor{
+			real: &LocalExecutor{Dir: dir},
+			err:  errors.New("simulated read error"),
+		}
+		r := New(exec)
+		n, err := r.AddToGitignore("out/\n")
+		if err == nil {
+			t.Fatal("AddToGitignore succeeded despite ReadFile failure")
+		}
+		if n != 0 {
+			t.Fatalf("added = %d, want 0", n)
+		}
+		if exec.calls != 1 {
+			t.Fatalf("executor ran %d command(s), want 1 (no write attempt)", exec.calls)
+		}
+		if got := string(gitignoreBytes(t, dir)); got != original {
+			t.Fatalf(".gitignore changed after read failure: %q", got)
+		}
+	})
+
+	t.Run("unreadable file on disk stays untouched", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores chmod 000")
+		}
+		dir := initRepo(t)
+		const original = "*.log\nkeep/\n"
+		writeFile(t, dir, ".gitignore", original)
+		path := filepath.Join(dir, ".gitignore")
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+
+		r := New(&LocalExecutor{Dir: dir})
+		n, err := r.AddToGitignore("out/\n")
+		if err == nil {
+			t.Fatal("AddToGitignore succeeded on unreadable .gitignore")
+		}
+		if n != 0 {
+			t.Fatalf("added = %d, want 0", n)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(gitignoreBytes(t, dir)); got != original {
+			t.Fatalf(".gitignore changed after unreadable failure: %q", got)
+		}
+	})
 }

@@ -15,7 +15,7 @@ import (
 func gitCheckIgnore(t *testing.T, dir, path string) bool {
 	t.Helper()
 	cmd := exec.Command("git", "-C", dir, "check-ignore", "--", path)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null")
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return true
@@ -73,6 +73,10 @@ func TestIgnoreRulesShapes(t *testing.T) {
 		{"#hash.txt", []string{"/#hash.txt", "*.txt"}},
 		{"!bang.txt", []string{"/!bang.txt", "*.txt"}},
 		{"f.x[1", []string{"/f.x\\[1", "*.x\\[1"}},
+		{"foo.", []string{"/foo."}},
+		{"sub/", []string{"/sub/"}},
+		{"dir/sub.git/", []string{"/dir/sub.git/", "/dir/"}},
+		{"a[1] /sub /", []string{"/a\\[1] /sub /", "/a\\[1] /"}},
 	} {
 		got := ignoreRuleTexts(IgnoreRules(tc.path))
 		if len(got) != len(tc.want) {
@@ -93,6 +97,12 @@ func TestIgnoreRulesShapes(t *testing.T) {
 	}
 	if kinds["file"] != 1 || kinds["extension"] != 1 || kinds["folder"] != 2 {
 		t.Fatalf("kinds of src/gen/out.txt = %v, want one file, one extension, two folders", kinds)
+	}
+	if sub := IgnoreRules("sub/"); len(sub) != 1 || sub[0].Kind != "folder" || sub[0].Pattern != "/sub/" {
+		t.Fatalf("IgnoreRules(\"sub/\") = %+v, want one folder rule /sub/", sub)
+	}
+	if got := IgnoreRules("/"); len(got) != 0 {
+		t.Fatalf("IgnoreRules(\"/\") = %q, want none", ignoreRuleTexts(got))
 	}
 
 	// A path with a newline in it cannot be written on one gitignore line,
@@ -349,4 +359,96 @@ func TestIgnoreRulesThroughAddToGitignore(t *testing.T) {
 	if staged := gitOut(t, dir, "diff", "--cached", "--name-only"); strings.Contains(staged, ".gitignore") {
 		t.Fatalf(".gitignore staged through the rule path: %q", staged)
 	}
+
+	// Trailing space rules keep their escaped space through AddToGitignore
+	// and deduplicate identically on LF and CRLF files.
+	t.Run("trailing space", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFileDeep(t, dir, "trail.txt ", "x\n")
+		writeFileDeep(t, dir, "trail.txt", "x\n")
+		r := New(&LocalExecutor{Dir: dir})
+
+		rules := IgnoreRules("trail.txt ")
+		if len(rules) < 2 || rules[0].Pattern != `/trail.txt\ ` {
+			t.Fatalf("IgnoreRules(\"trail.txt \") = %+v", rules)
+		}
+		if n, err := r.AddToGitignore(rules[0].Pattern); err != nil || n != 1 {
+			t.Fatalf("AddToGitignore(%q): %d, err %v", rules[0].Pattern, n, err)
+		}
+		if got := string(gitignoreBytes(t, dir)); got != "/trail.txt\\ \n" {
+			t.Fatalf(".gitignore = %q, want escaped trailing space preserved", got)
+		}
+		if !gitCheckIgnore(t, dir, "trail.txt ") {
+			t.Error(`check-ignore "trail.txt " = false, want true`)
+		}
+		if gitCheckIgnore(t, dir, "trail.txt") {
+			t.Error(`check-ignore "trail.txt" = true, want false`)
+		}
+		if n, err := r.AddToGitignore(rules[0].Pattern); err != nil || n != 0 {
+			t.Fatalf("duplicate trailing-space rule: %d, err %v", n, err)
+		}
+
+		// CRLF file carrying an escaped trailing space deduplicates without rewriting.
+		writeFile(t, dir, ".gitignore", "/trail.txt\\ \r\n")
+		if n, err := r.AddToGitignore(rules[0].Pattern); err != nil || n != 0 {
+			t.Fatalf("duplicate trailing-space rule on CRLF: %d, err %v", n, err)
+		}
+		if got := string(gitignoreBytes(t, dir)); got != "/trail.txt\\ \r\n" {
+			t.Fatalf("CRLF .gitignore = %q, want unchanged", got)
+		}
+	})
+
+	// Backslash parity before trailing spaces: an odd run escapes the space
+	// (back\  -> /back\\\ ), while an even run does not (/even\\   -> /even\\).
+	t.Run("backslash parity before trailing spaces", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFileDeep(t, dir, `back\ `, "x\n")
+		writeFileDeep(t, dir, `back\`, "x\n")
+		r := New(&LocalExecutor{Dir: dir})
+
+		rules := IgnoreRules(`back\ `)
+		if len(rules) != 1 || rules[0].Pattern != `/back\\\ ` {
+			t.Fatalf("IgnoreRules(`back\\ `) = %+v", rules)
+		}
+		if n, err := r.AddToGitignore(rules[0].Pattern); err != nil || n != 1 {
+			t.Fatalf("AddToGitignore(%q): %d, err %v", rules[0].Pattern, n, err)
+		}
+		if !gitCheckIgnore(t, dir, `back\ `) {
+			t.Error(`check-ignore "back\ " = false, want true`)
+		}
+		if gitCheckIgnore(t, dir, `back\`) {
+			t.Error(`check-ignore "back\" = true, want false`)
+		}
+
+		// An unescaped trailing space after an even run of backslashes is trimmed.
+		if n, err := r.AddToGitignore("/even\\\\   \n"); err != nil || n != 1 {
+			t.Fatalf("AddToGitignore even backslashes: %d, err %v", n, err)
+		}
+		if got := string(gitignoreBytes(t, dir)); !strings.HasSuffix(got, "/even\\\\\n") {
+			t.Fatalf(".gitignore = %q, want unescaped trailing spaces after \\\\ stripped", got)
+		}
+		if n, err := r.AddToGitignore("/even\\\\"); err != nil || n != 0 {
+			t.Fatalf("re-add /even\\\\: %d, err %v", n, err)
+		}
+	})
+
+	// Multiple trailing spaces survive AddToGitignore intact.
+	t.Run("multiple trailing spaces", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFileDeep(t, dir, "multi  ", "x\n")
+		writeFileDeep(t, dir, "multi ", "x\n")
+		writeFileDeep(t, dir, "multi", "x\n")
+		r := New(&LocalExecutor{Dir: dir})
+
+		rule := IgnoreRules("multi  ")[0].Pattern
+		if n, err := r.AddToGitignore(rule); err != nil || n != 1 {
+			t.Fatalf("AddToGitignore(%q): %d, err %v", rule, n, err)
+		}
+		if !gitCheckIgnore(t, dir, "multi  ") {
+			t.Error(`check-ignore "multi  " = false, want true`)
+		}
+		if gitCheckIgnore(t, dir, "multi ") || gitCheckIgnore(t, dir, "multi") {
+			t.Error(`check-ignore matched shorter neighbor of "multi  "`)
+		}
+	})
 }
