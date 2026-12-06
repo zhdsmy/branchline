@@ -180,6 +180,7 @@ func screenshotStates() []screenshotState {
 		{name: "custom-command-output", setup: setupScreenshotCustomCommandOutput, crop: screenshotCropDialog},
 		{name: "gitflow-finish-release", setup: setupScreenshotGitFlowFinishRelease, crop: screenshotCropDialog},
 		{name: "statistics", setup: setupScreenshotStatistics, crop: screenshotCropRegion, region: image.Rect(380, 190, 820, 496)},
+		{name: "reflog-dialog", setup: setupScreenshotReflogDialog, crop: screenshotCropRegion, region: image.Rect(282, 278, 918, 472)},
 		{name: "lfs-dialog", setup: setupScreenshotLFSDialog, crop: screenshotCropRegion, region: image.Rect(336, 184, 864, 616)},
 		{name: "lfs-not-installed", setup: setupScreenshotLFSNotInstalled, crop: screenshotCropRegion, region: image.Rect(336, 306, 864, 494)},
 		{name: "update-available", setup: setupScreenshotUpdateAvailable, crop: screenshotCropRegion, region: image.Rect(369, 307, 831, 493)},
