@@ -116,9 +116,9 @@ func openLoggedRepoSettingsHarness(t *testing.T, f *gitRepoFixture) (*testHarnes
 }
 
 // The Repository menu ends with Open in Editor, a separator, the Custom
-// Commands submenu, a separator, Git LFS…, Statistics… and Repository
-// Settings… carrying no shortcut; the item is enabled with a repository
-// open and disabled without one, and its click opens the dialog.
+// Commands submenu, a separator, Reflog…, Git LFS…, Statistics… and
+// Repository Settings… carrying no shortcut; the item is enabled with a
+// repository open and disabled without one, and its click opens the dialog.
 func TestRepoSettingsMenuItemPositionAndEnablement(t *testing.T) {
 	repo := newGitRepo(t, "rps-menu")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -146,9 +146,9 @@ func TestRepoSettingsMenuItemPositionAndEnablement(t *testing.T) {
 	if it.Accelerator != "" {
 		t.Errorf("item accelerator = %q, want none", it.Accelerator)
 	}
-	// The item is the last of the Repository menu: Statistics… and Git
-	// LFS… right before it in the same group, then a separator, the Custom
-	// Commands submenu, another separator and Open in Editor.
+	// The item is the last of the Repository menu: Statistics…, Git LFS…
+	// and Reflog… right before it in the same group, then a separator, the
+	// Custom Commands submenu, another separator and Open in Editor.
 	var repoMenu *mygo.MenuItem
 	for _, top := range rig.menu.Items() {
 		if top.Label == "Repository" {
@@ -159,8 +159,8 @@ func TestRepoSettingsMenuItemPositionAndEnablement(t *testing.T) {
 		t.Fatal("no Repository menu in the menu bar")
 	}
 	items := repoMenu.Submenu
-	if len(items) < 6 {
-		t.Fatalf("Repository menu has %d items, want at least 6", len(items))
+	if len(items) < 7 {
+		t.Fatalf("Repository menu has %d items, want at least 7", len(items))
 	}
 	if items[len(items)-1].ID != menuIDRepoSettings {
 		t.Errorf("last Repository item = %q, want Repository Settings…", items[len(items)-1].ID)
@@ -171,17 +171,20 @@ func TestRepoSettingsMenuItemPositionAndEnablement(t *testing.T) {
 	if items[len(items)-3].ID != menuIDLFS {
 		t.Errorf("the item before Statistics… = %q, want Git LFS…", items[len(items)-3].ID)
 	}
-	if items[len(items)-4].Type != mygo.MenuItemSeparator {
-		t.Errorf("the item before Git LFS… is not a separator: %+v", items[len(items)-4])
+	if items[len(items)-4].ID != menuIDReflog {
+		t.Errorf("the item before Git LFS… = %q, want Reflog…", items[len(items)-4].ID)
 	}
-	if items[len(items)-5].ID != menuIDCustomCommands {
-		t.Errorf("the item before the separator = %q, want Custom Commands", items[len(items)-5].ID)
+	if items[len(items)-5].Type != mygo.MenuItemSeparator {
+		t.Errorf("the item before Reflog… is not a separator: %+v", items[len(items)-5])
 	}
-	if items[len(items)-6].Type != mygo.MenuItemSeparator {
-		t.Errorf("the item before Custom Commands is not a separator: %+v", items[len(items)-6])
+	if items[len(items)-6].ID != menuIDCustomCommands {
+		t.Errorf("the item before the separator = %q, want Custom Commands", items[len(items)-6].ID)
 	}
-	if items[len(items)-7].ID != menuIDOpenInEditor {
-		t.Errorf("the item before that separator = %q, want Open in Editor", items[len(items)-7].ID)
+	if items[len(items)-7].Type != mygo.MenuItemSeparator {
+		t.Errorf("the item before Custom Commands is not a separator: %+v", items[len(items)-7])
+	}
+	if items[len(items)-8].ID != menuIDOpenInEditor {
+		t.Errorf("the item before that separator = %q, want Open in Editor", items[len(items)-8].ID)
 	}
 
 	// With a repository open the item is enabled and its click opens the dialog.

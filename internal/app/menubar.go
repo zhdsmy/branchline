@@ -40,6 +40,7 @@ const (
 	menuIDOpenInTerminal     = "menu.repository.open-in-terminal"
 	menuIDOpenInEditor       = "menu.repository.open-in-editor"
 	menuIDCustomCommands     = "menu.repository.custom-commands"
+	menuIDReflog             = "menu.repository.reflog"
 	menuIDLFS                = "menu.repository.lfs"
 	menuIDStatistics         = "menu.repository.statistics"
 	menuIDRepoSettings       = "menu.repository.settings"
@@ -166,6 +167,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			mygo.Separator(),
 			customCommandsMenuItem(getApp),
 			mygo.Separator(),
+			cmd(menuIDReflog),
 			cmd(menuIDLFS),
 			cmd(menuIDStatistics),
 			cmd(menuIDRepoSettings),

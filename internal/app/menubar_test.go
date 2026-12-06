@@ -180,6 +180,7 @@ var menuBarSpec = []struct {
 		{menuIDOpenInTerminal, "Open in Terminal", "Ctrl+CmdOrCtrl+T"},
 		{menuIDOpenInEditor, "Open in Editor", ""},
 		{menuIDCustomCommands, "Custom Commands", ""},
+		{menuIDReflog, "Reflog…", ""},
 		{menuIDLFS, "Git LFS…", ""},
 		{menuIDStatistics, "Statistics…", ""},
 		{menuIDRepoSettings, "Repository Settings…", ""},

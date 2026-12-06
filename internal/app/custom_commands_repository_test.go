@@ -273,11 +273,11 @@ func TestCustomCommandRepositoryMenuShapeAndOrder(t *testing.T) {
 	if repoMenu[parentIdx-1].Type != mygo.MenuItemSeparator {
 		t.Errorf("the item before Custom Commands is %q, want a separator opening its group", repoMenu[parentIdx-1].Type)
 	}
-	// Git LFS… and Statistics… share the settings group right before
-	// Repository Settings…, so the separator opening the group sits two
-	// items earlier.
-	if repoMenu[settingsIdx-3].Type != mygo.MenuItemSeparator {
-		t.Errorf("the item opening the settings group is %q, want a separator", repoMenu[settingsIdx-3].Type)
+	// Reflog…, Git LFS… and Statistics… share the settings group right
+	// before Repository Settings…, so the separator opening the group sits
+	// three items earlier.
+	if repoMenu[settingsIdx-4].Type != mygo.MenuItemSeparator {
+		t.Errorf("the item opening the settings group is %q, want a separator", repoMenu[settingsIdx-4].Type)
 	}
 	parent := repoMenu[parentIdx]
 	if parent.Label != "Custom Commands" {
