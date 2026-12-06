@@ -131,6 +131,9 @@ func TestMergedBranchesMissingTarget(t *testing.T) {
 	writeFile(t, dir, "a.txt", "one\n")
 	gitRun(t, dir, "add", "a.txt")
 	gitRun(t, dir, "commit", "-q", "-m", "base")
+	writeFile(t, dir, "b.txt", "two\n")
+	gitRun(t, dir, "add", "b.txt")
+	gitRun(t, dir, "commit", "-q", "-m", "second")
 
 	r := New(&LocalExecutor{Dir: dir})
 	if _, err := r.MergedBranches("no-such-branch"); err == nil {
@@ -138,6 +141,13 @@ func TestMergedBranchesMissingTarget(t *testing.T) {
 	}
 	if _, err := r.MergedBranches("  "); err == nil {
 		t.Fatal("MergedBranches(blank) = nil error, want error")
+	}
+	// A name that is no branch but resolves as a revision — the parent of
+	// main — is not a target either: without the exact-ref verification
+	// the scan would answer for it, listing branches merged into a branch
+	// that does not exist.
+	if _, err := r.MergedBranches("main~1"); err == nil {
+		t.Fatal("MergedBranches(main~1) = nil error, want error: main~1 is a revision, not a branch")
 	}
 }
 
