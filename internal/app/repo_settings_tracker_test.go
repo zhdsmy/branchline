@@ -582,19 +582,23 @@ func (e *commitBoxCommandCounter) total() int64 {
 	return template + gpgSign + clone + shared
 }
 
-// drainCommitBoxCommandsSettled drains the UI queue until the counter stops
-// growing: after the drain whose count is unchanged, every read the commits
-// and reloads so far spawned is over. The drain itself is what waits for the
-// workers — the re-read settles only the reads a drained callback started.
+// drainCommitBoxCommandsSettled drains the UI queue until a full drain —
+// including its trailing UI frame — runs no further commit-box-defaults
+// commands. Each h.drain already waits for every worker spawned by drained
+// callbacks; the extra pass also settles any follow-up read scheduled during
+// the rendered frame, and the pass cap ensures a runaway read fails fast
+// instead of hanging until the test timeout.
 func drainCommitBoxCommandsSettled(t *testing.T, h *testHarness, counter *commitBoxCommandCounter) {
 	t.Helper()
-	for {
+	const maxPasses = 16
+	for range maxPasses {
 		before := counter.total()
 		h.drain()
 		if counter.total() == before {
 			return
 		}
 	}
+	t.Fatalf("commit-box-defaults commands did not settle after %d drains (total=%d)", maxPasses, counter.total())
 }
 
 // installCommitBoxCommandCounter wires counter into the harness as the
