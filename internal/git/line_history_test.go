@@ -530,10 +530,9 @@ func TestLineHistoryCancel(t *testing.T) {
 // must not see its read die at the quick timeout.
 func TestLineHistorySlowTimeout(t *testing.T) {
 	ex := newCaptureExecutor()
-	if _, err := New(ex).LineHistory("code.txt", 1, 2, "HEAD", 0); err == nil {
-		// An empty output parses to no commits without error; either outcome
-		// is fine here — the timeout is what is measured.
-	}
+	// An empty output parses to no commits without error; either outcome is
+	// fine here — the timeout is what is measured.
+	_, _ = New(ex).LineHistory("code.txt", 1, 2, "HEAD", 0)
 	const slowFloor = 9 * time.Minute
 	if got := timeoutOfFirst(t, ex); got <= slowFloor || got > slow {
 		t.Errorf("LineHistory timeout = %s, want over %s and at most %s", got.Round(time.Second), slowFloor, slow)

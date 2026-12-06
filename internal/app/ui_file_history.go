@@ -181,8 +181,7 @@ func (a *app) fileInspectorModeEntered() {
 		// Data already loaded stays: switching back finds it without a read,
 		// but the shared diff panel must show this mode's chosen patch again
 		// rather than whatever the mode switched away to loaded into it.
-		if st.lines.commits != nil && len(st.lines.commits) > 0 &&
-			st.lines.sel >= 0 && st.lines.sel < len(st.lines.commits) {
+		if len(st.lines.commits) > 0 && st.lines.sel >= 0 && st.lines.sel < len(st.lines.commits) {
 			a.loadLineHistoryDiff(st.lines.commits[st.lines.sel])
 		}
 	default:
