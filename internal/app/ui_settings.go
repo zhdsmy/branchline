@@ -489,12 +489,12 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		ui.Field(c, "Automatic Refresh", func() {
 			ui.Checkbox(c, &s.refreshAuto, "Refresh repository status automatically").Label("Refresh repository status automatically")
 		}).Error(s.errs["refreshAuto"])
-		ui.Field(c, "Updates", func() {
-			ui.Checkbox(c, &s.updateAuto, "Check for updates automatically").Label("Check for updates automatically")
-		}).Error(s.errs["updateAuto"])
 		ui.Field(c, "Refresh Interval", func() {
 			ui.TextInput(c.Key("refresh-interval"), &s.refreshInterval).Width(72).Label("Refresh interval (seconds)").Disabled(!s.refreshAuto)
 		}).Error(s.errs["refreshInterval"])
+		ui.Field(c, "Updates", func() {
+			ui.Checkbox(c, &s.updateAuto, "Check for updates automatically").Label("Check for updates automatically")
+		}).Error(s.errs["updateAuto"])
 		ui.Field(c, "Terminal", func() {
 			ui.Select(c.Key("terminal"), &s.terminal, terminalOptionValues()).Label("Terminal")
 		}).Error(s.errs["terminal"])

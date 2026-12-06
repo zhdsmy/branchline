@@ -301,6 +301,20 @@ func TestLatestResponseSizeLimit(t *testing.T) {
 	if !strings.Contains(err.Error(), "2 MiB") {
 		t.Fatalf("error %q does not name the size limit", err)
 	}
+
+	// A valid document padded to exactly 2 MiB parses cleanly.
+	base := releasesJSON(t, []map[string]any{
+		releaseEntry("v0.3.0", "https://github.com/zhdsmy/branchline/releases/tag/v0.3.0", false, false),
+	})
+	exact := base[:len(base)-1] + strings.Repeat(" ", (2<<20)-len(base)) + "]"
+	rsExact := newReleasesServer(t, http.StatusOK, exact)
+	rel, err = Latest(context.Background(), rsExact.url(), "0.2.0-alpha.4")
+	if err != nil {
+		t.Fatalf("a response at exactly 2 MiB failed: %v", err)
+	}
+	if rel == nil || rel.Version.String() != "0.3.0" {
+		t.Fatalf("exact-limit release = %+v, want 0.3.0", rel)
+	}
 }
 
 // A document that is not the JSON array of the API is a failure, not a
@@ -311,6 +325,7 @@ func TestLatestMalformedJSONFails(t *testing.T) {
 		"an object":  `{"tag_name":"v0.3.0"}`,
 		"truncated":  `[{"tag_name":"v0.3.0"`,
 		"wrong type": `42`,
+		"null":       `null`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			rs := newReleasesServer(t, http.StatusOK, body)

@@ -285,7 +285,7 @@ func TestUpdateCheckMenuDisabledWhileChecking(t *testing.T) {
 	rig := installMenuBar(h)
 	blockingUpdateFetch(h)
 
-	h.app.startUpdateCheck()
+	updateCheckTick(h.app)
 	h.ui.Frame()
 	h.ui.Frame()
 	if it := menuItem(t, rig, menuIDCheckForUpdates); it.IsEnabled() {
@@ -303,7 +303,8 @@ func TestUpdateCheckMenuDisabledWhileChecking(t *testing.T) {
 }
 
 // The menu item is managed by the dialog gate, not exempt: with a dialog of
-// the window open its click is refused exactly as the other managed items.
+// the window open it is disabled and its click is refused exactly as the
+// other managed items.
 func TestUpdateCheckMenuGatedByDialogs(t *testing.T) {
 	repo := newGitRepo(t, "update-gate")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -320,6 +321,9 @@ func TestUpdateCheckMenuGatedByDialogs(t *testing.T) {
 	if !h.app.dialogOpen {
 		t.Fatal("fixture: the New Repository dialog does not count as an open dialog")
 	}
+	if it := menuItem(t, rig, menuIDCheckForUpdates); it.IsEnabled() {
+		t.Fatal("Check for Updates… is still enabled while another dialog is open")
+	}
 	clickMenuItem(t, rig, menuIDCheckForUpdates)
 	h.ui.Frame()
 	st := updateCheckStateOf(h.app)
@@ -329,6 +333,6 @@ func TestUpdateCheckMenuGatedByDialogs(t *testing.T) {
 	if st.checking {
 		t.Fatal("the gated click started a check")
 	}
-	h.app.closeNewRepoDialog(h.app.newRepoUI())
+	mustClick(t, h, "Cancel")
 	h.ui.Frame()
 }

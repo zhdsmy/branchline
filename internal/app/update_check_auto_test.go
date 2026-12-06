@@ -2,6 +2,7 @@ package app
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -242,8 +243,8 @@ func TestUpdateCheckAutoDefersBehindOpenDialogs(t *testing.T) {
 		t.Fatal("the prompt text is visible while the other dialog is open")
 	}
 
-	// The other dialog closes: the prompt takes its place.
-	h.app.closeNewRepoDialog(h.app.newRepoUI())
+	// The other dialog closes through its real Cancel button: the prompt takes its place.
+	mustClick(t, h, "Cancel")
 	h.ui.Frame()
 	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
 		t.Fatalf("the deferred prompt did not show after the dialog closed; texts=%q", h.ui.Texts())
@@ -340,5 +341,55 @@ func TestUpdateCheckAutoDefaultsOnForOldStores(t *testing.T) {
 	h.drain()
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("the first tick of a fresh store sent %d requests, want 1", got)
+	}
+}
+
+// Leaving a manual check's result dialog open across a day boundary does not
+// let the next automatic check overwrite it: the open dialog stays intact,
+// and the newer release prompts only after the user closes it.
+func TestUpdateCheckAutoDoesNotOverwriteOpenManualDialog(t *testing.T) {
+	var body atomic.Value
+	body.Store(`[{"tag_name":"v0.2.0-alpha.4","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v0.2.0-alpha.4","draft":false,"prerelease":true}]`)
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	t.Cleanup(srv.Close)
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	installUpdateFetch(h, srv.URL)
+	now := pinUpdateClock(h, updateCheckT0)
+
+	clickMenuItem(t, rig, menuIDCheckForUpdates)
+	h.drain()
+	if !h.ui.HasText("Branchline 0.2.0-alpha.4 is the latest version.") {
+		t.Fatalf("fixture: manual latest dialog missing; texts=%q", h.ui.Texts())
+	}
+
+	// A day passes with the manual dialog still open, and a newer release is
+	// published; the automatic tick completes silently without replacing it.
+	body.Store(alpha10ReleaseJSON)
+	*now = now.Add(25 * time.Hour)
+	updateCheckTick(h.app)
+	h.drain()
+	h.ui.Frame()
+	if got := hits.Load(); got != 2 {
+		t.Fatalf("server saw %d requests, want 2", got)
+	}
+	if !h.ui.HasText("Branchline 0.2.0-alpha.4 is the latest version.") {
+		t.Fatalf("automatic check overwrote open manual dialog; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+		t.Fatalf("automatic prompt replaced open manual dialog; texts=%q", h.ui.Texts())
+	}
+
+	// Dismissing the manual dialog lets the pending newer release prompt.
+	mustClick(t, h, "OK")
+	h.ui.Frame()
+	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+		t.Fatalf("pending automatic prompt did not appear after closing manual dialog; texts=%q", h.ui.Texts())
 	}
 }
