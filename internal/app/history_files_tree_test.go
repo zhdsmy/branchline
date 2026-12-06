@@ -621,3 +621,138 @@ func TestHistoryAllFilesRepoSwitchResets(t *testing.T) {
 		t.Fatal("pack/one.txt shows although pack is collapsed again")
 	}
 }
+
+// Entering comparison or multi-select mode and returning to a single commit
+// preserves the All Files view choice and the folder expansion set while
+// clearing the selected file path.
+func TestHistoryAllFilesModeRoundTripPreservesExpansion(t *testing.T) {
+	repo, one, two := historyFilesFixture(t, "hfiles-mode-rt")
+	base := strings.TrimSpace(repo.Git("rev-parse", one+"~1"))
+	h := openHistoryFilesCommit(t, repo, one, "files commit one")
+	clickHistoryFilesView(t, h, "All Files")
+	h.drain()
+
+	mustClick(t, h, "Folder pack")
+	h.ui.Frame()
+	mustClick(t, h, fileRowLabel("root.txt"))
+	h.drain()
+
+	// Enter two-commit comparison mode and return to the second commit.
+	cmdClickCommitRow(t, h, two, "files commit two")
+	h.ui.Frame()
+	h.drain()
+	if h.app.historyView.mode != historyCompare {
+		t.Fatalf("mode = %d after Cmd-click, want historyCompare", h.app.historyView.mode)
+	}
+	clickCommitRow(t, h, two, "files commit two")
+	h.drain()
+	if h.app.historyView.filesView.view != historyFilesAllView {
+		t.Fatal("All Files view choice did not survive compare round trip")
+	}
+	info, ok := historyFolderRowShown(h, "Folder pack")
+	if !ok || !info.Expanded {
+		t.Fatalf("Folder pack after compare round trip = %+v (found=%v), want expanded", info, ok)
+	}
+	if !historyFileRowShown(h, "pack/three.txt") {
+		t.Fatalf("pack/three.txt missing inside expanded pack after compare round trip; texts=%q", h.ui.Texts())
+	}
+	if h.app.historyView.filesView.selFile != "" {
+		t.Fatalf("selFile = %q after compare round trip, want cleared", h.app.historyView.filesView.selFile)
+	}
+	if !h.ui.HasText("Select a file to view its contents") {
+		t.Fatalf("content placeholder missing after compare round trip; texts=%q", h.ui.Texts())
+	}
+
+	// Enter three-commit multi-select mode and return to the first commit.
+	cmdClickCommitRow(t, h, one, "files commit one")
+	h.ui.Frame()
+	cmdClickCommitRow(t, h, base, "base commit")
+	h.ui.Frame()
+	h.drain()
+	if h.app.historyView.mode != historyMultiSelect {
+		t.Fatalf("mode = %d after selecting three commits, want historyMultiSelect", h.app.historyView.mode)
+	}
+	clickCommitRow(t, h, one, "files commit one")
+	h.drain()
+	info, ok = historyFolderRowShown(h, "Folder pack")
+	if !ok || !info.Expanded {
+		t.Fatalf("Folder pack after multi-select round trip = %+v (found=%v), want expanded", info, ok)
+	}
+	if !historyFileRowShown(h, "pack/two.txt") {
+		t.Fatalf("pack/two.txt missing inside expanded pack after multi-select round trip; texts=%q", h.ui.Texts())
+	}
+}
+
+// Leaving single-commit mode for comparison while a tree read is in flight
+// cancels and discards the late tree so returning to single-commit mode never
+// surfaces rows from the earlier commit.
+func TestHistoryAllFilesLateTreeDiscardedAcrossCompareRoundTrip(t *testing.T) {
+	repo := newGitRepo(t, "hfiles-cmp-late")
+	repo.CommitFile("base.txt", "base\n", "base commit")
+	one := historyTreeCommit(repo, "cmp late one", map[string]string{"only-in-one.txt": "one\n"})
+	repo.Git("rm", "-q", "only-in-one.txt")
+	repo.WriteFile("only-in-two.txt", "two\n")
+	repo.Git("add", "--", "only-in-two.txt")
+	repo.Git("commit", "-m", "cmp late two")
+	two := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, one, "cmp late one")
+	h.drain()
+
+	gate := installLsTreeGate(t, h)
+	clickHistoryFilesView(t, h, "All Files")
+	h.ui.Frame()
+	waitLsTreeEntered(t, gate.entered, "the first commit's tree read to reach the executor")
+
+	// Enter comparison mode while the tree read is blocked in flight, then
+	// release and drain before returning to the second commit.
+	cmdClickCommitRow(t, h, two, "cmp late two")
+	h.ui.Frame()
+	if h.app.historyView.mode != historyCompare {
+		t.Fatalf("mode = %d, want historyCompare", h.app.historyView.mode)
+	}
+	gate.unblock()
+	h.drain()
+
+	// Returning to the second commit must never show the first commit's rows,
+	// even on the immediate frame before the second commit's tree completes.
+	clickCommitRow(t, h, two, "cmp late two")
+	if historyFileRowShown(h, "only-in-one.txt") {
+		t.Fatalf("stale tree of the first commit surfaced after compare round trip; texts=%q", h.ui.Texts())
+	}
+	h.drain()
+	if historyFileRowShown(h, "only-in-one.txt") {
+		t.Fatalf("stale tree of the first commit survived after drain; texts=%q", h.ui.Texts())
+	}
+	if !historyFileRowShown(h, "only-in-two.txt") {
+		t.Fatalf("second commit's tree missing after compare round trip; texts=%q", h.ui.Texts())
+	}
+}
+
+// An empty-tree commit displays "No files" in All Files, and deselecting every
+// commit leaves the tree pane quiet rather than showing a stuck loading label.
+func TestHistoryAllFilesEmptyTreeAndNoSelection(t *testing.T) {
+	repo := newGitRepo(t, "hfiles-empty-tree")
+	repo.Git("commit", "--allow-empty", "-m", "empty root")
+	emptyHash := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := openHistoryFilesCommit(t, repo, emptyHash, "empty root")
+	clickHistoryFilesView(t, h, "All Files")
+	h.drain()
+	if !h.ui.HasText("No files") {
+		t.Fatalf("empty-tree placeholder missing; texts=%q", h.ui.Texts())
+	}
+
+	// Cmd-click the sole selected commit to deselect it: no commit is chosen,
+	// so the tree pane must not claim it is loading files.
+	cmdClickCommitRow(t, h, emptyHash, "empty root")
+	h.ui.Frame()
+	if h.app.historyView.mode != historyNoSelection {
+		t.Fatalf("mode = %d after deselecting sole commit, want historyNoSelection", h.app.historyView.mode)
+	}
+	if h.ui.HasText("Loading files…") {
+		t.Fatalf("Loading files… shown with no commit selected; texts=%q", h.ui.Texts())
+	}
+}

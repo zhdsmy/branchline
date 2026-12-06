@@ -214,3 +214,58 @@ func TestHistoryAllFilesFolderRowMenuOnlyCopyPath(t *testing.T) {
 		t.Fatalf("clipboard = %q, want docs", got)
 	}
 }
+
+// Choosing Copy Path on a file or folder row flushes onto the fake clipboard
+// inside the menu-choice frame itself, so immediately leaving History for
+// another page never drops the path and returning never overwrites a newer
+// clipboard value.
+func TestHistoryAllFilesCopyPathImmediatePageSwitch(t *testing.T) {
+	repo, head, _ := historyFilesMenuFixture(t, "hfiles-menu-leave")
+	h := openAllFilesAtCommit(t, repo, head, "menu fixture")
+
+	mustClick(t, h, "Folder docs")
+	h.ui.Frame()
+
+	// File row: Copy Path followed immediately by leaving History (no extra
+	// Frame call between ChooseMenuItem and clicking Local Changes).
+	h.ui.SetClipboard("")
+	if err := h.ui.RightClick(fileRowLabel("docs/guide.txt")); err != nil {
+		t.Fatalf("right-click nested file row: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Copy Path"); err != nil {
+		t.Fatalf("choose Copy Path of nested file: %v", err)
+	}
+	mustClick(t, h, "Changes")
+	h.ui.Frame()
+	if h.app.route.page != pageChanges {
+		t.Fatalf("page = %v after clicking sidebar Changes, want pageChanges", h.app.route.page)
+	}
+	if got := h.ui.Clipboard(); got != "docs/guide.txt" {
+		t.Fatalf("clipboard after immediate page switch = %q, want docs/guide.txt", got)
+	}
+
+	// Returning to History must not replay an old buffered clipboard write.
+	h.ui.SetClipboard("newer-clipboard")
+	mustClick(t, h, "History")
+	h.ui.Frame()
+	if got := h.ui.Clipboard(); got != "newer-clipboard" {
+		t.Fatalf("clipboard overwritten on return to History: got %q, want newer-clipboard", got)
+	}
+
+	// Folder row: same immediate leave after Copy Path.
+	h.ui.SetClipboard("")
+	if err := h.ui.RightClick("Folder docs"); err != nil {
+		t.Fatalf("right-click folder row: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Copy Path"); err != nil {
+		t.Fatalf("choose Copy Path of folder row: %v", err)
+	}
+	mustClick(t, h, "Changes")
+	h.ui.Frame()
+	if h.app.route.page != pageChanges {
+		t.Fatalf("page = %v after clicking sidebar Changes, want pageChanges", h.app.route.page)
+	}
+	if got := h.ui.Clipboard(); got != "docs" {
+		t.Fatalf("folder clipboard after immediate page switch = %q, want docs", got)
+	}
+}

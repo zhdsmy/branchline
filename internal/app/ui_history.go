@@ -611,7 +611,7 @@ func (a *app) historyDetailPane(c *ui.Context, p palette) {
 		// Outside the single-commit view the all-files state belongs to no
 		// commit: dropping it here means a comparison round trip can never
 		// surface one commit's tree under another.
-		hv.filesView.resetForModeChange()
+		a.resetHistoryFilesForModeChange()
 	}
 	// The clipboard flush precedes the pane body so a Copy Path choice of
 	// the all-files rows lands on the clipboard in the frame after the

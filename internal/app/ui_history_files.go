@@ -311,6 +311,23 @@ func (st *historyFilesView) resetForModeChange() {
 	st.selFile = ""
 }
 
+// resetHistoryFilesForModeChange cancels any in-flight all-files reads and
+// clears their transient state when the detail pane is outside single-commit
+// mode. Once cleared it is a no-op so steady frames in comparison, multi-select
+// or empty-selection modes do no work and never repeatedly cancel reads.
+func (a *app) resetHistoryFilesForModeChange() {
+	st := &a.historyView.filesView
+	if st.commit == "" && st.treeCommit == "" && st.treeReqCommit == "" &&
+		st.treeIndex == nil && !st.treeLoading && st.treeErr == nil &&
+		st.selFile == "" && st.contentPath == "" && st.contentCommit == "" &&
+		!st.contentLoading && st.contentErr == nil && st.focusFolder == "" {
+		return
+	}
+	a.session.cancelRead(historyFilesTreeScope)
+	a.session.cancelRead(historyFilesContentScope)
+	st.resetForModeChange()
+}
+
 // historyFilesCommitChanged tells the all-files state the selection moved to
 // commit hash: the tree and content of the commit before leave, while the
 // expansion set and the selected file's path stay — the new tree's arrival
@@ -397,9 +414,11 @@ func (a *app) selectHistoryFilesEntry(entry git.TreeEntry) {
 	st.clearContent()
 	switch {
 	case entry.Mode == "160000":
+		a.session.cancelRead(historyFilesContentScope)
 		st.contentKind = historyContentSubmodule
 		st.contentPath, st.contentCommit = path, commit
 	case entry.Size > defaultMaxDiffBytes:
+		a.session.cancelRead(historyFilesContentScope)
 		st.contentKind = historyContentTooLarge
 		st.contentPath, st.contentCommit = path, commit
 	default:
@@ -504,6 +523,8 @@ func (a *app) historyAllFilesTree(c *ui.Context, p palette) {
 		a.startHistoryFilesTreeRead(hv.sel)
 	}
 	switch {
+	case hv.sel == "":
+		// Nothing selected; the info section above reports the empty state.
 	case st.treeErr != nil:
 		ui.Column(c.Key("history-files-tree-error")).Padding(8, 14).Gap(4).FillWidth().Shrink(0).Children(func() {
 			ui.Text(c, "Could not list files: "+git.RedactText(st.treeErr.Error())).FontSize(11.5).TextColor(p.danger)

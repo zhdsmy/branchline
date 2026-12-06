@@ -414,3 +414,46 @@ func TestHistoryAllFilesContentLateReadDiscardedOnCommitSwitch(t *testing.T) {
 		t.Fatalf("the first commit's content missing; texts=%q", texts)
 	}
 }
+
+// Leaving single-commit mode for comparison while a file content read is in
+// flight cancels and discards the late content so returning to single-commit
+// mode never resurfaces lines from before the mode switch.
+func TestHistoryAllFilesLateContentDiscardedAcrossCompareRoundTrip(t *testing.T) {
+	repo := newGitRepo(t, "hfiles-content-cmprt")
+	repo.WriteFile("shared.txt", "version one unique line\n")
+	repo.Git("add", "--", "shared.txt")
+	repo.Git("commit", "-m", "shared one")
+	one := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	repo.WriteFile("shared.txt", "version two unique line\n")
+	repo.Git("add", "--", "shared.txt")
+	repo.Git("commit", "-m", "shared two")
+	two := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := openAllFilesAtCommit(t, repo, two, "shared two")
+	gate := installBlobGate(t, h)
+
+	mustClick(t, h, fileRowLabel("shared.txt"))
+	h.ui.Frame()
+	waitLsTreeEntered(t, gate.entered, "the content read to reach the executor")
+
+	// Enter comparison mode while the blob read is blocked in flight.
+	cmdClickCommitRow(t, h, one, "shared one")
+	h.ui.Frame()
+	if h.app.historyView.mode != historyCompare {
+		t.Fatalf("mode = %d, want historyCompare", h.app.historyView.mode)
+	}
+	gate.unblock()
+	h.drain()
+
+	// Returning to the second commit shows the unselected placeholder, never
+	// the canceled read's content.
+	clickCommitRow(t, h, two, "shared two")
+	h.drain()
+	texts := historyContentTexts(h)
+	if strings.Contains(texts, "version two unique line") {
+		t.Fatalf("late content resurfaced after compare round trip; texts=%q", texts)
+	}
+	if !h.ui.HasText("Select a file to view its contents") {
+		t.Fatalf("unselected placeholder missing after compare round trip; texts=%q", texts)
+	}
+}
