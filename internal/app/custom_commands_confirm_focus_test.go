@@ -59,8 +59,10 @@ func TestCustomCommandConfirmFocusEnterSpaceCancel(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	// Enter at open is the focused cancel's click.
+	// Enter at open is the focused cancel's click, and Run carries the
+	// destructive danger fill.
 	openCustomCommandConfirm(t, h)
+	assertDestructiveFill(t, h.ui, "Run")
 	requireCancelFocused(t, h)
 
 	h.ui.Key(0, ui.KeyEnter)
