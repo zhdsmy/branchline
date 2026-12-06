@@ -7,14 +7,18 @@ FROM ubuntu:20.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 
+# The git-lfs package sets up its filters system-wide; the build removes them
+# so the image starts with Git LFS installed but not set up.
 RUN apt-get update -qq && \
     apt-get install -y -qq --no-install-recommends \
         ca-certificates \
         git \
+        git-lfs \
         iproute2 \
         iptables \
         openssh-server && \
     rm -rf /var/lib/apt/lists/* && \
+    (git config --system --remove-section filter.lfs 2>/dev/null || true) && \
     mkdir -p /run/sshd /root/.ssh && \
     chmod 700 /root/.ssh && \
     rm -f /etc/ssh/ssh_host_* && \

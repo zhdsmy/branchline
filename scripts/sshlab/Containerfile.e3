@@ -6,12 +6,16 @@
 # when the installed OpenSSH supports it (>= 9.8); the runtime startup uses `-E /tmp/sshd.log`.
 FROM alpine:latest
 
+# The git-lfs package sets up its filters system-wide; the build removes them
+# so the image starts with Git LFS installed but not set up.
 RUN apk add --no-cache \
         ca-certificates \
         git \
+        git-lfs \
         iproute2 \
         iptables \
         openssh && \
+    (git config --system --remove-section filter.lfs 2>/dev/null || true) && \
     sed -i 's/^root:!:/root:*:/' /etc/shadow && \
     mkdir -p /run/sshd /root/.ssh && \
     chmod 700 /root/.ssh && \

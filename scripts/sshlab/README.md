@@ -8,9 +8,11 @@ sshlab manages disposable local containers only. The scripts hard-refuse any tar
 
 | Env | Base Image | Git & Userland | Default Container (`BRANCHLINE_SSHLAB_PREFIX=bl-sshlab`) | Matrix Name (`BRANCHLINE_SSHLAB_PREFIX=bl-lab BRANCHLINE_SSHLAB_MATRIX_NAMES=1`) | Purpose |
 | --- | --- | --- | --- | --- | --- |
-| `e1` | `ubuntu:24.04` | Git 2.43 + GNU coreutils + OpenSSH 9.6 | `bl-sshlab-e1` | `bl-lab-ubuntu24` | Primary Linux target for dynamically discovered `TestConfiguredLinux*` tests |
-| `e2` | `ubuntu:20.04` | Git 2.25 + GNU coreutils + OpenSSH 8.2 | `bl-sshlab-e2` | `bl-lab-ubuntu20` | Minimum Git version compatibility (Git 2.25) |
-| `e3` | `alpine:latest` | BusyBox `sh`/`stat`/`sha256sum` + Git + OpenSSH | `bl-sshlab-e3` | `bl-lab-alpine` | Non-GNU userland (`BusyBox`); verifies POSIX shell & non-GNU tool paths |
+| `e1` | `ubuntu:24.04` | Git 2.43 + Git LFS + GNU coreutils + OpenSSH 9.6 | `bl-sshlab-e1` | `bl-lab-ubuntu24` | Primary Linux target for dynamically discovered `TestConfiguredLinux*` tests |
+| `e2` | `ubuntu:20.04` | Git 2.25 + Git LFS + GNU coreutils + OpenSSH 8.2 | `bl-sshlab-e2` | `bl-lab-ubuntu20` | Minimum Git version compatibility (Git 2.25) |
+| `e3` | `alpine:latest` | BusyBox `sh`/`stat`/`sha256sum` + Git + Git LFS + OpenSSH | `bl-sshlab-e3` | `bl-lab-alpine` | Non-GNU userland (`BusyBox`); verifies POSIX shell & non-GNU tool paths |
+
+Git LFS is installed but not set up in every image: the build removes the `filter.lfs` section the package writes to the system Git configuration, so tests start from the not-set-up state.
 
 > **Concurrency limit**: At most **2** containers with the active prefix (`bl-sshlab-*` by default) may run simultaneously (`BRANCHLINE_SSHLAB_MAX_CONTAINERS=2`). `up.sh` enforces this limit and never touches containers outside its prefix. The scripts never invoke `docker system`, `docker context`, `docker volume`, or any `prune` command; unrelated containers and images on the host are never touched.
 
