@@ -20,7 +20,7 @@ func failFirstDiffCommand(args []string) bool {
 func TestDiffLinesReadFailureDiscardHunk(t *testing.T) {
 	repo := twoChangeFixture(t, "dlrf-hunk")
 
-	h, cmdLog := openLoggedChangesHarness(t, repo)
+	h, rec := openRecordingChangesHarness(t, repo)
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 
@@ -38,7 +38,7 @@ func TestDiffLinesReadFailureDiscardHunk(t *testing.T) {
 	wantIndex := indexContent(t, repo, "a.txt")
 	wantStatus := repo.Git("status", "--porcelain")
 	wantCached := repo.Git("diff", "--cached")
-	appliesBefore := countGitApplies(cmdLog)
+	appliesBefore := countGitApplies(rec)
 
 	mustClick(t, h, "Confirm Discard")
 	h.drain()
@@ -50,7 +50,7 @@ func TestDiffLinesReadFailureDiscardHunk(t *testing.T) {
 	if !h.ui.HasText("injected diff read failure") {
 		t.Fatalf("read failure not visible in the page; texts=%q", h.ui.Texts())
 	}
-	if got := countGitApplies(cmdLog); got != appliesBefore {
+	if got := countGitApplies(rec); got != appliesBefore {
 		t.Fatalf("git apply ran despite the failed diff read: %d applies before, %d after", appliesBefore, got)
 	}
 	if got := readWorktreeFile(t, repo, "a.txt"); got != wantTree {
@@ -75,7 +75,7 @@ func TestDiffLinesReadFailureDiscardLines(t *testing.T) {
 	repo.CommitFile("a.txt", linesText("one", "two", "three", "four", "five", "six", "seven"), "initial")
 	repo.WriteFile("a.txt", linesText("one", "two", "THREE", "four-NEW", "five", "six", "seven"))
 
-	h, cmdLog := openLoggedChangesHarness(t, repo)
+	h, rec := openRecordingChangesHarness(t, repo)
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 
@@ -94,7 +94,7 @@ func TestDiffLinesReadFailureDiscardLines(t *testing.T) {
 	wantIndex := indexContent(t, repo, "a.txt")
 	wantStatus := repo.Git("status", "--porcelain")
 	wantCached := repo.Git("diff", "--cached")
-	appliesBefore := countGitApplies(cmdLog)
+	appliesBefore := countGitApplies(rec)
 
 	mustClick(t, h, "Confirm Discard")
 	h.drain()
@@ -106,7 +106,7 @@ func TestDiffLinesReadFailureDiscardLines(t *testing.T) {
 	if !h.ui.HasText("injected diff read failure") {
 		t.Fatalf("read failure not visible in the page; texts=%q", h.ui.Texts())
 	}
-	if got := countGitApplies(cmdLog); got != appliesBefore {
+	if got := countGitApplies(rec); got != appliesBefore {
 		t.Fatalf("git apply ran despite the failed diff read: %d applies before, %d after", appliesBefore, got)
 	}
 	if got := readWorktreeFile(t, repo, "a.txt"); got != wantTree {

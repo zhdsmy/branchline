@@ -43,6 +43,22 @@ func newLoggedApp(t *testing.T, initial ...store.Repo) (*testHarness, *git.Comma
 	return h, cmdLog
 }
 
+// newRecordedPushApp creates a test app with sync cleanup and an
+// executor-level record of every git invocation, for the tests whose own
+// reads overflow a command log past its record cap: the record counts what a
+// log could not hold, and the no-push assertions of these flows read it. It
+// is separate from newLoggedApp because the executor wrapper hides the
+// concrete executor types the askpass binding switches on, and the
+// encrypted-key flow needs that binding intact.
+func newRecordedPushApp(t *testing.T, initial ...store.Repo) (*testHarness, *commandRecorder) {
+	t.Helper()
+	rec := &commandRecorder{}
+	h := newTestApp(t, initial...)
+	closeSync(t, h)
+	h.app.openRepoFn = recordingOpenRepoFn(h, rec)
+	return h, rec
+}
+
 // requireNoGitPush asserts no git push ran through the repository the app opened.
 func requireNoGitPush(t *testing.T, l *git.CommandLog) {
 	t.Helper()
@@ -54,9 +70,25 @@ func requireNoGitPush(t *testing.T, l *git.CommandLog) {
 	}
 }
 
-// requirePushValidationError asserts the toolbar shows wantMsg (and never
-// forbidMsg), the session is not busy, and no git push ran.
-func requirePushValidationError(t *testing.T, h *testHarness, l *git.CommandLog, wantMsg, forbidMsg string) {
+// requireNoRecordedGitPush asserts no git push invocation reached the
+// executors at all. Unlike the command log the executor-level record has no
+// capacity to fill, so the check stays exact however many commands the test
+// runs — the only sound shape once the test itself overflows the log.
+func requireNoRecordedGitPush(t *testing.T, rec *commandRecorder) {
+	t.Helper()
+	if n := rec.countInvocations(func(args []string) bool {
+		return gitSubcommandIs(args, "push")
+	}); n != 0 {
+		t.Fatalf("git push ran unexpectedly: %d invocation(s) in the executor record", n)
+	}
+}
+
+// requirePushValidationMessage asserts the toolbar shows wantMsg (and never
+// forbidMsg) and the session is not busy. Whether no git push ran is the
+// caller's separate assertion because the sound mechanism depends on the
+// test: the command log where it stays under its record cap, the executor
+// record where it does not.
+func requirePushValidationMessage(t *testing.T, h *testHarness, wantMsg, forbidMsg string) {
 	t.Helper()
 	h.ui.Frame()
 	if !h.ui.HasText(wantMsg) {
@@ -68,7 +100,6 @@ func requirePushValidationError(t *testing.T, h *testHarness, l *git.CommandLog,
 	if h.app.session.Busy() {
 		t.Fatal("session busy for a push that should not have started")
 	}
-	requireNoGitPush(t, l)
 }
 
 // dismissToolbarError clicks Dismiss Error and asserts the strip is gone.
@@ -85,13 +116,17 @@ func dismissToolbarError(t *testing.T, h *testHarness) {
 
 // runEmptyRepoNoRemoteFlow verifies the unborn-branch Push validation and
 // recovery flow on an already-opened empty repository with an untracked
-// hello.txt and no remote.
-func runEmptyRepoNoRemoteFlow(t *testing.T, h *testHarness, cmdLog *git.CommandLog) {
+// hello.txt and no remote. The no-push proof reads the executor-level record:
+// this flow's reads overflow the command log before its second validation, so
+// the log could not see a push anymore — exactly the invisibility the record
+// is immune to.
+func runEmptyRepoNoRemoteFlow(t *testing.T, h *testHarness, rec *commandRecorder) {
 	t.Helper()
 	emptySnapshotLoaded(t, h)
 
 	clickPush(t, h)
-	requirePushValidationError(t, h, cmdLog, wantUnbornMsg, wantDetachedMsg)
+	requirePushValidationMessage(t, h, wantUnbornMsg, wantDetachedMsg)
+	requireNoRecordedGitPush(t, rec)
 	dismissToolbarError(t, h)
 
 	// The first commit through real Local Changes controls makes the repository
@@ -106,7 +141,8 @@ func runEmptyRepoNoRemoteFlow(t *testing.T, h *testHarness, cmdLog *git.CommandL
 	}
 
 	clickPush(t, h)
-	requirePushValidationError(t, h, cmdLog, wantNoRemoteMsg, wantUnbornMsg)
+	requirePushValidationMessage(t, h, wantNoRemoteMsg, wantUnbornMsg)
+	requireNoRecordedGitPush(t, rec)
 	if h.ui.HasText(wantDetachedMsg) {
 		t.Fatalf("detached message wrongly shown after first commit; texts=%q", h.ui.Texts())
 	}
@@ -168,7 +204,8 @@ func runBarePushCase(t *testing.T, h *testHarness, cmdLog *git.CommandLog, tc ba
 	} else {
 		clickPush(t, h)
 	}
-	requirePushValidationError(t, h, cmdLog, tc.wantMsg, tc.forbidMsg)
+	requirePushValidationMessage(t, h, tc.wantMsg, tc.forbidMsg)
+	requireNoGitPush(t, cmdLog)
 	if got := bareRefs(); got != before {
 		t.Fatalf("bare remote refs changed by a push that must not run:\nbefore=%q\nafter=%q", before, got)
 	}
@@ -183,9 +220,9 @@ func TestSyncPushUnbornEmptyRepoNoRemote(t *testing.T) {
 	repo := newGitRepo(t, "push-unborn-noremote")
 	repo.WriteFile("hello.txt", "hello\n")
 
-	h, cmdLog := newLoggedApp(t)
+	h, rec := newRecordedPushApp(t)
 	addLocalRepoThroughSwitcher(t, h, repo.Path())
-	runEmptyRepoNoRemoteFlow(t, h, cmdLog)
+	runEmptyRepoNoRemoteFlow(t, h, rec)
 }
 
 // TestSyncPushUnbornBareRemote covers every bare-remote unborn and detached
@@ -346,9 +383,9 @@ func TestSyncPushUnbornEmptyRepoLoopbackSSH(t *testing.T) {
 	dir := initSSHEmptyRepo(t, srv, "push-unborn-ssh")
 	repo := sshStoreRepo(t, srv, dir)
 
-	h, cmdLog := newLoggedApp(t)
+	h, rec := newRecordedPushApp(t)
 	openSSHRepoThroughSwitcher(t, h, repo)
-	runEmptyRepoNoRemoteFlow(t, h, cmdLog)
+	runEmptyRepoNoRemoteFlow(t, h, rec)
 }
 
 // TestSyncPushUnbornBareRemoteLoopbackSSH runs the bare-remote unborn and
@@ -474,7 +511,8 @@ func TestSyncPushUnbornEncryptedKeyLoopbackSSH(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 
-	requirePushValidationError(t, h, cmdLog, wantUnbornMsg, wantDetachedMsg)
+	requirePushValidationMessage(t, h, wantUnbornMsg, wantDetachedMsg)
+	requireNoGitPush(t, cmdLog)
 	if got := srv.RunGit(t, bareDir, "for-each-ref"); got != before {
 		t.Fatalf("bare remote changed by a push that must not run:\nbefore=%q\nafter=%q", before, got)
 	}

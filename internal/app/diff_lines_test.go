@@ -7,9 +7,6 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // diffAccessNode returns the accessibility node of one diff line by its role
@@ -748,17 +745,17 @@ func TestDiffLinesUnstageStagedDeletionLines(t *testing.T) {
 	}
 }
 
-// openLoggedChangesHarness is openChangesHarness with a command log
-// recording every git command the app runs, so a test can prove a path
-// that must not write never reaches git apply.
-func openLoggedChangesHarness(t *testing.T, f *gitRepoFixture) (*testHarness, *git.CommandLog) {
+// openRecordingChangesHarness is openChangesHarness with every repository
+// the test opens recording into one executor-level invocation record, so a
+// test can prove a path that must not write never reaches git apply. The
+// record counts through the executor itself: unlike a command log it has no
+// capacity to fill, so the count stays exact however many commands the test
+// runs, reads included, and however many repositories it opens.
+func openRecordingChangesHarness(t *testing.T, f *gitRepoFixture) (*testHarness, *commandRecorder) {
 	t.Helper()
-	cmdLog := git.NewCommandLog()
+	rec := &commandRecorder{}
 	h := newTestApp(t)
-	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
-	}
-	mirrorActivityCommands(h.app, cmdLog)
+	h.app.openRepoFn = recordingOpenRepoFn(h, rec)
 	h.openRepo(f.StoreRepo())
 	h.drain()
 	if h.app.route.page != pageChanges {
@@ -767,19 +764,14 @@ func openLoggedChangesHarness(t *testing.T, f *gitRepoFixture) (*testHarness, *g
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("initial snapshot load failed: %v", err)
 	}
-	return h, cmdLog
+	return h, rec
 }
 
-// countGitApplies is how many git apply commands the log holds.
-func countGitApplies(l *git.CommandLog) int {
-	records, _ := l.Snapshot()
-	n := 0
-	for _, r := range records {
-		if len(r.Args) > 0 && r.Args[0] == "apply" {
-			n++
-		}
-	}
-	return n
+// countGitApplies is how many git apply invocations the record holds.
+func countGitApplies(rec *commandRecorder) int {
+	return rec.countInvocations(func(args []string) bool {
+		return gitSubcommandIs(args, "apply")
+	})
 }
 
 // The Discard Hunk button asks before it writes: the confirmation names
@@ -788,7 +780,7 @@ func countGitApplies(l *git.CommandLog) int {
 func TestDiffLinesDiscardHunkConfirm(t *testing.T) {
 	repo := twoChangeFixture(t, "dl-discard-hunk")
 
-	h, cmdLog := openLoggedChangesHarness(t, repo)
+	h, rec := openRecordingChangesHarness(t, repo)
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 
@@ -801,7 +793,7 @@ func TestDiffLinesDiscardHunkConfirm(t *testing.T) {
 	if !h.ui.HasText("The other changes in the file stay.") {
 		t.Fatalf("discard hunk confirmation body missing; texts=%q", h.ui.Texts())
 	}
-	if countGitApplies(cmdLog) != 0 {
+	if countGitApplies(rec) != 0 {
 		t.Fatal("opening the confirmation already ran git apply")
 	}
 
@@ -871,7 +863,7 @@ func TestDiffLinesDiscardLinesConfirm(t *testing.T) {
 func TestDiffLinesDiscardCancelPaths(t *testing.T) {
 	repo := twoChangeFixture(t, "dl-discard-cancel")
 
-	h, cmdLog := openLoggedChangesHarness(t, repo)
+	h, rec := openRecordingChangesHarness(t, repo)
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 
@@ -888,13 +880,13 @@ func TestDiffLinesDiscardCancelPaths(t *testing.T) {
 		if !h.ui.HasText("Discard this hunk of a.txt?") {
 			t.Fatalf("discard confirmation did not open; texts=%q", h.ui.Texts())
 		}
-		if countGitApplies(cmdLog) != 0 {
+		if countGitApplies(rec) != 0 {
 			t.Fatal("opening the confirmation already ran git apply")
 		}
 	}
 	assertUntouched := func(what string) {
 		t.Helper()
-		if countGitApplies(cmdLog) != 0 {
+		if countGitApplies(rec) != 0 {
 			t.Fatalf("%s ran git apply", what)
 		}
 		if got := readWorktreeFile(t, repo, "a.txt"); got != wantTree {
@@ -937,9 +929,10 @@ func TestDiffLinesDiscardCancelPaths(t *testing.T) {
 	repo.Git("checkout", "--", "a.txt")
 	h.app.session.Reload()
 	h.drain()
-	// The checkout itself rewrote the file, so only the log and the dialog
-	// are checked here: the app answered with cancel and never applied.
-	if countGitApplies(cmdLog) != 0 {
+	// The checkout itself rewrote the file, so only the invocation record
+	// and the dialog are checked here: the app answered with cancel and
+	// never applied.
+	if countGitApplies(rec) != 0 {
 		t.Fatal("the file leaving the selection ran git apply")
 	}
 	if h.ui.HasText("Discard this hunk of a.txt?") {
@@ -950,20 +943,21 @@ func TestDiffLinesDiscardCancelPaths(t *testing.T) {
 	h.app.session.Reload()
 	h.drain()
 
-	// A confirmed discard proves the log watches the real write path.
+	// A confirmed discard proves the record watches the real write path.
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 	openDiscard()
 	mustClick(t, h, "Confirm Discard")
 	h.drain()
-	if countGitApplies(cmdLog) != 1 {
-		t.Fatalf("confirmed discard ran %d applies, want 1", countGitApplies(cmdLog))
+	if countGitApplies(rec) != 1 {
+		t.Fatalf("confirmed discard ran %d applies, want 1", countGitApplies(rec))
 	}
 
 	// Switching the repository answers the question with cancel: the file
 	// the question names is no longer the one the app shows. The probe runs
-	// last: the writes so far belong in the log, and the command log holds
-	// only so many records.
+	// last and the applies before it stay in the count, which the
+	// executor-level record holds exactly however long the test runs — a
+	// command log would have filled past its record cap by here.
 	repo2 := newGitRepo(t, "dl-discard-cancel-other")
 	repo2.CommitFile("other.txt", "other\n", "initial")
 	// The probe above discarded one hunk; the question opens on the hunk
@@ -974,12 +968,12 @@ func TestDiffLinesDiscardCancelPaths(t *testing.T) {
 	if !h.ui.HasText("Discard this hunk of a.txt?") {
 		t.Fatalf("discard confirmation did not open; texts=%q", h.ui.Texts())
 	}
-	if countGitApplies(cmdLog) != 1 {
+	if countGitApplies(rec) != 1 {
 		t.Fatal("opening the confirmation already ran git apply")
 	}
 	h.openRepo(repo2.StoreRepo())
 	h.drain()
-	if countGitApplies(cmdLog) != 1 {
+	if countGitApplies(rec) != 1 {
 		t.Fatal("switching the repository ran git apply")
 	}
 	if h.ui.HasText("Discard this hunk of a.txt?") {
@@ -1079,19 +1073,20 @@ func TestDiffLinesIneligibleSymlinkAndConflict(t *testing.T) {
 func TestDiffLinesFramesRunNoGitCommands(t *testing.T) {
 	repo := twoChangeFixture(t, "dl-frames")
 
-	h, cmdLog := openLoggedChangesHarness(t, repo)
+	h, rec := openRecordingChangesHarness(t, repo)
 	mustClick(t, h, "Unstaged a.txt")
 	h.drain()
 	hoverDiffLine(t, h, ui.RoleInsertion, "THREE", true)
 	h.ui.Frame()
 
-	before, _ := cmdLog.Snapshot()
+	anyCommand := func(args []string) bool { return true }
+	before := rec.countInvocations(anyCommand)
 	for i := 0; i < 10; i++ {
 		h.ui.Frame()
 	}
-	after, _ := cmdLog.Snapshot()
-	if len(after) != len(before) {
-		t.Fatalf("frames ran git commands: before %d after %d records", len(before), len(after))
+	after := rec.countInvocations(anyCommand)
+	if after != before {
+		t.Fatalf("frames ran git commands: before %d after %d invocations", before, after)
 	}
 }
 
