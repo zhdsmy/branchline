@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -262,6 +263,10 @@ type customCommandUIState struct {
 	outputStatus  string
 	outputBody    string
 	outputDropped int
+
+	// verifySeq counts the stash position verifications, giving each read
+	// a scope of its own so overlapping clicks never supersede one another.
+	verifySeq int
 }
 
 // customCommandUI returns the app's custom command state, creating it on
@@ -482,26 +487,57 @@ func verifyCustomCommandUnchanged(cmds []store.CustomCommand, stored store.Custo
 // way: a command showing its output opens the output dialog when the write
 // ends, success or failure, where a failure's standard error joins the
 // standard output; any other success toasts and any failure surfaces as
-// every write failure does. A stash command first verifies the reflog
-// position the menu captured still resolves to the same entry, because a
-// newer stash or a drop moves every position behind it: a moved position
-// means the values belong to another entry, and nothing of the command runs.
+// every write failure does.
+//
+// A stash command first verifies the reflog position the menu captured still
+// resolves to the same entry, because a newer stash or a drop moves every
+// position behind it: a moved position means the values belong to another
+// entry, and nothing of the command runs. The verification reads ahead of the
+// write and only the read's answer decides whether the write starts at all —
+// the refusal is "nothing ran, choose the command again", so it must not
+// surface as a write failure: no write means no activity entry, the action
+// error of an earlier operation stays as it was, and the explanation is one
+// toast, the same shape as the refusal of a command edited behind its
+// confirmation dialog. A position still moving in the few milliseconds
+// between the read and the write is the same race the check inside the
+// worker never fully closed either.
 func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, values [][2]string) {
+	if commandTargetOf(cmd.Target) == "stash" {
+		st := customCommandUI(a)
+		st.verifySeq++
+		scope := "custom-command-stash-verify-" + strconv.Itoa(st.verifySeq)
+		cmdCopy := cmd
+		vals := append([][2]string(nil), values...)
+		sessionRead(a.session, scope, func(repo *git.Repo) (struct{}, error) {
+			return struct{}{}, verifyStashPositionUnmoved(repo, vals)
+		}, func(_ struct{}, err error) {
+			if err != nil {
+				a.toast = errStashPositionMoved.Error()
+				// The list the user sees moves with the position: the same
+				// refresh a write's completion would run.
+				a.session.Reload()
+				return
+			}
+			a.executeCustomCommandWrite(cmdCopy, showOutput, vals)
+		})
+		return
+	}
+	a.executeCustomCommandWrite(cmd, showOutput, values)
+}
+
+// executeCustomCommandWrite is the write of executeCustomCommand: the
+// command through the session's write path, its output collected for the
+// output dialog or the success toast.
+func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool, values [][2]string) {
 	name := cmd.Name
 	line := cmd.Command
 	kind := commandKindOf(cmd.Kind)
-	target := commandTargetOf(cmd.Target)
 	vals := append([][2]string(nil), values...)
 	// res carries what the command printed from the worker to the completion.
 	// The worker writes it before the completion is posted, and the queue
 	// runs the completion after — one direction, never concurrent.
 	res := &customCommandResult{}
 	a.session.doThen(name, func(repo *git.Repo) error {
-		if target == "stash" {
-			if err := verifyStashPositionUnmoved(repo, vals); err != nil {
-				return err
-			}
-		}
 		if kind == "bash" {
 			out, err := repo.Script(customCommandScript(line, vals))
 			res.stdout = out
@@ -540,10 +576,6 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 			shown, dropped := truncateCustomCommandOutput(full)
 			st.outputBody = shown
 			st.outputDropped = dropped
-			return
-		}
-		if errors.Is(err, errStashPositionMoved) {
-			a.toast = errStashPositionMoved.Error()
 			return
 		}
 		if err == nil {
@@ -655,7 +687,10 @@ func (a *app) customCommandConfirmDialog(c *ui.Context) {
 		ui.Text(c, st.confirmDisplay).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(444)
 	},
 		dialogAction{key: "custom-command-cancel", text: "Cancel", label: "Cancel"},
-		dialogAction{key: "custom-command-run", text: "Run", label: "Run", autoFocus: true})
+		// The command is arbitrary and the dialog exists because the user
+		// asked to be asked: Run follows the destructive rules, so the dialog
+		// opens with the focus on Cancel and Enter and Space only cancel.
+		dialogAction{key: "custom-command-run", text: "Run", label: "Run", destructive: true})
 	if confirmed {
 		st.confirmOpen = false
 		fresh, ok := verifyCustomCommandUnchanged(a.store.Settings().Commands, cmd)
