@@ -313,3 +313,74 @@ func TestCommitOptionsRecentMessagesRepoSwitch(t *testing.T) {
 	}
 	h.ui.CloseMenu()
 }
+
+// At the minimum window width (372pt commit pane) the actions row keeps an
+// 8pt gap between Amend and Sign while Options and Commit and Push stay whole
+// inside the commit area without overlapping each other.
+func TestCommitRowFitsPushAfterCommit(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "cb-rowfit-push")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	commitSignInstallLocalFakeGPG(t, repo)
+	repo.WriteFile("work.txt", "work\n")
+	r := repo.StoreRepo()
+	r.Local.GPGKey = commitRowFingerprint40
+
+	h := newCommitOptionsTestApp(t)
+	h.openRepo(r)
+	h.drain()
+	h.drain()
+	h.ui.SetSize(880, 580)
+	h.ui.Frame()
+	h.ui.Frame()
+
+	togglePushAfterCommit(t, h)
+	h.ui.Frame()
+
+	assertFits := func(label string, checkGap bool) {
+		t.Helper()
+		area, ok := h.ui.AccessByRole(ui.RoleTextField, "Commit message")
+		if !ok {
+			t.Fatalf("%s: no Commit message field", label)
+		}
+		areaRight := area.Bounds.X + area.Bounds.W
+		commit := changesAccessButton(t, h, "Commit and Push")
+		opts, ok := h.ui.AccessByRole(ui.RoleMenuButton, "Commit Options")
+		if !ok {
+			t.Fatalf("%s: no Commit Options button", label)
+		}
+		if commit.Bounds.X < area.Bounds.X-0.5 || commit.Bounds.X+commit.Bounds.W > areaRight+0.5 {
+			t.Fatalf("%s: Commit and Push %+v outside commit area [%.2f, %.2f]", label, commit.Bounds, area.Bounds.X, areaRight)
+		}
+		if opts.Bounds.X < area.Bounds.X-0.5 || opts.Bounds.X+opts.Bounds.W > commit.Bounds.X+0.5 {
+			t.Fatalf("%s: Commit Options %+v overlaps Commit and Push %+v", label, opts.Bounds, commit.Bounds)
+		}
+		if checkGap {
+			amend, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Amend")
+			if !ok {
+				t.Fatalf("%s: no Amend checkbox", label)
+			}
+			sign := commitSignCheckbox(t, h)
+			if gap := sign.Bounds.X - (amend.Bounds.X + amend.Bounds.W); gap < 7.5 {
+				t.Fatalf("%s: Amend-to-Sign gap = %.2fpt, want >= 7.5pt (amend=%+v sign=%+v)", label, gap, amend.Bounds, sign.Bounds)
+			}
+			if sign.Bounds.X+sign.Bounds.W > opts.Bounds.X+0.5 {
+				t.Fatalf("%s: Sign %+v overlaps Commit Options %+v", label, sign.Bounds, opts.Bounds)
+			}
+		}
+	}
+
+	// Plain Push After Commit: 8pt gap between Amend and Sign, full Commit and Push.
+	assertFits("plain", true)
+
+	// With Sign ticked (Key button visible): Commit and Push still fits whole.
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	assertFits("signed", true)
+
+	// With Amend and Sign both ticked: Commit and Push still stays inside the commit area.
+	selectAmend(t, h)
+	h.drain()
+	h.ui.Frame()
+	assertFits("amend+signed", false)
+}

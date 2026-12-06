@@ -201,6 +201,66 @@ func TestSkipHooksPushAfterCommitStillRunsPrePush(t *testing.T) {
 	}
 }
 
+// Amending with Skip Hooks passes --no-verify alongside --amend past failing
+// pre-commit and commit-msg hooks and clears the one-shot toggle afterwards.
+func TestSkipHooksAmendBypassesHooks(t *testing.T) {
+	repo := newGitRepo(t, "cb-hooks-amend")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.WriteFile("work.txt", "work\n")
+	writeTestAppHook(t, repo, "pre-commit", "#!/bin/sh\nprintf '%s\\n' 'pre-commit refusing amend' >&2\nexit 1\n")
+	writeTestAppHook(t, repo, "commit-msg", "#!/bin/sh\nprintf '%s\\n' 'commit-msg refusing amend' >&2\nexit 1\n")
+
+	h, rec := openPushAfterHarness(t, repo)
+
+	// Without Skip Hooks, the failing hooks block the amend.
+	selectAmend(t, h)
+	h.drain()
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "amended past hooks")
+	mustClick(t, h, "Commit")
+	h.drain()
+	err := h.app.session.ActionErr()
+	if err == nil {
+		t.Fatal("the failing hooks did not block the amend")
+	}
+	if !strings.Contains(err.Error(), "refusing amend") {
+		t.Fatalf("hook output missing from amend error: %v", err)
+	}
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "initial commit" {
+		t.Fatalf("blocked amend still landed: HEAD %q", subject)
+	}
+
+	// With Skip Hooks ticked, the amend passes --amend and --no-verify and clears the toggle.
+	toggleSkipHooks(t, h)
+	requireSkipHooksState(t, h, true)
+	mustClick(t, h, "Commit")
+	drainCommitAndPush(t, h)
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("skip-hooks amend failed: %v", err)
+	}
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "amended past hooks" {
+		t.Fatalf("skip-hooks amend did not update HEAD: %q", subject)
+	}
+	commits := commitInvocationsOf(rec)
+	if len(commits) != 2 {
+		t.Fatalf("recorded %d commit invocations, want 2: %v", len(commits), commits)
+	}
+	var hasAmend, hasNoVerify bool
+	for _, arg := range commits[1] {
+		if arg == "--amend" {
+			hasAmend = true
+		}
+		if arg == "--no-verify" {
+			hasNoVerify = true
+		}
+	}
+	if !hasAmend || !hasNoVerify {
+		t.Fatalf("skip-hooks amend args = %q, want both --amend and --no-verify", strings.Join(commits[1], " "))
+	}
+	requireSkipHooksState(t, h, false)
+}
+
 // shellQuoteForTest quotes one path for a hook script, enough for the
 // temporary paths the tests build, which never hold single quotes.
 func shellQuoteForTest(s string) string {

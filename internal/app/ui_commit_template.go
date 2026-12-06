@@ -62,6 +62,7 @@ func (a *app) readCommitBoxDefaults() {
 	s := &a.changesView
 	st := featureState(a, func() *commitBoxRecentsState { return &commitBoxRecentsState{} })
 	st.reading = true
+	fallbackHead := a.session.Snapshot().Status.Head
 	if !sessionRead(a.session, "commit-box-defaults", func(repo *git.Repo) (commitBoxDefaults, error) {
 		var out commitBoxDefaults
 		out.template, out.templateErr = repo.CommitTemplateText()
@@ -74,10 +75,14 @@ func (a *app) readCommitBoxDefaults() {
 		}
 		// A read failure — an unborn repository above all — answers as the
 		// empty list at whatever HEAD the repository has; the live HEAD read
-		// afterwards keeps the cache key as close to the walk as git allows.
+		// afterwards keeps the cache key as close to the walk as git allows,
+		// falling back to the snapshot HEAD if PathHash fails transiently so
+		// frames never spin in a retry loop.
 		out.messages, _ = repo.RecentMessages(10)
 		if head, err := repo.PathHash("HEAD"); err == nil {
 			out.messagesRev = head
+		} else if fallbackHead != "" {
+			out.messagesRev = fallbackHead
 		}
 		return out, nil
 	}, func(d commitBoxDefaults, err error) {

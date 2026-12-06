@@ -4,7 +4,49 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/store"
 )
+
+// commitBoxPrefsCache caches the settings fields commitBox and its Options
+// menu read on every frame, keyed by store.SettingsRev so steady frames pay
+// only one revision check instead of cloning the whole Settings struct.
+type commitBoxPrefsCache struct {
+	cached bool
+	rev    uint64
+	prefs  store.Settings
+}
+
+func (c *commitBoxPrefsCache) hit(rev uint64) bool {
+	return c.cached && c.rev == rev
+}
+
+// commitBoxPrefs returns the commit box's cached settings, refreshing only
+// when store.SettingsRev advances. Only the scalar fields the commit box
+// reads are stored, so no cloned settings slices are retained across frames.
+func (a *app) commitBoxPrefs() store.Settings {
+	if a.store == nil {
+		return store.Settings{}
+	}
+	c := featureState(a, func() *commitBoxPrefsCache { return &commitBoxPrefsCache{} })
+	rev := a.store.SettingsRev()
+	if c.hit(rev) {
+		return c.prefs
+	}
+	full := a.store.Settings()
+	c.prefs = store.Settings{
+		PushAfterCommit:  full.PushAfterCommit,
+		SubjectLow:       full.SubjectLow,
+		SubjectLowSaved:  full.SubjectLowSaved,
+		SubjectHigh:      full.SubjectHigh,
+		SubjectHighSaved: full.SubjectHighSaved,
+		PageGuide:        full.PageGuide,
+		NoPageGuide:      full.NoPageGuide,
+	}
+	c.rev = rev
+	c.cached = true
+	return c.prefs
+}
 
 // commitBoxRecentsState is the commit box's cache of the repository's recent
 // commit messages, the pool the Options menu's Recent Messages submenu
@@ -23,6 +65,18 @@ type commitBoxRecentsState struct {
 	messages []string
 }
 
+// resetCommitBoxRecents clears the recent-messages cache for a repository
+// generation change, keeping onRepoFirstLoaded and syncCommitBoxRecents aligned
+// even when a repository opens while another page is active.
+func (a *app) resetCommitBoxRecents(gen uint64) {
+	st := featureState(a, func() *commitBoxRecentsState { return &commitBoxRecentsState{} })
+	st.repoGen = gen
+	st.head = ""
+	st.answered = false
+	st.reading = false
+	st.messages = nil
+}
+
 // syncCommitBoxRecents keeps the recent-messages cache aimed at the loaded
 // snapshot's HEAD. The re-read is the commit box defaults' own worker: a
 // HEAD keying the cache is immutable — the walk from it answers the same
@@ -32,11 +86,7 @@ type commitBoxRecentsState struct {
 func (a *app) syncCommitBoxRecents() {
 	st := featureState(a, func() *commitBoxRecentsState { return &commitBoxRecentsState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
-		st.repoGen = gen
-		st.head = ""
-		st.answered = false
-		st.reading = false
-		st.messages = nil
+		a.resetCommitBoxRecents(gen)
 	}
 	if st.reading || !a.session.Loaded() || a.session.Loading() || a.session.Busy() {
 		return
@@ -82,7 +132,7 @@ func (a *app) commitBoxOptionsMenu(m *ui.Menu) {
 		}
 	})
 	m.Separator()
-	pushAfter := a.store != nil && a.store.Settings().PushAfterCommit
+	pushAfter := a.commitBoxPrefs().PushAfterCommit
 	if m.Item("Push After Commit").Checked(pushAfter).Chosen() {
 		a.togglePushAfterCommit()
 	}

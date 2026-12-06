@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/store"
 )
 
 const (
@@ -327,6 +326,7 @@ func (a *app) resetChangesForRepo() {
 	}
 	s.diff.Clear(a.session, changesDiffScope)
 	s.repoGen = a.session.Generation()
+	a.resetCommitBoxRecents(s.repoGen)
 	s.filter = ""
 	s.treeMode = false
 	if a.store != nil {
@@ -577,11 +577,15 @@ func (a *app) commitChanges() {
 	msg := s.message
 	amend := s.amend
 	expectedHead := s.amendHead
-	signedOff := a.store != nil && a.store.Settings().SignedOffBy
-	// The push-after-commit preference is captured with the message: the
-	// commit the user clicked for honors what the button said then, whatever
-	// the menu does while git runs.
-	pushAfter := a.store != nil && a.store.Settings().PushAfterCommit
+	var signedOff, pushAfter bool
+	if a.store != nil {
+		// Capture commit-time settings with the message so the commit honors
+		// what the button showed when clicked, even if settings change while
+		// git runs.
+		settings := a.store.Settings()
+		signedOff = settings.SignedOffBy
+		pushAfter = settings.PushAfterCommit
+	}
 	options := git.CommitOptions{SignedOff: signedOff, NoVerify: s.skipHooks}
 	switch {
 	case s.signCommit:
@@ -636,6 +640,10 @@ func (a *app) commitChanges() {
 // simply waits for the next one.
 func (a *app) syncCommitBoxPush() {
 	s := &a.changesView
+	if s.repoGen != a.session.Generation() {
+		s.pendingPush = false
+		return
+	}
 	if !s.pendingPush || a.session.Busy() || a.session.Loading() {
 		return
 	}
@@ -649,7 +657,6 @@ func (a *app) changesPage(c *ui.Context) {
 	s.ensureDefaults()
 	a.syncChangesRepoState()
 	a.syncCommitBoxRecents()
-	a.syncCommitBoxPush()
 	if s.selected {
 		if st := a.session.Snapshot().Status; a.session.Loaded() && !a.session.Busy() {
 			cache := s.listCache.lookup(st)
@@ -1279,53 +1286,56 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			s.messageTouched = true
 		}
 
+		prefs := a.commitBoxPrefs()
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			// Checkboxes and buttons do not shrink in a row (ButtonBase is
-			// Shrink(0)): the key button is the one control whose content has
-			// no natural limit, so it asks to shrink and gives room up when
-			// the row fills, and the amend HEAD hash yields with it.
-			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
-			if amendBox.Changed() {
-				a.amendToggled()
-			}
-			if s.amend && s.amendHead != "" {
-				// The hash asks to shrink with the key button when the row
-				// fills: the Commit button's width is never negotiable, so
-				// the labels that can afford truncation are the ones that
-				// give room up.
-				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-			}
-			signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
-			if signBox.Changed() {
-				s.signTouched = true
-			}
-			if s.signCommit {
-				keyName := "Default"
-				if s.signKey != "" {
-					keyName = s.signKey
+			// Shrink(0)): the left toggle group keeps an 8pt gap between
+			// Amend and Sign while growing to push Options and Commit to the
+			// right edge, and shrinks when full so the key button and amend
+			// HEAD hash yield room before the Commit button ever clips.
+			ui.Row(c.Key("commit-toggles")).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
+				if amendBox.Changed() {
+					a.amendToggled()
 				}
-				keyBtn := ui.Button(c.Key("sign-key-button"), "").
-					Label("Signing Key").
-					Tooltip(signingKeyTooltip(s.signKey)).
-					FontSize(11).
-					Padding(2, 6).
-					Shrink(1).
-					MaxWidth(signKeyButtonMaxWidth).
-					Disabled(a.session.Busy())
-				keyBtn.Children(func() {
-					ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-				})
-				if keyBtn.Clicked() {
-					a.openSigningKeyDialog()
+				if s.amend && s.amendHead != "" {
+					// The hash asks to shrink with the key button when the row
+					// fills: the Commit button's width is never negotiable, so
+					// the labels that can afford truncation are the ones that
+					// give room up.
+					ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				}
-			}
-			ui.Spacer(c)
+				signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
+				if signBox.Changed() {
+					s.signTouched = true
+				}
+				if s.signCommit {
+					keyName := "Default"
+					if s.signKey != "" {
+						keyName = s.signKey
+					}
+					keyBtn := ui.Button(c.Key("sign-key-button"), "").
+						Label("Signing Key").
+						Tooltip(signingKeyTooltip(s.signKey)).
+						FontSize(11).
+						Padding(2, 6).
+						Shrink(1).
+						MaxWidth(signKeyButtonMaxWidth).
+						Disabled(a.session.Busy())
+					keyBtn.Children(func() {
+						ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+					})
+					if keyBtn.Clicked() {
+						a.openSigningKeyDialog()
+					}
+				}
+			})
 			ui.MenuButton(c, "Options", func(m *ui.Menu) {
 				a.commitBoxOptionsMenu(m)
 			}).Label("Commit Options").FontSize(11).Padding(2, 4).Shrink(0).Disabled(a.session.Busy())
 			commitText := "Commit"
-			if a.store != nil && a.store.Settings().PushAfterCommit {
+			if prefs.PushAfterCommit {
 				commitText = "Commit and Push"
 			}
 			if ui.PrimaryButton(c.Key("commit-button"), commitText).Label(commitText).Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
@@ -1342,10 +1352,6 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 		// The commit message rules warn without blocking: an empty draft or one
 		// inside every limit renders nothing at all, so the box keeps exactly
 		// its default layout.
-		prefs := store.Settings{}
-		if a.store != nil {
-			prefs = a.store.Settings()
-		}
 		if warning, severe := commitMessageWarning(s.message, prefs); warning != "" {
 			color := p.muted
 			if severe {

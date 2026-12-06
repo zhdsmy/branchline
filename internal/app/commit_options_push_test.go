@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // popoverPresentation re-drives a harness's tester with the window drawing
@@ -403,5 +405,307 @@ func writeTestAppHook(t *testing.T, f *gitRepoFixture, name, script string) {
 	path := filepath.Join(f.Path(), ".git", "hooks", name)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write hook %s: %v", name, err)
+	}
+}
+
+// Pressing ⌘↩ with Push After Commit enabled commits and advances the remote
+// tracking branch through the same quick push path as clicking the button.
+func TestPushAfterCommitCmdEnterShortcut(t *testing.T) {
+	repo := newGitRepo(t, "cb-push-cmdenter")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	bareDir := repo.AddBareRemote("origin")
+	repo.WriteFile("work.txt", "work\n")
+
+	h, _ := openPushAfterHarness(t, repo)
+	togglePushAfterCommit(t, h)
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "shortcut pushed work")
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	drainCommitAndPush(t, h)
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("⌘↩ commit with push failed: %v", err)
+	}
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "shortcut pushed work" {
+		t.Fatalf("HEAD subject = %q, want shortcut pushed work", subject)
+	}
+	head := headOf(t, repo)
+	if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main")); got != head {
+		t.Fatalf("bare refs/heads/main = %q, want %q", got, head)
+	}
+}
+
+// Navigating away from Local Changes to History while a Push After Commit
+// commit is in flight still fires the quick push once the commit and its
+// reload finish, without requiring a return to Changes.
+func TestPushAfterCommitOnHistoryPageStillPushes(t *testing.T) {
+	repo := newGitRepo(t, "cb-push-history")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	bareDir := repo.AddBareRemote("origin")
+	repo.WriteFile("work.txt", "work\n")
+
+	h, _ := openPushAfterHarness(t, repo)
+	togglePushAfterCommit(t, h)
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "pushed from history page")
+
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Commit and Push")
+	commitW := h.queue.WaitWorker(t)
+
+	// Switch to History while the commit worker is still running.
+	mustClick(t, h, "History")
+	h.ui.Frame()
+	if h.app.route.page != pageHistory {
+		t.Fatalf("route page = %v, want pageHistory", h.app.route.page)
+	}
+
+	h.queue.ReleaseWorker(commitW)
+	h.queue.ResumeWorkers()
+	drainCommitAndPush(t, h)
+
+	if h.app.route.page != pageHistory {
+		t.Fatalf("route page left History unexpectedly: %v", h.app.route.page)
+	}
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("commit/push while on History failed: %v", err)
+	}
+	head := headOf(t, repo)
+	if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main")); got != head {
+		t.Fatalf("bare refs/heads/main = %q, want %q — push stalled on History page", got, head)
+	}
+}
+
+// Switching repositories clears both Skip Hooks and any pending post-commit
+// push so neither state can leak onto the newly opened repository.
+func TestPushAfterCommitRepoSwitchClearsPendingPushAndSkipHooks(t *testing.T) {
+	repoA := newGitRepo(t, "cb-switch-a")
+	repoA.CommitFile("a.txt", "one\n", "initial A")
+	_ = repoA.AddBareRemote("origin")
+	repoA.WriteFile("work.txt", "work\n")
+
+	repoB := newGitRepo(t, "cb-switch-b")
+	repoB.CommitFile("b.txt", "one\n", "initial B")
+	bareB := repoB.AddBareRemote("origin")
+	bareBBefore := strings.TrimSpace(runGitCommand(t, bareB, "rev-parse", "refs/heads/main"))
+	// Give repoB an unpushed commit so an accidental push would visibly move bareB.
+	repoB.CommitFile("ahead.txt", "ahead\n", "unpushed B")
+
+	h, _ := openPushAfterHarness(t, repoA)
+	if _, err := h.store.Add(repoB.StoreRepo()); err != nil {
+		t.Fatalf("add repoB: %v", err)
+	}
+
+	// Tick Skip Hooks and Push After Commit, start a commit on repoA, let the
+	// commit finish so pendingPush is armed while the reload is still gated,
+	// then switch to History and open repoB.
+	togglePushAfterCommit(t, h)
+	toggleSkipHooks(t, h)
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "repo A commit")
+
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Commit and Push")
+	commitW := h.queue.WaitWorker(t)
+	h.queue.ReleaseWorker(commitW)
+	h.queue.RunNext(t)
+	if !h.app.changesView.pendingPush {
+		t.Fatal("fixture: pendingPush was not armed when commit completed")
+	}
+	// Hold the post-commit Reload and commit-box-defaults workers so repoA
+	// stays Loading while we switch away.
+	reloadA := h.queue.WaitWorker(t)
+	defaultsA := h.queue.WaitWorker(t)
+
+	// Switch to History, then open repoB while pendingPush is still armed.
+	mustClick(t, h, "History")
+	h.ui.Frame()
+	h.queue.ResumeWorkers()
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "cb-switch-b")
+	h.queue.ReleaseWorker(reloadA)
+	h.queue.ReleaseWorker(defaultsA)
+	h.drain()
+	h.drain()
+
+	if h.app.changesView.pendingPush {
+		t.Fatal("pendingPush survived switching to repoB")
+	}
+	if got := strings.TrimSpace(runGitCommand(t, bareB, "rev-parse", "refs/heads/main")); got != bareBBefore {
+		t.Fatalf("repoA's pendingPush leaked and pushed repoB: bareB=%q want %q", got, bareBBefore)
+	}
+
+	// Also verify Skip Hooks clears when switching away from Changes.
+	mustClick(t, h, "Changes")
+	h.ui.Frame()
+	toggleSkipHooks(t, h)
+	if !h.app.changesView.skipHooks {
+		t.Fatal("fixture: skipHooks did not turn on")
+	}
+	mustClick(t, h, "Repository Switcher")
+	h.ui.Frame()
+	mustClick(t, h, "cb-switch-a")
+	h.drain()
+	h.drain()
+	if h.app.changesView.skipHooks {
+		t.Fatal("skipHooks survived switching repositories")
+	}
+	if h.ui.HasText("Hooks will not run for this commit.") {
+		t.Fatal("skip-hooks hint survived switching repositories")
+	}
+}
+
+// While a commit is busy the Options menu button is disabled, and changing the
+// Push After Commit setting mid-commit never alters the in-flight commit's
+// push decision (it honors the setting captured at click time).
+func TestPushAfterCommitHonorsSettingAtClickTime(t *testing.T) {
+	repo := newGitRepo(t, "cb-push-clicktime")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	bareDir := repo.AddBareRemote("origin")
+	repo.WriteFile("work.txt", "one\n")
+
+	h, rec := openPushAfterHarness(t, repo)
+	togglePushAfterCommit(t, h)
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "captured while on")
+
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Commit and Push")
+	commitW := h.queue.WaitWorker(t)
+	h.ui.Frame()
+
+	// Options button must be disabled while busy.
+	opts, ok := h.ui.AccessByRole(ui.RoleMenuButton, "Commit Options")
+	if !ok {
+		t.Fatalf("Commit Options button missing while busy; texts=%q", h.ui.Texts())
+	}
+	if !opts.Disabled {
+		t.Fatalf("Commit Options button enabled while commit is busy: %+v", opts)
+	}
+
+	// Turn PushAfterCommit off in the store while git commit is still running.
+	s := h.store.Settings()
+	s.PushAfterCommit = false
+	if err := h.store.SetSettings(s); err != nil {
+		t.Fatalf("SetSettings off: %v", err)
+	}
+	h.ui.Frame()
+
+	h.queue.ReleaseWorker(commitW)
+	h.queue.ResumeWorkers()
+	drainCommitAndPush(t, h)
+
+	head1 := headOf(t, repo)
+	if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main")); got != head1 {
+		t.Fatalf("turning PushAfterCommit off mid-commit cancelled the captured push: bare=%q want %q", got, head1)
+	}
+	if count := countPushInvocations(rec); count != 1 {
+		t.Fatalf("recorded %d pushes after first commit, want 1", count)
+	}
+
+	// Now PushAfterCommit is off: start a commit, turn it on mid-commit, and
+	// confirm the commit stays local.
+	repo.WriteFile("work.txt", "two\n")
+	h.app.session.Reload()
+	h.drain()
+	mustClick(t, h, "Stage work.txt")
+	h.drain()
+	typeCommitMessage(t, h, "captured while off")
+
+	h.queue.PauseWorkers()
+	mustClick(t, h, "Commit")
+	commitW2 := h.queue.WaitWorker(t)
+	s = h.store.Settings()
+	s.PushAfterCommit = true
+	if err := h.store.SetSettings(s); err != nil {
+		t.Fatalf("SetSettings on: %v", err)
+	}
+	h.ui.Frame()
+
+	h.queue.ReleaseWorker(commitW2)
+	h.queue.ResumeWorkers()
+	drainCommitAndPush(t, h)
+
+	if head2 := headOf(t, repo); head2 == head1 {
+		t.Fatal("second commit did not land")
+	}
+	if count := countPushInvocations(rec); count != 1 {
+		t.Fatalf("turning PushAfterCommit on mid-commit triggered a push: %d total pushes, want 1", count)
+	}
+	if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main")); got != head1 {
+		t.Fatalf("bare moved to %q after captured-off commit, want %q", got, head1)
+	}
+}
+
+// commitBoxPrefsCache keys on store.SettingsRev: a cold cache misses at rev 0,
+// steady frames hit without re-cloning Settings, and any settings write
+// advances the revision and updates both Commit button text and message rules
+// on the next frame.
+func TestCommitBoxPrefsCacheReusesAcrossFramesAndInvalidates(t *testing.T) {
+	var cache commitBoxPrefsCache
+	if cache.hit(0) {
+		t.Fatal("cold cache hit at rev 0")
+	}
+	cache.cached = true
+	cache.rev = 0
+	if !cache.hit(0) {
+		t.Fatal("warm cache missed at rev 0")
+	}
+	if cache.hit(1) {
+		t.Fatal("warm cache hit after rev advanced to 1")
+	}
+
+	repo := newGitRepo(t, "cb-prefs-cache")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.WriteFile("work.txt", "work\n")
+
+	h := openCommitOptionsHarness(t, repo)
+	// Populate slice-bearing fields so uncached Settings() clones would work harder.
+	s := h.store.Settings()
+	s.Commands = []store.CustomCommand{{Name: "Echo", Command: "status", Kind: "git", Target: "repository"}}
+	s.SubjectHigh = 50
+	if err := h.store.SetSettings(s); err != nil {
+		t.Fatalf("seed settings: %v", err)
+	}
+	h.ui.Frame()
+
+	c := featureState(h.app, func() *commitBoxPrefsCache { return &commitBoxPrefsCache{} })
+	rev0 := h.store.SettingsRev()
+	if !c.hit(rev0) || c.prefs.PushAfterCommit {
+		t.Fatalf("cache after initial frame = %+v, want cached at rev %d with PushAfterCommit=false", c, rev0)
+	}
+	if len(c.prefs.Commands) != 0 {
+		t.Fatalf("cache retained Commands slice (%d entries), want scalar fields only", len(c.prefs.Commands))
+	}
+
+	// Toggling Push After Commit advances SettingsRev and updates the cache & button.
+	togglePushAfterCommit(t, h)
+	rev1 := h.store.SettingsRev()
+	if rev1 == rev0 {
+		t.Fatal("togglePushAfterCommit did not advance SettingsRev")
+	}
+	if !c.hit(rev1) || !c.prefs.PushAfterCommit {
+		t.Fatalf("cache after toggle = %+v, want cached at rev %d with PushAfterCommit=true", c, rev1)
+	}
+	changesAccessButton(t, h, "Commit and Push")
+
+	// Updating commit message rules via SetSettings invalidates the cache on the next frame.
+	typeCommitMessage(t, h, "this subject is definitely over ten")
+	if h.ui.HasText("past the limit of 10.") {
+		t.Fatal("fixture: unexpected 10-char warning before setting SubjectHigh=10")
+	}
+	s = h.store.Settings()
+	s.SubjectHigh = 10
+	if err := h.store.SetSettings(s); err != nil {
+		t.Fatalf("SetSettings SubjectHigh: %v", err)
+	}
+	h.ui.Frame()
+	if !h.ui.HasText("past the limit of 10.") {
+		t.Fatalf("commit message warning did not pick up updated SubjectHigh; texts=%q", h.ui.Texts())
 	}
 }
