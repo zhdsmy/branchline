@@ -328,9 +328,9 @@ func ParseStatus(out []byte) Status {
 	return st
 }
 
-// ParseLFSFiles reads git lfs ls-files --all -l: an object id, a
-// presence mark, and the path. A leading * means the object is in the
-// local cache; a leading - means only the pointer is present.
+// ParseLFSFiles reads git lfs ls-files -l: an object id, a presence mark,
+// and the path. A leading * means the object is in the local cache; a
+// leading - means only the pointer is present.
 func ParseLFSFiles(out []byte) []LFSFile {
 	var files []LFSFile
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
@@ -362,29 +362,11 @@ func ParseLFSFiles(out []byte) []LFSFile {
 	return files
 }
 
-// applyLFSLocks copies lock owners from git lfs locks --json onto files.
-// A lock the server reports for an unknown path is kept too, so the
-// status window shows it.
-func applyLFSLocks(files []LFSFile, raw []byte) []LFSFile {
-	for _, lock := range parseLFSLockOwners(raw) {
-		found := false
-		for i := range files {
-			if files[i].Path == lock.path {
-				files[i].Owner = lock.owner
-				found = true
-			}
-		}
-		if !found {
-			files = append(files, LFSFile{Path: lock.path, Owner: lock.owner})
-		}
-	}
-	return files
-}
-
-type lfsLockOwner struct{ path, owner string }
-
-func parseLFSLockOwners(raw []byte) []lfsLockOwner {
-	var locks []lfsLockOwner
+// parseLFSLockOwners reads git lfs locks --json: one object per lock,
+// carrying its path, its owner — ownername of the newer answers, the
+// nested owner's name of the older — and the server's own id.
+func parseLFSLockOwners(raw []byte) []LFSLockInfo {
+	var locks []LFSLockInfo
 	for _, object := range jsonObjects(string(raw)) {
 		path := jsonString(object, "path")
 		if path == "" {
@@ -394,7 +376,7 @@ func parseLFSLockOwners(raw []byte) []lfsLockOwner {
 		if owner == "" {
 			owner = jsonString(object, "name")
 		}
-		locks = append(locks, lfsLockOwner{path: path, owner: owner})
+		locks = append(locks, LFSLockInfo{Path: path, Owner: owner, ID: jsonString(object, "id")})
 	}
 	return locks
 }

@@ -237,28 +237,46 @@ func (r *Repo) LFSLock(path string, unlock, force bool) error {
 	return err
 }
 
-// LFSFile is one path Git LFS tracks. Present is false when the
-// pointer is checked out but the object is not in the local cache.
-// Owner is who holds the lock, when one is held.
+// LFSLockInfo is one lock the Git LFS server reports: the path it holds,
+// who holds it, and the server's own id of the lock.
+type LFSLockInfo struct {
+	Path  string
+	Owner string
+	ID    string
+}
+
+// LFSLocks lists every lock the Git LFS server reports for this
+// repository. The command talks to the server, so a repository whose
+// remote has no lock support — or none at all — fails here; the error is
+// the command's own, never an empty list, so the caller can tell the lock
+// answers apart from there simply being no locks.
+func (r *Repo) LFSLocks() ([]LFSLockInfo, error) {
+	out, err := r.run(slow, "lfs", "locks", "--json")
+	if err != nil {
+		return nil, err
+	}
+	return parseLFSLockOwners(out), nil
+}
+
+// LFSFile is one path Git LFS tracks in the checked-out revision. Present
+// is false when the pointer is checked out but the object is not in the
+// local cache.
 type LFSFile struct {
 	Path    string
 	ID      string
 	Present bool
-	Owner   string
 }
 
-// LFSFiles lists every path Git LFS tracks in any revision, and whether
-// its object is present. Locks are attached when the server answers;
-// a repository with no lock server still returns its files.
+// LFSFiles lists every path Git LFS tracks in the checked-out revision,
+// and whether its object is present — never --all of every revision: locks
+// and pulls act on the checkout, so the list a lock button hangs on is the
+// checkout's. Locks are not read here: the lock server can be slow or
+// unreachable, and the listing must not wait on it — LFSLocks reads them
+// separately.
 func (r *Repo) LFSFiles() ([]LFSFile, error) {
-	out, err := r.run(slow, "lfs", "ls-files", "--all", "-l")
+	out, err := r.run(slow, "lfs", "ls-files", "-l")
 	if err != nil {
 		return nil, err
 	}
-	files := ParseLFSFiles(out)
-	locks, lockErr := r.run(slow, "lfs", "locks", "--json")
-	if lockErr == nil {
-		files = applyLFSLocks(files, locks)
-	}
-	return files, nil
+	return ParseLFSFiles(out), nil
 }

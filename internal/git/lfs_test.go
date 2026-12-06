@@ -21,7 +21,12 @@ import (
 // real install into the global configuration $GIT_CONFIG_GLOBAL names, and
 // appends the tracked lines of track to the working tree's .gitattributes.
 // LFS_FAKE_VERSION_FAIL asks version to fail instead, as git-lfs itself
-// would when its own installation is broken.
+// would when its own installation is broken. ls-files, locks, lock and
+// unlock read their answers from files of the state directory
+// $LFS_FAKE_STATE names — ls-files.txt for the listing, locks.json for the
+// locks, and the presence of ls-files.fail, locks.fail or lock.fail failing
+// the command — so a test can change the answers mid-run by rewriting the
+// files.
 const fakeGitLFSScript = `#!/bin/sh
 if [ -n "$LFS_FAKE_LOG" ]; then
   printf '%s\0' "$@" >> "$LFS_FAKE_LOG"
@@ -45,6 +50,36 @@ case "$1" in
     if [ "$1" = "--" ]; then shift; fi
     for p in "$@"; do printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$p" >> .gitattributes; done
     ;;
+  ls-files)
+    if [ -f "$LFS_FAKE_STATE/ls-files.fail" ]; then
+      printf '%s\n' "ls-files unsupported in the fixture" >&2
+      exit 3
+    fi
+    if [ -f "$LFS_FAKE_STATE/ls-files.txt" ]; then
+      printf '%s' "$(cat "$LFS_FAKE_STATE/ls-files.txt")"
+    fi
+    ;;
+  locks)
+    if [ -f "$LFS_FAKE_STATE/locks.fail" ]; then
+      printf '%s\n' "locks unsupported in the fixture" >&2
+      exit 3
+    fi
+    if [ -f "$LFS_FAKE_STATE/locks.json" ]; then
+      printf '%s' "$(cat "$LFS_FAKE_STATE/locks.json")"
+    else
+      printf '%s' '[]'
+    fi
+    ;;
+  lock|unlock)
+    force=no
+    for a in "$@"; do
+      if [ "$a" = "--force" ]; then force=yes; fi
+    done
+    if [ -f "$LFS_FAKE_STATE/lock.fail" ] && [ "$force" = "no" ]; then
+      printf '%s\n' "lock rejected in the fixture" >&2
+      exit 3
+    fi
+    ;;
 esac
 `
 
@@ -57,7 +92,33 @@ func writeFakeGitLFS(t *testing.T, binDir string) string {
 	}
 	log := filepath.Join(t.TempDir(), "lfs-invocations.log")
 	t.Setenv("LFS_FAKE_LOG", log)
+	t.Setenv("LFS_FAKE_STATE", t.TempDir())
 	return log
+}
+
+// lfsFakeState writes content into the stand-in's state directory as name,
+// changing what ls-files, locks or a lock answers on its next invocation.
+func lfsFakeState(t *testing.T, name, content string) {
+	t.Helper()
+	state := os.Getenv("LFS_FAKE_STATE")
+	if state == "" {
+		t.Fatal("LFS_FAKE_STATE is not set: writeFakeGitLFS did not run")
+	}
+	if err := os.WriteFile(filepath.Join(state, name), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lfsFakeRemove deletes name from the stand-in's state directory.
+func lfsFakeRemove(t *testing.T, name string) {
+	t.Helper()
+	state := os.Getenv("LFS_FAKE_STATE")
+	if state == "" {
+		t.Fatal("LFS_FAKE_STATE is not set: writeFakeGitLFS did not run")
+	}
+	if err := os.Remove(filepath.Join(state, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
 }
 
 // lfsTestPATH is a PATH that certainly holds no git-lfs and no other
@@ -419,4 +480,139 @@ func TestLFSBoundaries(t *testing.T) {
 		_, _ = New(&LocalExecutor{Dir: dir, Path: PathProcess}).run(quick, "merge", "side")
 		checkRepo(t, dir)
 	})
+}
+
+// The file list runs git lfs ls-files -l exactly — the checked-out revision
+// alone, never --all of every revision — and asks the lock server nothing:
+// locks have their own function, so no locks invocation may appear in the
+// stand-in's log. The parsed rows carry the path, the object id and the
+// presence mark of the checkout.
+func TestLFSFiles(t *testing.T) {
+	dir := testRepo(t)
+	bin := t.TempDir()
+	log := writeFakeGitLFS(t, bin)
+	t.Setenv("PATH", lfsTestPATH(bin))
+	lfsFakeState(t, "ls-files.txt", "aaaa1111 * assets/present.bin\nbbbb2222 - assets/pointer file 日本語.bin\n")
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
+
+	files, err := r.LFSFiles()
+	if err != nil {
+		t.Fatalf("LFSFiles: %v", err)
+	}
+	want := []LFSFile{
+		{Path: "assets/present.bin", ID: "aaaa1111", Present: true},
+		{Path: "assets/pointer file 日本語.bin", ID: "bbbb2222", Present: false},
+	}
+	if !reflect.DeepEqual(files, want) {
+		t.Fatalf("files = %+v, want %+v", files, want)
+	}
+
+	calls := readFakeLFSLog(t, log)
+	if len(calls) != 1 {
+		t.Fatalf("LFSFiles ran %d invocations %+v, want exactly one ls-files", len(calls), calls)
+	}
+	if !reflect.DeepEqual(calls[0].args, []string{"ls-files", "-l"}) {
+		t.Fatalf("the ls-files invocation = %v, want [ls-files -l] without --all", calls[0].args)
+	}
+
+	// An empty output returns no files and no error.
+	lfsFakeState(t, "ls-files.txt", "")
+	files, err = r.LFSFiles()
+	if err != nil {
+		t.Fatalf("LFSFiles of an empty listing: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("files of empty listing = %+v, want none", files)
+	}
+
+	// A failing ls-files returns the command's own error.
+	lfsFakeState(t, "ls-files.fail", "x")
+	if _, err := r.LFSFiles(); err == nil {
+		t.Fatal("LFSFiles of a failing ls-files returned no error")
+	} else if !strings.Contains(err.Error(), "ls-files unsupported in the fixture") {
+		t.Fatalf("LFSFiles error = %q, want the stand-in's complaint", err)
+	}
+	lfsFakeRemove(t, "ls-files.fail")
+
+	// Without git-lfs on PATH, LFSFiles returns an error.
+	t.Setenv("PATH", lfsTestPATH(t.TempDir()))
+	if _, err := r.LFSFiles(); err == nil {
+		t.Fatal("LFSFiles without git-lfs installed returned no error")
+	}
+}
+
+// The lock list runs git lfs locks --json exactly once, parses each lock's
+// path, owner (both nested owner.name and flat ownername, or none) and id,
+// preserves paths with spaces, and returns the command's own failure — the
+// file list the caller already has must not silently lose the lock answers,
+// so the error travels back instead of an empty list.
+func TestLFSLocks(t *testing.T) {
+	dir := testRepo(t)
+	bin := t.TempDir()
+	log := writeFakeGitLFS(t, bin)
+	t.Setenv("PATH", lfsTestPATH(bin))
+	lfsFakeState(t, "locks.json", `[{"path":"assets/a file.bin","owner":{"name":"Ada"},"id":"42"},{"path":"flat.dat","ownername":"Bea","id":"7"},{"path":"assets/no-owner.bin","id":"99"},{"path":"assets/empty-owner.bin","owner":{"name":""},"id":"100"}]`)
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
+
+	locks, err := r.LFSLocks()
+	if err != nil {
+		t.Fatalf("LFSLocks: %v", err)
+	}
+	want := []LFSLockInfo{
+		{Path: "assets/a file.bin", Owner: "Ada", ID: "42"},
+		{Path: "flat.dat", Owner: "Bea", ID: "7"},
+		{Path: "assets/no-owner.bin", Owner: "", ID: "99"},
+		{Path: "assets/empty-owner.bin", Owner: "", ID: "100"},
+	}
+	if !reflect.DeepEqual(locks, want) {
+		t.Fatalf("locks = %+v, want %+v", locks, want)
+	}
+	calls := readFakeLFSLog(t, log)
+	if len(calls) != 1 {
+		t.Fatalf("LFSLocks ran %d invocations %+v, want exactly one locks", len(calls), calls)
+	}
+	if !equalStringSlices(calls[0].args, []string{"locks", "--json"}) {
+		t.Fatalf("the locks invocation = %v, want [locks --json]", calls[0].args)
+	}
+
+	// The lock server refusing — no lock support on the remote — is the
+	// command's own error, never an empty list.
+	lfsFakeState(t, "locks.fail", "x")
+	if _, err := r.LFSLocks(); err == nil {
+		t.Fatal("LFSLocks of a failing lock server returned no error")
+	} else if !strings.Contains(err.Error(), "locks unsupported in the fixture") {
+		t.Fatalf("LFSLocks error = %q, want the stand-in's complaint", err)
+	}
+	lfsFakeRemove(t, "locks.fail")
+
+	// Empty array and null answers both parse as no locks.
+	for _, raw := range []string{"[]", "null"} {
+		lfsFakeState(t, "locks.json", raw)
+		locks, err = r.LFSLocks()
+		if err != nil {
+			t.Fatalf("LFSLocks of %s: %v", raw, err)
+		}
+		if len(locks) != 0 {
+			t.Fatalf("locks of %s = %+v, want none", raw, locks)
+		}
+	}
+
+	// Without git-lfs on PATH, LFSLocks returns an error.
+	t.Setenv("PATH", lfsTestPATH(t.TempDir()))
+	if _, err := r.LFSLocks(); err == nil {
+		t.Fatal("LFSLocks without git-lfs installed returned no error")
+	}
+}
+
+// equalStringSlices compares two argument lists exactly.
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
