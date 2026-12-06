@@ -190,6 +190,7 @@ func screenshotStates() []screenshotState {
 		{name: "commit-box-options", setup: setupScreenshotCommitBoxOptions, crop: screenshotCropRegion, region: image.Rect(232, 415, 604, 580)},
 		{name: "sidebar-pin-hide", setup: setupScreenshotSidebarPinHide, crop: screenshotCropRegion, region: image.Rect(0, 170, 232, 352)},
 		{name: "drop-stashes-dialog", setup: setupScreenshotDropStashesDialog, crop: screenshotCropRegion, region: image.Rect(360, 280, 840, 520)},
+		{name: "history-all-files", setup: setupScreenshotHistoryAllFiles, crop: screenshotCropRegion, region: image.Rect(232, 508, 1000, 628)},
 	}
 }
 
