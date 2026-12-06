@@ -144,6 +144,7 @@ var menuBarSpec = []struct {
 	items []menuSpecItem
 }{
 	{menu: "application", items: []menuSpecItem{
+		{menuIDCheckForUpdates, "Check for Updates…", ""},
 		{menuIDSettings, "Settings…", "CmdOrCtrl+,"},
 	}},
 	{menu: "File", items: []menuSpecItem{

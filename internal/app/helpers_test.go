@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/store"
+	"github.com/zhdsmy/branchline/internal/update"
 )
 
 const queueTimeout = 10 * time.Second
@@ -50,6 +53,12 @@ func newTestApp(t *testing.T, repos ...store.Repo) *testHarness {
 	a := newApp(s)
 	a.postFn = q.post
 	a.spawnFn = q.spawn
+	// Tests never touch the network: any update check that was not given its
+	// own httptest server fails the test instead of dialing out.
+	a.updateFetchFn = func(ctx context.Context) (*update.Release, error) {
+		t.Errorf("update check ran without a test fetch implementation; use installUpdateFetch or blockingUpdateFetch")
+		return nil, errTestUpdateFetchMissing
+	}
 
 	h := &testHarness{
 		t:     t,
@@ -61,6 +70,10 @@ func newTestApp(t *testing.T, repos ...store.Repo) *testHarness {
 	h.ui.Frame()
 	return h
 }
+
+// errTestUpdateFetchMissing is the error the default test fetch answers, so
+// a test that accidentally starts a check fails rather than hanging.
+var errTestUpdateFetchMissing = errors.New("update check has no test fetch implementation")
 
 // instantView wraps view so every frame shows animations at their targets at
 // once. The Tester's clock only moves under Advance, so an animation an input

@@ -23,16 +23,17 @@ var menuBarShapeSpec = []struct {
 }{
 	{menu: "application", lines: []string{
 		"0|normal|about||About " + mygo.App.Name() + "|",
-		"1|separator||||",
-		"2|normal||menu.settings|Settings…|CmdOrCtrl+,",
-		"3|separator||||",
-		"4|normal|services||Services|",
-		"5|separator||||",
-		"6|normal|hide||Hide " + mygo.App.Name() + "|Cmd+H",
-		"7|normal|hideOthers||Hide Others|Alt+Cmd+H",
-		"8|normal|unhide||Show All|",
-		"9|separator||||",
-		"10|normal|quit||Quit " + mygo.App.Name() + "|Cmd+Q",
+		"1|normal||menu.check-for-updates|Check for Updates…|",
+		"2|separator||||",
+		"3|normal||menu.settings|Settings…|CmdOrCtrl+,",
+		"4|separator||||",
+		"5|normal|services||Services|",
+		"6|separator||||",
+		"7|normal|hide||Hide " + mygo.App.Name() + "|Cmd+H",
+		"8|normal|hideOthers||Hide Others|Alt+Cmd+H",
+		"9|normal|unhide||Show All|",
+		"10|separator||||",
+		"11|normal|quit||Quit " + mygo.App.Name() + "|Cmd+Q",
 	}},
 	{menu: "File", lines: []string{
 		"0|normal||menu.file.new-repository|New Repository…|",
@@ -141,6 +142,7 @@ func quickLaunchCommandRows(items []command.Item) []command.Item {
 // Repository menus' commands in menu order, without Quick Launch… — the
 // palette never lists itself. The triple is ID, title and detail.
 var wantCommandRows = [][3]string{
+	{"cmd:menu.check-for-updates", "Check for Updates…", "App menu"},
 	{"cmd:menu.settings", "Settings…", "App menu"},
 	{"cmd:menu.file.new-repository", "New Repository…", "File menu"},
 	{"cmd:menu.file.clone", "Clone…", "File menu"},
@@ -788,6 +790,7 @@ func TestQuickLaunchCommandsLoopbackSSH(t *testing.T) {
 // or upstream Key constants is caught for every single command, not only a
 // sample.
 var wantCommandShortcuts = map[string]command.Shortcut{
+	menuIDCheckForUpdates:    {},
 	menuIDSettings:           {Mods: ui.Cmd, Key: ui.KeyComma},
 	menuIDNewRepository:      {},
 	menuIDClone:              {Mods: ui.Shift | ui.Cmd, Key: ui.KeyN},

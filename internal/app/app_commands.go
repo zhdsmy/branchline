@@ -30,9 +30,12 @@ const (
 	cmdEnableUpdateSubmodules
 	cmdEnableAddSubmodule
 	cmdEnableOpenInEditor
+	// cmdEnableUpdateCheck marks Check for Updates…: enabled like the File
+	// menu's entries, except while a check is already in flight.
+	cmdEnableUpdateCheck
 )
 
-// commandEnableSnap captures the seven boolean inputs of every command's
+// commandEnableSnap captures the boolean inputs of every command's
 // ungated enabled state on the stack. Every field governs at least one listed
 // palette command, so comparing two snapshots is an exact, zero-allocation
 // check for whether any command's enabled state changed between frames.
@@ -44,6 +47,7 @@ type commandEnableSnap struct {
 	updateSubmodules bool
 	addSubmodule     bool
 	openInEditor     bool
+	updateCheck      bool
 }
 
 // commandEnableSnapshot evaluates the ungated command-enablement inputs of
@@ -57,6 +61,7 @@ func (a *app) commandEnableSnapshot() commandEnableSnap {
 		updateSubmodules: a.menuUpdateSubmodulesEnabled(),
 		addSubmodule:     a.menuAddSubmoduleEnabled(),
 		openInEditor:     a.menuOpenInEditorEnabled(),
+		updateCheck:      a.updateCheckEnabled(),
 	}
 }
 
@@ -82,6 +87,8 @@ func (s commandEnableSnap) enabled(c *appCommand) (enabled, managed bool) {
 		return s.addSubmodule, true
 	case cmdEnableOpenInEditor:
 		return s.openInEditor, true
+	case cmdEnableUpdateCheck:
+		return s.updateCheck, true
 	default:
 		panic("app: unknown command enable kind")
 	}
@@ -115,6 +122,9 @@ type appCommand struct {
 // menu bar reads the entries by ID, so its own separators and role items
 // stay where they are.
 var appCommands = []appCommand{
+	{ID: menuIDCheckForUpdates, Title: "Check for Updates…", Menu: "App", Enable: cmdEnableUpdateCheck, Run: func(a *app) {
+		a.checkForUpdatesManual()
+	}},
 	{ID: menuIDSettings, Title: "Settings…", Accelerator: "CmdOrCtrl+,", Menu: "App", Enable: cmdEnableExempt, Run: func(a *app) {
 		a.openSettings()
 	}},
