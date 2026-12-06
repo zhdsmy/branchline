@@ -59,9 +59,12 @@ func newRecordedPushApp(t *testing.T, initial ...store.Repo) (*testHarness, *com
 	return h, rec
 }
 
-// requireNoGitPush asserts no git push ran through the repository the app opened.
+// requireNoGitPush asserts no git push ran through the repository the app
+// opened. The completeness guard comes first: past the log's record cap a
+// push could have run inside what dropped and this scan would pass anyway.
 func requireNoGitPush(t *testing.T, l *git.CommandLog) {
 	t.Helper()
+	requireCommandLogComplete(t, l)
 	records, _ := l.Snapshot()
 	for _, r := range records {
 		if len(r.Args) > 0 && r.Args[0] == "push" {
