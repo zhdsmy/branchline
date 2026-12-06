@@ -208,15 +208,6 @@ func TestStashPatchRoundTripAppliesToFirstParent(t *testing.T) {
 	}
 }
 
-func readBytes(t *testing.T, path string) []byte {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	return data
-}
-
 // A stash saved without -u has no untracked commit: the patch is the
 // worktree commit's diff alone, mentioning no untracked file, and a stash
 // that carries untracked files only still patches those files into the
