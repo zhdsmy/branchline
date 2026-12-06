@@ -7,14 +7,18 @@ package app
 // of .issuetracker show read-only.
 
 import (
+	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // typeInRuleField types text into the field labeled label — one of the
@@ -531,6 +535,84 @@ func TestRepoSettingsTabWidthLiveUpdateAndSharedErrNonBlocking(t *testing.T) {
 	}
 }
 
+// commitBoxCommandCounter counts the four git invocations of the
+// commit-box-defaults read — commit.template, commit.gpgsign, the clone-local
+// tracker rules script and the shared tracker rules script — directly at the
+// executor, with no capacity bound. Counting through a shared CommandLog
+// instead silently loses them: the log keeps at most 64 records, and the
+// reload fan-out racing the post-commit defaults read fills the rest, so the
+// last invocation of the read — the shared script — went missing whenever the
+// race ran long.
+type commitBoxCommandCounter struct {
+	real git.Executor
+
+	template atomic.Int64
+	gpgSign  atomic.Int64
+	clone    atomic.Int64
+	shared   atomic.Int64
+}
+
+func (e *commitBoxCommandCounter) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	if slices.Contains(args, "commit.template") {
+		e.template.Add(1)
+	}
+	if slices.Contains(args, "commit.gpgsign") {
+		e.gpgSign.Add(1)
+	}
+	joined := strings.Join(args, " ")
+	if strings.Contains(joined, "rev-parse --git-path issuetracker") {
+		e.clone.Add(1)
+	}
+	if strings.Contains(joined, "f=.issuetracker;") {
+		e.shared.Add(1)
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *commitBoxCommandCounter) Describe() string { return e.real.Describe() }
+
+// counts returns the four counters in the commit-box-defaults read order.
+func (e *commitBoxCommandCounter) counts() (template, gpgSign, clone, shared int64) {
+	return e.template.Load(), e.gpgSign.Load(), e.clone.Load(), e.shared.Load()
+}
+
+// total returns every commit-box-defaults invocation counted so far.
+func (e *commitBoxCommandCounter) total() int64 {
+	template, gpgSign, clone, shared := e.counts()
+	return template + gpgSign + clone + shared
+}
+
+// drainCommitBoxCommandsSettled drains the UI queue until the counter stops
+// growing: after the drain whose count is unchanged, every read the commits
+// and reloads so far spawned is over. The drain itself is what waits for the
+// workers — the re-read settles only the reads a drained callback started.
+func drainCommitBoxCommandsSettled(t *testing.T, h *testHarness, counter *commitBoxCommandCounter) {
+	t.Helper()
+	for {
+		before := counter.total()
+		h.drain()
+		if counter.total() == before {
+			return
+		}
+	}
+}
+
+// installCommitBoxCommandCounter wires counter into the harness as the
+// repository's executor before the repository opens, so the initial load's
+// commit-box-defaults read counts too. Writes share the repository's
+// executor through the shallow copies of the read and write paths, so the
+// wrapper sees every command the test drives. This flow reads no working
+// tree file through git, which is the one path a wrapped executor cannot
+// serve.
+func installCommitBoxCommandCounter(t *testing.T, h *testHarness, counter *commitBoxCommandCounter) {
+	t.Helper()
+	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
+		repo := defaultOpenGitRepo(meta)
+		counter.real = repo.Exec
+		return repo.WithExecutor(counter)
+	}
+}
+
 // Initial repository load and each post-commit defaults read invoke the
 // clone-local and shared tracker rule scripts once each inside the single
 // commit-box-defaults worker.
@@ -539,24 +621,24 @@ func TestCommitBoxDefaultsTrackerCommandCount(t *testing.T) {
 	repo := newGitRepo(t, "rst-cmdcount")
 	repo.CommitFile("a.txt", "one\n", "initial")
 
-	h, cmdLog := openLoggedRepoSettingsHarness(t, repo)
-	countTrackerReads := func(records []git.CommandRecord) (clone, shared int) {
-		for _, rec := range records {
-			joined := strings.Join(rec.Args, " ")
-			if strings.Contains(joined, "rev-parse --git-path issuetracker") {
-				clone++
-			}
-			if strings.Contains(joined, "f=.issuetracker;") {
-				shared++
-			}
-		}
-		return clone, shared
+	counter := &commitBoxCommandCounter{}
+	h := newTestApp(t)
+	installCommitBoxCommandCounter(t, h, counter)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("initial snapshot load failed: %v", err)
 	}
 
-	recsInitial, _ := cmdLog.Snapshot()
-	c0, s0 := countTrackerReads(recsInitial)
+	t0, g0, c0, s0 := counter.counts()
 	if c0 != 1 || s0 != 1 {
 		t.Fatalf("initial load tracker reads = (clone=%d, shared=%d), want (1, 1)", c0, s0)
+	}
+	// The initial load runs all four commit-box-defaults git invocations once
+	// each: commit.template, commit.gpgsign, clone tracker rules, shared
+	// tracker rules.
+	if t0 != 1 || g0 != 1 {
+		t.Fatalf("initial commit-box-defaults config reads = (template=%d, gpgsign=%d), want (1, 1)", t0, g0)
 	}
 
 	// Make a commit through the real Changes UI and verify the post-commit
@@ -568,34 +650,13 @@ func TestCommitBoxDefaultsTrackerCommandCount(t *testing.T) {
 	h.drain()
 	typeCommitMessage(t, h, "second commit")
 	mustClick(t, h, "Commit")
-	h.drain()
+	drainCommitBoxCommandsSettled(t, h, counter)
 
-	recsAfterCommit, _ := cmdLog.Snapshot()
-	c1, s1 := countTrackerReads(recsAfterCommit)
+	t1, g1, c1, s1 := counter.counts()
 	if c1-c0 != 1 || s1-s0 != 1 {
 		t.Fatalf("post-commit tracker reads delta = (clone=%d, shared=%d), want (1, 1)", c1-c0, s1-s0)
 	}
-
-	// Count all four commit-box-defaults git invocations (commit.template,
-	// commit.gpgsign, clone tracker rules, shared tracker rules) across both
-	// the initial load and the post-commit refresh.
-	countDefaults := func(records []git.CommandRecord) int {
-		n := 0
-		for _, rec := range records {
-			joined := strings.Join(rec.Args, " ")
-			if strings.Contains(joined, "commit.template") ||
-				strings.Contains(joined, "commit.gpgsign") ||
-				strings.Contains(joined, "rev-parse --git-path issuetracker") ||
-				strings.Contains(joined, "f=.issuetracker;") {
-				n++
-			}
-		}
-		return n
-	}
-	if d0 := countDefaults(recsInitial); d0 != 4 {
-		t.Fatalf("initial commit-box-defaults git commands = %d, want 4", d0)
-	}
-	if d1 := countDefaults(recsAfterCommit) - countDefaults(recsInitial); d1 != 4 {
-		t.Fatalf("post-commit commit-box-defaults git commands = %d, want 4", d1)
+	if t1-t0 != 1 || g1-g0 != 1 {
+		t.Fatalf("post-commit commit-box-defaults config reads delta = (template=%d, gpgsign=%d), want (1, 1)", t1-t0, g1-g0)
 	}
 }

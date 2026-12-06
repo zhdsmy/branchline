@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -792,12 +793,43 @@ func TestRemoteEditCancelMidUpload(t *testing.T) {
 	}
 }
 
+// sighupDefaultDuringTest makes the Go runtime catch SIGHUP for the test's
+// duration so the shells it spawns start with the default disposition, and
+// asserts afterwards that the test process ends with the disposition it
+// started with. A caught signal resets to the default across exec, while an
+// ignored one stays ignored — so a runner that ignores SIGHUP, some
+// non-interactive terminals do, would otherwise hand the test's shell an
+// untrappable SIGHUP, and the save script's HUP trap could never install.
+// Production is unaffected either way: the script runs through ssh on the
+// server, whose own shell starts with the default.
+func sighupDefaultDuringTest(t *testing.T) {
+	t.Helper()
+	startIgnored := signal.Ignored(syscall.SIGHUP)
+	ch := make(chan os.Signal, 1)
+	signal.Notify(ch, syscall.SIGHUP)
+	t.Cleanup(func() {
+		signal.Stop(ch)
+		// Stop drops the Go handler; restoring the process disposition asks
+		// for the state the test started from: an ignored SIGHUP ignores it
+		// again, anything else resets to the runtime's own.
+		if startIgnored {
+			signal.Ignore(syscall.SIGHUP)
+		} else {
+			signal.Reset(syscall.SIGHUP)
+		}
+		if got := signal.Ignored(syscall.SIGHUP); got != startIgnored {
+			t.Errorf("SIGHUP ignored = %v after the test, want the %v it started with", got, startIgnored)
+		}
+	})
+}
+
 // TestRemoteEditSaveSignals runs the exact command the save sends to the
 // server — the same script text, wrapped for /bin/sh as in production —
 // signals it with HUP, INT and TERM while it reads standard input, then
 // closes the input: the script must exit 129, 130 or 143, remove the
 // temporary file and leave the original alone.
 func TestRemoteEditSaveSignals(t *testing.T) {
+	sighupDefaultDuringTest(t)
 	for _, tc := range []struct {
 		name string
 		sig  syscall.Signal
