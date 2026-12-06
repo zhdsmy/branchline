@@ -33,10 +33,16 @@ import (
 // $LFS_FAKE_LOG, answers version with the fixed 3.6.1 line, writes the
 // filter configuration of a real install into the global configuration
 // $GIT_CONFIG_GLOBAL names, and appends the tracked lines of track to the
-// working tree's .gitattributes.
+// working tree's .gitattributes. ls-files, locks, lock and unlock read their
+// answers from files of the state directory $LFS_FAKE_STATE names —
+// ls-files.txt for the listing, locks.json for the locks, and the presence
+// of ls-files.fail, locks.fail or lock.fail failing the command — so a test
+// can change the answers mid-run by rewriting the files. A plain lock or
+// unlock fails while lock.fail exists; the --force form does not.
 const fakeGitLFSAppScript = `#!/bin/sh
 printf '%s\0' "$@" >> "$LFS_FAKE_LOG"
 printf '\n' >> "$LFS_FAKE_LOG"
+state=${LFS_FAKE_STATE:-/dev/null}
 case "$1" in
   version)
     printf '%s\n' 'git-lfs/3.6.1 (fixture; test fake) linux/amd64; go 1.25'
@@ -60,7 +66,37 @@ case "$1" in
     if [ "$1" = "--" ]; then shift; fi
     for p in "$@"; do printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$p" >> .gitattributes; done
     ;;
-  fetch|pull|prune|locks|ls-files)
+  ls-files)
+    if [ -f "$state/ls-files.fail" ]; then
+      printf '%s\n' "ls-files unsupported in the fixture" >&2
+      exit 3
+    fi
+    if [ -f "$state/ls-files.txt" ]; then
+      printf '%s' "$(cat "$state/ls-files.txt")"
+    fi
+    ;;
+  locks)
+    if [ -f "$state/locks.fail" ]; then
+      printf '%s\n' "locks unsupported in the fixture" >&2
+      exit 3
+    fi
+    if [ -f "$state/locks.json" ]; then
+      printf '%s' "$(cat "$state/locks.json")"
+    else
+      printf '%s' '[]'
+    fi
+    ;;
+  lock|unlock)
+    force=no
+    for a in "$@"; do
+      if [ "$a" = "--force" ]; then force=yes; fi
+    done
+    if [ -f "$state/lock.fail" ] && [ "$force" = "no" ]; then
+      printf '%s\n' "lock rejected in the fixture" >&2
+      exit 3
+    fi
+    ;;
+  fetch|pull|prune)
     ;;
   *)
     printf '%s\n' "git-lfs fixture: unexpected command $1" >&2
@@ -92,6 +128,7 @@ func installLFSEnvironment(t *testing.T, h *testHarness, installed bool) string 
 		}
 	}
 	t.Setenv("LFS_FAKE_LOG", log)
+	t.Setenv("LFS_FAKE_STATE", t.TempDir())
 	t.Setenv("PATH", lfsAppPATH(bin))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")

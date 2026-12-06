@@ -64,6 +64,24 @@ type lfsUIState struct {
 	// pruneConfirming swaps the dialog body for the prune warning: the
 	// destructive confirm alone runs the prune.
 	pruneConfirming bool
+
+	// filesShown is whether Show Files was clicked; the rest of the files
+	// fields is what its read produced: the rows with the locks merged on,
+	// the failure of the listing or of the locks alone, and the unborn
+	// notice of a repository without commits. forceEligible is the set of
+	// paths whose plain unlock failed, arming their Force Unlock button
+	// until the next re-read.
+	filesShown    bool
+	filesReading  bool
+	filesErr      string
+	filesUnborn   bool
+	files         []lfsFileRow
+	locksErr      string
+	forceEligible map[string]bool
+
+	// forceConfirm swaps the dialog body for the force-unlock warning of
+	// one row: the destructive confirm alone runs the unlock with --force.
+	forceConfirm *lfsForceConfirm
 }
 
 // lfsUI returns the app's dialog state, discarding everything of a
@@ -110,6 +128,7 @@ func (a *app) closeLFSDialog() {
 	st.gen++
 	a.session.cancelRead(lfsReadScope)
 	a.session.cancelRead(lfsPreviewScope)
+	a.session.cancelRead(lfsFilesScope)
 }
 
 // lfsStatus is what one status read produces.
@@ -442,6 +461,7 @@ func (a *app) lfsDialogBody(c *ui.Context, p palette, st *lfsUIState, busy bool)
 
 	a.lfsTrackedSection(c, p, st, busy)
 	a.lfsObjectsSection(c, p, st, busy)
+	a.lfsFilesSection(c, p, st, busy)
 }
 
 // lfsTrackedSection renders the tracked patterns: the list, the pattern
