@@ -193,7 +193,7 @@ func (a *app) submitLFSSetup() {
 	}, func(err error) {
 		if err == nil {
 			cur := lfsUI(a)
-			if cur.open && !cur.reading {
+			if cur.open {
 				a.startLFSRead(cur)
 			}
 		}
@@ -262,9 +262,11 @@ func (a *app) submitLFSTrack() {
 			cur.previewFor = ""
 			cur.previewFiles = nil
 			cur.previewErr = ""
-			if !cur.reading {
-				a.startLFSRead(cur)
-			}
+			// The re-read restarts even when one is already in flight —
+			// a read the session supersedes answers nothing — so a second
+			// track finishing while the first one's re-read still runs,
+			// the ordinary case on a server, never strands the list.
+			a.startLFSRead(cur)
 		}
 	})
 }
