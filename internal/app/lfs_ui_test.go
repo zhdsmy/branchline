@@ -10,6 +10,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,19 @@ func lfsInvocations(t *testing.T, log string) [][]string {
 // lfsStateOf returns the app's Git LFS dialog state.
 func lfsStateOf(h *testHarness) *lfsUIState {
 	return lfsUI(h.app)
+}
+
+// lfsAccessHas reports whether the accessibility tree — cut at the open
+// dialog, so the repository page behind it never answers — carries a node
+// named exactly s. File names the preview asserts on live in the page's
+// changes list as well as in the dialog, so only the tree cut apart them.
+func lfsAccessHas(h *testHarness, s string) bool {
+	for _, info := range h.ui.AccessAll() {
+		if info.Name == s {
+			return true
+		}
+	}
+	return false
 }
 
 // openLFSThroughMenu opens the Git LFS dialog through the real menu item,
@@ -638,5 +652,128 @@ func TestLFSQuickLaunchFindsCommand(t *testing.T) {
 	h.ui.Frame()
 	if !lfsStateOf(h).open {
 		t.Fatalf("choosing Git LFS… in the palette did not open the dialog; texts=%q", h.ui.Texts())
+	}
+}
+
+// Track writes the pattern into .gitattributes and stages it, the patterns
+// list gains the line, and the input clears. An input of whitespace alone
+// disables both the preview and the track button.
+func TestLFSTrackWritesAttributesAndStages(t *testing.T) {
+	repo := newGitRepo(t, "lfs-track")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, _ := openLFSHarness(t, repo, true)
+	h.drain()
+
+	// Whitespace alone disables both buttons.
+	typeInLFSField(t, h, "Pattern to Track", "   ")
+	preview := lfsButton(t, h, "Preview Matches")
+	track := lfsButton(t, h, "Track Pattern")
+	if !preview.Disabled {
+		t.Error("Preview is enabled for a whitespace-only pattern")
+	}
+	if !track.Disabled {
+		t.Error("Track is enabled for a whitespace-only pattern")
+	}
+
+	typeInLFSField(t, h, "Pattern to Track", "*.bin")
+	track = lfsButton(t, h, "Track Pattern")
+	if track.Disabled {
+		t.Fatal("Track is disabled for a real pattern")
+	}
+	clickLFSButton(t, h, "Track Pattern")
+	h.drain()
+
+	attributes, err := os.ReadFile(filepath.Join(repo.Path(), ".gitattributes"))
+	if err != nil {
+		t.Fatalf(".gitattributes was not written: %v", err)
+	}
+	if !strings.Contains(string(attributes), "*.bin filter=lfs") {
+		t.Fatalf(".gitattributes = %q, want the tracked line", attributes)
+	}
+	staged := repo.Git("diff", "--cached", "--name-only")
+	if !strings.Contains(staged, ".gitattributes") {
+		t.Fatalf(".gitattributes is not staged: %q", staged)
+	}
+	found := false
+	for _, pattern := range lfsStateOf(h).patterns {
+		if pattern == "*.bin" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the patterns state did not gain *.bin: %v", lfsStateOf(h).patterns)
+	}
+	if !h.ui.HasText("*.bin") {
+		t.Errorf("the patterns list did not gain *.bin; texts=%q", h.ui.Texts())
+	}
+	if draft := lfsStateOf(h).trackDraft; draft != "" {
+		t.Errorf("the input kept %q after the track", draft)
+	}
+}
+
+// Preview lists the working-tree files the pattern would put in Git LFS —
+// capped at twenty with the count of the rest — and no matches reads as
+// such.
+func TestLFSPreviewListsMatches(t *testing.T) {
+	repo := newGitRepo(t, "lfs-preview")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	for _, name := range []string{"art/one.bin", "art/two.bin", "notes.txt"} {
+		repo.WriteFile(name, "x\n")
+	}
+	repo.Git("add", "-A")
+	h, _ := openLFSHarness(t, repo, true)
+	h.drain()
+
+	typeInLFSField(t, h, "Pattern to Track", "*.bin")
+	clickLFSButton(t, h, "Preview Matches")
+	h.drain()
+
+	for _, want := range []string{"art/one.bin", "art/two.bin"} {
+		if !lfsAccessHas(h, want) {
+			t.Errorf("preview missing %q; texts=%q", want, h.ui.Texts())
+		}
+	}
+	if lfsAccessHas(h, "notes.txt") {
+		t.Error("a non-matching file is in the preview")
+	}
+
+	// No match.
+	typeInLFSField(t, h, "Pattern to Track", "*.zzz")
+	clickLFSButton(t, h, "Preview Matches")
+	h.drain()
+	if !h.ui.HasText("No files match yet.") {
+		t.Errorf("the empty preview notice is missing; texts=%q", h.ui.Texts())
+	}
+	if lfsAccessHas(h, "art/one.bin") {
+		t.Error("the stale preview survived a new pattern")
+	}
+}
+
+// More than twenty matches cap the listing and count the rest.
+func TestLFSPreviewCapsAtTwenty(t *testing.T) {
+	repo := newGitRepo(t, "lfs-preview-cap")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	for i := 0; i < 25; i++ {
+		repo.WriteFile(fmt.Sprintf("f%02d.bin", i), "x\n")
+	}
+	repo.Git("add", "-A")
+	h, _ := openLFSHarness(t, repo, true)
+	h.drain()
+
+	typeInLFSField(t, h, "Pattern to Track", "*.bin")
+	clickLFSButton(t, h, "Preview Matches")
+	h.drain()
+
+	if !h.ui.HasText("and 5 more") {
+		t.Errorf("the overflow count is missing; texts=%q", h.ui.Texts())
+	}
+	if lfsAccessHas(h, "f20.bin") {
+		t.Error("the twenty-first file shows in the capped preview")
+	}
+	if !lfsAccessHas(h, "f19.bin") {
+		t.Error("the twentieth file is missing from the preview")
 	}
 }
