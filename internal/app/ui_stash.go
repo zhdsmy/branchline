@@ -251,6 +251,7 @@ func (a *app) stashSidebar(c *ui.Context) {
 	a.applyStashDialog(c)
 	a.dropStashDialog(c)
 	a.renameStashDialog(c)
+	a.dropStashesDialog(c)
 }
 
 // saveStashRow is the Save Stash entry at the head of the Stashes section.
@@ -371,6 +372,11 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 		m.Separator()
 		if m.Item("Drop…").Disabled(busy).Chosen() {
 			a.openDropStashDialog(s)
+		}
+		if len(a.session.Snapshot().Stashes) >= 2 {
+			if m.Item("Drop Stashes…").Disabled(busy).Chosen() {
+				a.openDropStashesDialog(s)
+			}
 		}
 		a.customCommandStashMenuItems(m, s)
 	})

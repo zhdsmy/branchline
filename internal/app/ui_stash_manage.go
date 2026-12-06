@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -139,4 +140,149 @@ func (a *app) startStashPatchExport(s git.Stash) {
 			})
 		})
 	})
+}
+
+// openDropStashesDialog captures every stash entry of the loaded snapshot
+// on the UI thread — its identity is what the deletion is verified against
+// — and opens the Drop Stashes dialog with the right-clicked entry checked
+// and the rest unchecked.
+func (a *app) openDropStashesDialog(s git.Stash) {
+	st := a.stashUI()
+	stashes := a.session.Snapshot().Stashes
+	targetKey := stashRowKey(s)
+	rows := make([]stashDropBatchRow, 0, len(stashes))
+	for _, entry := range stashes {
+		rows = append(rows, stashDropBatchRow{
+			target:  captureStashTarget(stashes, entry),
+			checked: stashRowKey(entry) == targetKey,
+		})
+	}
+	st.dropBatchRows = rows
+	st.dropBatchList = ui.ListState{}
+	st.dropBatchOpen = true
+}
+
+// closeDropStashesDialog closes the Drop Stashes dialog and drops every
+// captured row, so canceling, dismissing or switching repositories can
+// never delete and a reopened dialog starts from the repository as it is
+// then.
+func (a *app) closeDropStashesDialog() {
+	st := a.stashUI()
+	st.dropBatchOpen = false
+	st.dropBatchRows = nil
+	st.dropBatchList = ui.ListState{}
+}
+
+// dropBatchCheckedCount is how many rows of the dialog are still checked.
+func dropBatchCheckedCount(rows []stashDropBatchRow) int {
+	n := 0
+	for _, row := range rows {
+		if row.checked {
+			n++
+		}
+	}
+	return n
+}
+
+// dropBatchButtonText is the confirmation's counted label: singular for
+// exactly one checked entry.
+func dropBatchButtonText(count int) string {
+	if count == 1 {
+		return "Drop 1 Stash"
+	}
+	return fmt.Sprintf("Drop %d Stashes", count)
+}
+
+// dropStashesDialog is the confirmation modal deleting several stash
+// entries at once: every entry of the stash with its checkbox, the
+// right-clicked one pre-checked, the warning that the deletion is
+// permanent, and a destructive confirmation counting its checked rows.
+func (a *app) dropStashesDialog(c *ui.Context) {
+	p := a.pal
+	st := a.stashUI()
+	if !st.dropBatchOpen {
+		return
+	}
+	count := dropBatchCheckedCount(st.dropBatchRows)
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "stash-drop-batch-modal", &st.dropBatchOpen, "Drop Stashes", 440, func() {
+		st.dropBatchList.Key = func(row int) any { return st.dropBatchRows[row].target.name }
+		// The row and its checkbox must not share a name: an exact-text
+		// click would hit the row — selecting it — instead of toggling the
+		// box, so the row answers as the entry and the box as the action.
+		st.dropBatchList.Label = func(row int) string { return "Stash entry " + st.dropBatchRows[row].target.name }
+		ui.List(c.Key("stash-drop-batch-list"), &st.dropBatchList, len(st.dropBatchRows)).
+			MaxHeight(240).FillWidth().
+			Rows(func(r ui.ListRow) {
+				a.dropStashBatchRow(r.Context, p, &st.dropBatchRows[r.Index])
+			})
+		ui.Text(c, "Dropping permanently deletes the checked stashes. This cannot be undone.").FontSize(12).TextColor(p.danger)
+	},
+		dialogAction{key: "stash-drop-batch-cancel", text: "Cancel", label: "Cancel"},
+		dialogAction{key: "stash-drop-batch-confirm", text: dropBatchButtonText(count), label: "Confirm Drop Stashes", disabled: count == 0 || a.session.Busy(), destructive: true})
+	if cancelled {
+		a.closeDropStashesDialog()
+	}
+	if confirmed {
+		a.submitDropStashes()
+	}
+	if dismissed {
+		a.closeDropStashesDialog()
+	}
+	if !st.dropBatchOpen {
+		a.closeDropStashesDialog()
+	}
+}
+
+// dropStashBatchRow renders one entry of the Drop Stashes dialog: the
+// checkbox that includes the entry in the deletion, its monospace reflog
+// name and its message in one ellipsizing line.
+func (a *app) dropStashBatchRow(c *ui.Context, p palette, row *stashDropBatchRow) {
+	ui.Row(c.Key("stash-drop-batch-row-" + row.target.name)).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(2).Children(func() {
+		ui.Checkbox(c.Key("stash-drop-batch-check-"+row.target.name), &row.checked, "").Label("Drop " + row.target.name).Shrink(0)
+		ui.Text(c, row.target.name).Font("monospace").FontSize(12).TextColor(p.text).SingleLine().Shrink(0)
+		ui.Text(c, stashDisplayMessage(row.target.message, row.target.name)).FontSize(12).TextColor(p.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+	})
+}
+
+// submitDropStashes collects the checked targets on the UI thread, closes
+// the dialog, and deletes exactly them through the session's write path.
+func (a *app) submitDropStashes() {
+	st := a.stashUI()
+	var targets []stashTarget
+	for _, row := range st.dropBatchRows {
+		if row.checked {
+			targets = append(targets, row.target)
+		}
+	}
+	a.closeDropStashesDialog()
+	if len(targets) == 0 {
+		return
+	}
+	a.session.do(fmt.Sprintf("Drop %d stashes", len(targets)), func(r *git.Repo) error {
+		return stashDropBatchWithGuard(r, targets)
+	})
+}
+
+// stashDropBatchWithGuard re-verifies every target against the live reflog
+// before deleting anything: a read failure or one entry whose (hash,
+// message) group changed size since the dialog opened refuses the whole
+// batch — deleting some of the entries would lose stashes the user never
+// saw confirmed. Only then does one StashDropEntries run, resolving every
+// selection against the same live list and deleting from the largest index
+// down, so a shifted position deletes the entry the user checked and never
+// whatever moved into its captured place.
+func stashDropBatchWithGuard(repo *git.Repo, targets []stashTarget) error {
+	if len(targets) == 0 {
+		return fmt.Errorf("cannot drop stashes: no stash is checked")
+	}
+	for _, target := range targets {
+		if err := guardStashSelection(repo, target.selection, target.groupCount); err != nil {
+			return err
+		}
+	}
+	selections := make([]git.StashSelection, 0, len(targets))
+	for _, target := range targets {
+		selections = append(selections, target.selection)
+	}
+	return repo.StashDropEntries(selections)
 }
