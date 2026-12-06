@@ -281,7 +281,7 @@ func TestConflictResultEditorToolbarBytesUnaffected(t *testing.T) {
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
 
-	mustClick(t, h, "All Ours")
+	mustClick(t, h, "Use Ours for All Conflicts")
 	h.ui.Frame()
 	st := editorState(t, h)
 	if st.draft != want {
@@ -566,7 +566,7 @@ func TestConflictResultEditorActionDisabledBusy(t *testing.T) {
 }
 
 // TestConflictResultEditorDraftSync checks the two directions of the draft
-// synchronization: the checkboxes' recomposed draft shows in the editor, and
+// synchronization: a card button's resolved draft shows in the editor, and
 // typing into the editor lands in the draft and marks it dirty.
 func TestConflictResultEditorDraftSync(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-sync")
@@ -576,11 +576,11 @@ func TestConflictResultEditorDraftSync(t *testing.T) {
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
 
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	st := editorState(t, h)
 	if got := conflictResultBytes(t, h); got != st.draft {
-		t.Fatalf("editor content diverged from the composed draft:\neditor %q\ndraft  %q", got, st.draft)
+		t.Fatalf("editor content diverged from the resolved draft:\neditor %q\ndraft  %q", got, st.draft)
 	}
 
 	mustClick(t, h, "Conflict result")
@@ -974,56 +974,55 @@ func TestConflictResultEditorSameFrameSyncAndRefresh(t *testing.T) {
 	}
 }
 
-// TestConflictResultEditorResetClearsUndo verifies that recomposing the draft
-// through a hunk checkbox resets the editor's undo history, and that undoing a
-// subsequent action-bar edit stops at that recomposed state without crossing
-// the Reset.
+// TestConflictResultEditorResetClearsUndo verifies that reseeding the draft
+// — the editor loading another conflict's raw text — resets the buffer and
+// clears the undo history: undoing afterwards cannot resurrect the previous
+// file's draft, and the resolutions before the reseed form one undo chain
+// that reaches back to the text the buffer loaded with.
 func TestConflictResultEditorResetClearsUndo(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-reset-undo")
-	twoHunkMergeFixture(t, repo)
+	multiTypeMergeFixture(t, repo)
 
 	h := openConflictedMerge(t, repo)
-	selectConflictRow(t, h, "f.txt")
+	selectConflictRow(t, h, "uu.txt")
 	openMergeHunks(t, h)
 
 	mustClick(t, h, "Conflict result")
-	revealConflictHunk(t, h, 2)
-	mustClick(t, h, "Use Both 2")
-	h.ui.Frame()
-	if !editorState(t, h).resultEditor.Buffer.CanUndo() {
-		t.Fatal("action bar edit did not record an undo step")
-	}
-
-	// Checkbox recompute resets the buffer and clears prior undo history.
-	mustClick(t, h, "Ours 1")
+	revealConflictHunk(t, h, 1)
+	mustClick(t, h, "Use Both 1")
 	h.ui.Frame()
 	st := editorState(t, h)
-	composed := st.draft
-	if st.resultEditor.Buffer.CanUndo() {
-		t.Fatal("checkbox recompute left undo history across Reset")
+	if !st.resultEditor.Buffer.CanUndo() {
+		t.Fatal("action bar edit did not record an undo step")
 	}
-	mustClick(t, h, "Conflict result")
-	h.ui.Command("undo")
-	if st = editorState(t, h); st.draft != composed {
-		t.Fatalf("undo right after Reset altered draft:\ngot  %q\nwant %q", st.draft, composed)
-	}
+	resolved := st.draft
 
-	// Resolving the remaining block via its action bar can be undone back to
-	// the recomposed draft, and a second undo does not cross the Reset.
-	revealConflictHunk(t, h, 1)
-	mustClick(t, h, "Use Theirs 1")
+	// The undo chain of the resolutions reaches back to the raw conflict the
+	// editor loaded with: nothing between is a reset.
+	h.ui.Command("undo")
 	h.ui.Frame()
 	st = editorState(t, h)
-	if git.HasConflictMarkers(st.draft) {
-		t.Fatalf("markers remained after Use Theirs 1: %q", st.draft)
+	if st.draft == resolved {
+		t.Fatal("undo did not take back the action bar edit")
 	}
-	h.ui.Command("undo")
-	if st = editorState(t, h); st.draft != composed {
-		t.Fatalf("first undo after action bar did not return to composed draft:\ngot  %q\nwant %q", st.draft, composed)
+	if !git.HasConflictMarkers(st.draft) {
+		t.Fatalf("undo chain did not reach the raw conflict: %q", st.draft)
 	}
+
+	// Selecting another conflicted file reseeds the editor: the buffer resets
+	// to its raw text and the undo history of uu.txt cannot cross into it.
+	selectConflictRow(t, h, "aa.txt")
+	openMergeHunks(t, h)
+	st = editorState(t, h)
+	if st.resultEditor.Buffer.CanUndo() {
+		t.Fatal("the reseed of aa.txt kept the undo history of uu.txt")
+	}
+	reseeded := st.draft
+	mustClick(t, h, "Conflict result")
 	h.ui.Command("undo")
-	if st = editorState(t, h); st.draft != composed {
-		t.Fatalf("second undo crossed Reset:\ngot  %q\nwant %q", st.draft, composed)
+	h.ui.Frame()
+	if st = editorState(t, h); st.draft != reseeded {
+		t.Fatalf("undo crossed the reseed:\ngot  %q\nwant %q", st.draft, reseeded)
 	}
 }
 

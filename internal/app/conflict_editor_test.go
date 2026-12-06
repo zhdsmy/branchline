@@ -193,9 +193,9 @@ func TestConflictEditorOverviewSidesAndProgress(t *testing.T) {
 	}
 }
 
-// Per-hunk checkboxes compose the resolution block by block: the first block
-// keeps our lines, the second keeps both sides in order, and toggling a side
-// off restores the block's markers.
+// Per-card resolution buttons compose the resolution block by block: the
+// first block keeps our lines, the second keeps both sides in order, and
+// undoing the editor's edit restores the block's markers.
 func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-choices")
 	twoHunkMergeFixture(t, repo)
@@ -207,13 +207,15 @@ func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 	if !h.ui.HasText("Conflict 1") || !h.ui.HasText("Conflict 2") {
 		t.Fatalf("hunk titles missing; texts=%q", h.ui.Texts())
 	}
-	for _, label := range []string{"Ours 1", "Theirs 1", "Ours 2", "Theirs 2"} {
-		if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, label); !ok {
-			t.Fatalf("hunk checkbox %q missing; texts=%q", label, h.ui.Texts())
+	for _, label := range []string{"Conflict 1: Use Ours", "Conflict 1: Use Theirs", "Conflict 2: Use Ours", "Conflict 2: Use Theirs"} {
+		if _, ok := h.ui.AccessByRole(ui.RoleButton, label); !ok {
+			t.Fatalf("hunk card button %q missing; texts=%q", label, h.ui.Texts())
 		}
 	}
 
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict result")
+	h.ui.Frame()
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	st := editorState(t, h)
 	if !strings.Contains(st.draft, "main-mid1") || strings.Contains(st.draft, "side-mid1") {
@@ -226,15 +228,14 @@ func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 		t.Fatal("save enabled while the second block still has markers")
 	}
 
-	mustClick(t, h, "Ours 2")
-	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	// The second block renumbered to Conflict 1 when the first resolved.
+	mustClick(t, h, "Conflict 1: Use Both")
 	h.ui.Frame()
 	st = editorState(t, h)
 	ours2 := strings.Index(st.draft, "main-mid2")
 	theirs2 := strings.Index(st.draft, "side-mid2")
 	if ours2 < 0 || theirs2 < 0 || ours2 > theirs2 {
-		t.Fatalf("double choice did not merge ours before theirs: %q", st.draft)
+		t.Fatalf("both choice did not merge ours before theirs: %q", st.draft)
 	}
 	if git.HasConflictMarkers(st.draft) {
 		t.Fatalf("draft still carries markers after both blocks resolved: %q", st.draft)
@@ -246,11 +247,9 @@ func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 		t.Fatalf("all-resolved progress missing; texts=%q", h.ui.Texts())
 	}
 
-	// Unchecking both sides of block 2 restores that block with its markers:
-	// a block neither side is chosen for keeps its original conflict text.
-	mustClick(t, h, "Ours 2")
-	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	// Undoing the resolution of the second block restores it with its
+	// markers: the card resolutions are edits of the result editor.
+	h.ui.Command("undo")
 	h.ui.Frame()
 	st = editorState(t, h)
 	if !git.HasConflictMarkers(st.draft) {
@@ -265,9 +264,7 @@ func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 
 	// Resolve for real and save: the composed bytes land in the working tree
 	// and in stage 0.
-	mustClick(t, h, "Ours 2")
-	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	mustClick(t, h, "Conflict 1: Use Both")
 	h.ui.Frame()
 	mustClick(t, h, "Save and Mark Resolved")
 	h.drain()
@@ -287,9 +284,10 @@ func TestConflictEditorHunkChoicesComposeAndSave(t *testing.T) {
 	}
 }
 
-// The bulk checkboxes flip every block's side at once and compose the result
-// the same way the per-hunk ones do.
-func TestConflictEditorAllOursAllTheirsToggles(t *testing.T) {
+// The bulk buttons resolve every remaining block of the draft at once to
+// one side, as one undoable edit of the result editor: undoing restores
+// every block, and the other side's button then composes theirs.
+func TestConflictEditorAllOursAllTheirsButtons(t *testing.T) {
 	repo := newGitRepo(t, "ceditor-all")
 	twoHunkMergeFixture(t, repo)
 
@@ -297,45 +295,40 @@ func TestConflictEditorAllOursAllTheirsToggles(t *testing.T) {
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
 
-	mustClick(t, h, "All Ours")
+	mustClick(t, h, "Conflict result")
+	h.ui.Frame()
+	mustClick(t, h, "Use Ours for All Conflicts")
 	h.ui.Frame()
 	st := editorState(t, h)
-	for i, ch := range st.choices {
-		if !ch.Ours {
-			t.Fatalf("All Ours left block %d without ours: %+v", i, ch)
-		}
-	}
 	if !strings.Contains(st.draft, "main-mid1") || !strings.Contains(st.draft, "main-mid2") {
 		t.Fatalf("All Ours draft missing our lines: %q", st.draft)
 	}
-	if strings.Contains(st.draft, "side-mid1") {
-		t.Fatalf("All Ours draft kept their first block: %q", st.draft)
+	if strings.Contains(st.draft, "side-mid1") || strings.Contains(st.draft, "side-mid2") {
+		t.Fatalf("All Ours draft kept their lines: %q", st.draft)
+	}
+	if git.HasConflictMarkers(st.draft) {
+		t.Fatalf("draft still marked after All Ours: %q", st.draft)
 	}
 
-	mustClick(t, h, "All Theirs")
+	// The bulk resolution is one edit: a single undo brings both blocks back.
+	h.ui.Command("undo")
+	h.ui.Frame()
+	st = editorState(t, h)
+	if !strings.Contains(st.draft, "<<<<<<<") || git.CountConflictHunks(st.draft) != 2 {
+		t.Fatalf("one undo did not restore both blocks: %q", st.draft)
+	}
+
+	mustClick(t, h, "Use Theirs for All Conflicts")
 	h.ui.Frame()
 	st = editorState(t, h)
 	if !strings.Contains(st.draft, "side-mid1") || !strings.Contains(st.draft, "side-mid2") {
 		t.Fatalf("All Theirs draft missing their lines: %q", st.draft)
 	}
+	if strings.Contains(st.draft, "main-mid1") || strings.Contains(st.draft, "main-mid2") {
+		t.Fatalf("All Theirs draft kept our lines: %q", st.draft)
+	}
 	if git.HasConflictMarkers(st.draft) {
-		t.Fatalf("draft still marked after both bulk choices: %q", st.draft)
-	}
-
-	// Unchecking All Ours drops our side of every block; theirs stays.
-	mustClick(t, h, "All Ours")
-	h.ui.Frame()
-	st = editorState(t, h)
-	for i, ch := range st.choices {
-		if ch.Ours {
-			t.Fatalf("unchecking All Ours left block %d with ours: %+v", i, ch)
-		}
-		if !ch.Theirs {
-			t.Fatalf("unchecking All Ours lost theirs of block %d: %+v", i, ch)
-		}
-	}
-	if strings.Contains(st.draft, "main-mid1") || !strings.Contains(st.draft, "side-mid2") {
-		t.Fatalf("draft after unchecking All Ours wrong: %q", st.draft)
+		t.Fatalf("draft still marked after All Theirs: %q", st.draft)
 	}
 }
 
@@ -422,9 +415,9 @@ func TestConflictEditorDiff3Hunks(t *testing.T) {
 	}
 
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Theirs")
 	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	st = editorState(t, h)
 	if strings.Contains(st.draft, "base-mid1") || strings.Contains(st.draft, "base-mid2") {
@@ -555,9 +548,9 @@ func TestConflictEditorSaveMarkerGuard(t *testing.T) {
 	}
 
 	// Once the markers are gone the save fires and stages the file.
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Ours")
 	h.ui.Frame()
-	mustClick(t, h, "Ours 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	if btn := saveButton(t, h); btn.Disabled {
 		t.Fatal("save still disabled after resolving both blocks")
@@ -582,9 +575,9 @@ func TestConflictEditorSaveReadFailureProtections(t *testing.T) {
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Ours")
 	h.ui.Frame()
-	mustClick(t, h, "Ours 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 
 	conflictBytes, err := os.ReadFile(filepath.Join(repo.Path(), "f.txt"))
@@ -636,9 +629,9 @@ func TestConflictEditorSaveStaleIdentityProtections(t *testing.T) {
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Ours")
 	h.ui.Frame()
-	mustClick(t, h, "Ours 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 
 	// Externally resolved: the conflict the editor was opened against no
@@ -753,7 +746,7 @@ func TestConflictEditorExecBitPreserved(t *testing.T) {
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "run.sh")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	mustClick(t, h, "Save and Mark Resolved")
 	h.drain()
@@ -1023,7 +1016,7 @@ func TestConflictEditorRaceABASwitchDiscard(t *testing.T) {
 	h := openConflictedMerge(t, repo)
 	selectConflictRow(t, h, "uu.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	if st := editorState(t, h); !st.draftDirty {
 		t.Fatal("fixture: draft did not turn dirty")
@@ -1199,7 +1192,7 @@ func TestConflictEditorRepoSwitchClearsState(t *testing.T) {
 	h.drain()
 	selectConflictRow(t, h, "f.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	if st := editorState(t, h); !st.draftDirty {
 		t.Fatal("fixture: draft did not turn dirty")
@@ -1285,11 +1278,9 @@ func TestConflictEditorHunkMergeSaveContinueLoopbackSSH(t *testing.T) {
 	openMergeHunks(t, h)
 
 	// First block ours, second block both, then a manual fusion of the result.
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Both")
 	h.ui.Frame()
-	mustClick(t, h, "Ours 2")
-	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	mustClick(t, h, "Conflict result")
 	h.ui.Command("selectAll")
@@ -1401,9 +1392,9 @@ func TestConflictEditorSaveProtectionsLoopbackSSH(t *testing.T) {
 	h := openSSHConflict(t, repo)
 	selectConflictRow(t, h, "m.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Ours")
 	h.ui.Frame()
-	mustClick(t, h, "Ours 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 
 	conflictBytes := srv.ReadFile(t, repo.Path, "m.txt")
@@ -1537,8 +1528,8 @@ func TestConflictEditorToolbarAndHeaderLayoutFitsWindows(t *testing.T) {
 		{ui.RoleButton, "Previous Conflict"},
 		{ui.RoleButton, "Next Conflict"},
 		{ui.RoleButton, "Save and Mark Resolved"},
-		{ui.RoleCheckBox, "All Ours"},
-		{ui.RoleCheckBox, "All Theirs"},
+		{ui.RoleButton, "Use Ours for All Conflicts"},
+		{ui.RoleButton, "Use Theirs for All Conflicts"},
 		{ui.RoleCheckBox, "Column layout"},
 	}
 	for _, sz := range sizes {
@@ -1551,7 +1542,7 @@ func TestConflictEditorToolbarAndHeaderLayoutFitsWindows(t *testing.T) {
 	// Save and Mark Resolved must still sit strictly inside the window.
 	hUU.ui.SetSize(1200, 800)
 	hUU.ui.Frame()
-	mustClick(t, hUU, "All Ours")
+	mustClick(t, hUU, "Use Ours for All Conflicts")
 	hUU.ui.Frame()
 	for _, sz := range sizes {
 		hUU.ui.SetSize(sz.w, sz.h)
@@ -1638,13 +1629,13 @@ func TestConflictEditorProgressBadgeAndManualMarkerRecount(t *testing.T) {
 	}
 	openMergeHunks(t, hTwo)
 
-	mustClick(t, hTwo, "Ours 1")
+	mustClick(t, hTwo, "Conflict 1: Use Ours")
 	hTwo.ui.Frame()
 	if !hTwo.ui.HasText("1 conflict") || hTwo.ui.HasText("1 conflicts") {
 		t.Fatalf("after resolving one of two hunks want '1 conflict'; texts=%q", hTwo.ui.Texts())
 	}
 
-	mustClick(t, hTwo, "Ours 2")
+	mustClick(t, hTwo, "Conflict 1: Use Ours")
 	hTwo.ui.Frame()
 	if !hTwo.ui.HasText("All conflicts resolved") {
 		t.Fatalf("after resolving both hunks want 'All conflicts resolved'; texts=%q", hTwo.ui.Texts())

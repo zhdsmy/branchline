@@ -29,10 +29,9 @@ type conflictScan struct {
 }
 
 // conflictEditorState is the per-app state of the conflict block inspector
-// and merge editor: the cached inspection of the selected conflicted file,
-// the per-hunk side choices, and the editable resolution draft. All fields
-// are owned by the UI thread; background workers receive only captured
-// values.
+// and merge editor: the cached inspection of the selected conflicted file
+// and the editable resolution draft. All fields are owned by the UI thread;
+// background workers receive only captured values.
 type conflictEditorState struct {
 	// Cache identity: the repository generation, the selected path, and the
 	// status revision the published inspection was read against. A read
@@ -46,15 +45,14 @@ type conflictEditorState struct {
 	inspection git.ConflictInspection
 
 	// View and draft: the pane mode (0 overview, 1 merge hunks), the split
-	// layout of the merge view, the hunk the navigation focuses, the per-hunk
-	// side choices, and the user-editable result text. draftSynced shadows the
-	// last value the editor itself wrote into draft, so a user edit — even
-	// emptying the draft to zero bytes — is detected exactly by draftDirty.
+	// layout of the merge view, the hunk the navigation focuses, and the
+	// user-editable result text. draftSynced shadows the last value the
+	// editor itself wrote into draft, so a user edit — even emptying the
+	// draft to zero bytes — is detected exactly by draftDirty.
 	mode        int
 	columns     bool
 	activeHunk  int
 	scrollHunk  bool
-	choices     []git.ConflictChoice
 	draft       string
 	draftSynced string
 	draftDirty  bool
@@ -70,9 +68,9 @@ type conflictEditorState struct {
 	// the buffer version the draft was last synchronized at: a later
 	// version is an edit of the editor, folded back into the draft with the
 	// line endings the buffer keeps. resultDecorVer and resultDecorDark
-	// key the cached line washes and action bars, recomputed when the text
+	// key the cached line washes and action bars, rebuilt when the text
 	// or the theme's polarity changes; resultBackgrounds and resultBlocks
-	// reuse their backing memory between those recomputations.
+	// reuse their backing memory between those rebuilds.
 	resultEditor      editor.State
 	resultEditorVer   uint64
 	resultDecorVer    uint64
@@ -120,10 +118,9 @@ func (st *conflictEditorState) resetAll() {
 	*st = conflictEditorState{repoGen: repoGen, maxBytes: maxBytes}
 }
 
-// resetDraft drops the resolution draft and the hunk choices without touching
-// the cached inspection: a re-inspection of the same conflict reseeds them.
+// resetDraft drops the resolution draft without touching the cached
+// inspection: a re-inspection of the same conflict reseeds it.
 func (st *conflictEditorState) resetDraft() {
-	st.choices = nil
 	st.draft = ""
 	st.draftSynced = ""
 	st.draftDirty = false
@@ -135,7 +132,7 @@ func (st *conflictEditorState) resetDraft() {
 }
 
 // resetConflictEditor drops the entire conflict editor state: the cached
-// inspection, the resolution draft and the choices, and invalidates any
+// inspection and the resolution draft, and invalidates any
 // in-flight inspection read so a late completion cannot repopulate the state
 // of a conflict the user is no longer looking at. It is the cleanup the quick
 // resolution success paths and the repository switch call for.
@@ -186,14 +183,6 @@ func (st *conflictEditorState) draftScan() conflictScan {
 	}
 	st.scan = conflictScan{draft: st.draft, markers: markers, hunks: hunks, blocks: blocks}
 	return st.scan
-}
-
-// recompute composes the resolution text from the inspected worktree text and
-// the current hunk choices, and marks the draft user-editable state dirty:
-// even reverting every choice leaves a draft the user asked for.
-func (st *conflictEditorState) recompute() {
-	st.writeDraft(git.ComposeConflictHunks(st.inspection.WorktreeText, st.choices))
-	st.draftDirty = true
 }
 
 // mergeable reports whether the inspection supports the hunk merge editor:
@@ -253,7 +242,7 @@ func (a *app) syncConflictEditor(st *conflictEditorState, f git.FileChange) {
 		previous := st.inspection
 		st.inspection = ins
 		identityChanged := previous.Identity != ins.Identity &&
-			(previous.Identity != git.ConflictIdentity{} || len(st.choices) > 0 || st.draftDirty)
+			(previous.Identity != git.ConflictIdentity{} || st.draftDirty)
 		// Typing of the current frame is not folded into draftDirty until the
 		// next one, so the edit check runs here too: a publish that lands
 		// between the keystroke and its frame must not reseed over the input.
@@ -270,7 +259,6 @@ func (a *app) syncConflictEditor(st *conflictEditorState, f git.FileChange) {
 			return
 		}
 		st.resetDraft()
-		st.choices = make([]git.ConflictChoice, len(ins.Hunks))
 		st.writeDraft(ins.WorktreeText)
 	})
 }
@@ -294,8 +282,8 @@ func (a *app) conflictEditorPane(c *ui.Context, f git.FileChange, p palette) {
 	}
 	if st.path != f.Path {
 		if st.path != "" {
-			// Leaving one conflicted file for another drops its draft and
-			// choices outright and invalidates its in-flight read, so nothing
+			// Leaving one conflicted file for another drops its draft
+			// outright and invalidates its in-flight read, so nothing
 			// of it can publish into the next file's editor.
 			a.session.cancelRead(conflictInspectScope)
 		}
@@ -550,32 +538,32 @@ func conflictSidePreview(c *ui.Context, ins git.ConflictInspection, ours bool, p
 }
 
 // conflictMergeView renders the hunk-by-hunk merge editor: the toolbar with
-// the progress, navigation, bulk side choices and the save action; below it
-// every conflict block with its per-side choices, and the editable result.
+// the progress, navigation, bulk resolutions and the save action; below it
+// every conflict block with its resolution buttons, and the editable result.
+// The blocks the toolbar and the cards work through are the draft's own —
+// parsed once in the draft scan — so a resolution of any path, a manual
+// edit and an undo renumber every one of them the same way in the same
+// frame. The navigation focus clamps into the blocks that remain: after a
+// resolution the same index is the block that was next, and the last block
+// resolved leaves the focus on the new last one.
 func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEditorState, ins git.ConflictInspection, p palette, busy bool) {
 	scan := st.draftScan()
 	blocks := scan.blocks
 	if n := len(blocks); n > 0 && st.activeHunk >= n {
 		st.activeHunk = n - 1
 	}
-	if len(st.choices) != len(blocks) {
-		choices := make([]git.ConflictChoice, len(blocks))
-		copy(choices, st.choices)
-		st.choices = choices
-	}
-	recompute := func() { st.recompute() }
 
 	ui.Column(c.Key("conflict-merge")).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		a.conflictMergeToolbar(c, f, st, scan, p, busy, recompute)
+		a.conflictMergeToolbar(c, f, st, scan, p, busy)
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		if st.saveErr != nil {
 			ui.Text(c, st.saveErr.Error()).FontSize(11.5).TextColor(p.danger).Padding(6, 12, 0, 12).MaxWidth(720).Shrink(0)
 		}
-		if st.draftScan().markers {
+		if scan.markers {
 			ui.Text(c, "The result still contains conflict markers.").FontSize(11.5).TextColor(p.danger).Padding(6, 12, 0, 12).MaxWidth(720).Shrink(0)
 		}
 		versions := func() {
-			a.conflictHunkList(c, st, scan, p, recompute)
+			a.conflictHunkList(c, st, scan, p, busy)
 		}
 		result := func() {
 			a.conflictResultEditor(c, st, p)
@@ -595,10 +583,12 @@ func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEdi
 }
 
 // conflictMergeToolbar renders the merge editor's control strip in two
-// wrapping rows — navigation and save on the first row, bulk side choices and
-// layout toggle on the second — so the primary Save button stays inside the
-// pane at default and narrow window widths.
-func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflictEditorState, scan conflictScan, p palette, busy bool, recompute func()) {
+// wrapping rows — navigation and save on the first row, bulk resolutions and
+// the layout toggle on the second — so the primary Save button stays inside the
+// pane at default and narrow window widths. The progress counts the complete
+// blocks of the draft, k/n with k the block the navigation focuses; a draft
+// whose markers no longer form one complete block reports no count at all.
+func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflictEditorState, scan conflictScan, p palette, busy bool) {
 	blocks := scan.blocks
 	n := len(blocks)
 	progress := ""
@@ -630,23 +620,15 @@ func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflict
 		})
 
 		ui.Row(c.Key("conflict-merge-toolbar-options")).FillWidth().GapX(10).GapY(6).AlignItems(ui.Center).Wrap().Children(func() {
-			allOurs := len(st.choices) > 0
-			allTheirs := len(st.choices) > 0
-			for _, ch := range st.choices {
-				allOurs = allOurs && ch.Ours
-				allTheirs = allTheirs && ch.Theirs
+			// The bulk resolutions edit the draft once for every block the
+			// scan carries — one undo step for the whole strip — through the
+			// same per-block deletions the action bars apply.
+			bulkDisabled := busy || len(blocks) == 0
+			if btn := ui.Button(c.Key("conflict-all-ours"), "All Ours").Label("Use Ours for All Conflicts").FontSize(11.5).Padding(2, 7).Disabled(bulkDisabled).KeepFocus(); btn.Clicked() && !bulkDisabled {
+				a.applyAllConflictResolutions(st, "ours")
 			}
-			if cb := ui.Checkbox(c.Key("conflict-all-ours"), &allOurs, "All Ours").Label("All Ours"); cb.Changed() {
-				for i := range st.choices {
-					st.choices[i].Ours = allOurs
-				}
-				recompute()
-			}
-			if cb := ui.Checkbox(c.Key("conflict-all-theirs"), &allTheirs, "All Theirs").Label("All Theirs"); cb.Changed() {
-				for i := range st.choices {
-					st.choices[i].Theirs = allTheirs
-				}
-				recompute()
+			if btn := ui.Button(c.Key("conflict-all-theirs"), "All Theirs").Label("Use Theirs for All Conflicts").FontSize(11.5).Padding(2, 7).Disabled(bulkDisabled).KeepFocus(); btn.Clicked() && !bulkDisabled {
+				a.applyAllConflictResolutions(st, "theirs")
 			}
 			ui.Checkbox(c.Key("conflict-columns"), &st.columns, "Column layout").Label("Column layout")
 		})
@@ -654,16 +636,16 @@ func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflict
 }
 
 // conflictHunkList renders the complete conflict blocks of the draft in a
-// virtual list, drawing only the blocks in view: each its title, the two
-// versions with the choice checkboxes, and the focus highlight of the
-// navigation target. The blocks are the draft scan's own parse, so a block
-// the user edited by hand shows exactly those edits, and one whose markers
-// no longer close drops out of the list. When the draft still carries
-// markers but none of them close into a complete block, the list is one
-// grey note pointing at the result. The navigation scroll runs exactly on
-// the frame the user asked for it, then disarms, so the list never locks
+// virtual list, drawing only the blocks in view: each its title, the three
+// resolution buttons of the block, the two versions, and the focus highlight
+// of the navigation target. The blocks are the draft scan's own parse, so a
+// block the user edited by hand shows exactly those edits, and one whose
+// markers no longer close drops out of the list. When the draft still
+// carries markers but none of them close into a complete block, the list is
+// one grey note pointing at the result. The navigation scroll runs exactly
+// on the frame the user asked for it, then disarms, so the list never locks
 // its scroll position.
-func (a *app) conflictHunkList(c *ui.Context, st *conflictEditorState, scan conflictScan, p palette, recompute func()) {
+func (a *app) conflictHunkList(c *ui.Context, st *conflictEditorState, scan conflictScan, p palette, busy bool) {
 	hunks := scan.blocks
 	ui.Column(c.Key("conflict-hunks-pane")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Children(func() {
 		if len(hunks) == 0 {
@@ -694,45 +676,52 @@ func (a *app) conflictHunkList(c *ui.Context, st *conflictEditorState, scan conf
 					border = p.accent
 				}
 				ui.Column(rc.Key(fmt.Sprintf("conflict-hunk-%d", i))).FillWidth().Gap(6).Padding(10).Radius(8).Background(p.surface).Border(1, border).Children(func() {
-					ui.Row(rc.Key(fmt.Sprintf("conflict-hunk-head-%d", i))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(rc, fmt.Sprintf("Conflict %d", i+1)).FontSize(11.5).FontWeight(650).TextColor(p.text).SingleLine()
+					n := i + 1
+					ui.Row(rc.Key(fmt.Sprintf("conflict-hunk-head-%d", i))).FillWidth().GapX(8).GapY(4).AlignItems(ui.Center).Wrap().Children(func() {
+						ui.Text(rc, fmt.Sprintf("Conflict %d", n)).FontSize(11.5).FontWeight(650).TextColor(p.text).SingleLine()
 						if h.BaseStart >= 0 {
 							ui.Box(rc).Padding(1, 5).Radius(4).Background(p.hover).Shrink(0).Children(func() {
 								ui.Text(rc, "diff3").FontSize(10).FontWeight(500).TextColor(p.faint).SingleLine()
 							})
 						}
+						ui.Spacer(rc)
+						for _, side := range conflictActionSides {
+							// A card button resolves its block exactly as the
+							// action bar of the same block does: one pure
+							// deletion edit of the draft. The accessible name
+							// carries the card so it never collides with the
+							// action bar's own Use Ours k.
+							key := fmt.Sprintf("conflict-hunk-%d-action-%s", i, side.name)
+							label := fmt.Sprintf("Conflict %d: %s", n, side.prefix)
+							btn := ui.Button(rc.Key(key), side.prefix).
+								Label(label).
+								FontSize(11).
+								Padding(2, 7).
+								Disabled(busy).
+								KeepFocus()
+							if btn.Clicked() && !busy {
+								a.applyConflictResolution(st, i, side.name)
+							}
+						}
 					})
 					ui.Row(rc.Key(fmt.Sprintf("conflict-hunk-sides-%d", i))).FillWidth().Gap(10).AlignItems(ui.Start).Children(func() {
-						conflictHunkSide(rc, st, i, true, h.Ours, p, recompute)
-						conflictHunkSide(rc, st, i, false, h.Theirs, p, recompute)
+						conflictHunkSide(rc, i, true, h.Ours, p)
+						conflictHunkSide(rc, i, false, h.Theirs, p)
 					})
 				})
 			})
 	})
 }
 
-// conflictHunkSide renders one side of one conflict block: the checkbox that
-// keeps the side's lines in the result, and the lines themselves — or the
-// deletion note for a side that removed them.
-func conflictHunkSide(c *ui.Context, st *conflictEditorState, index int, ours bool, body string, p palette, recompute func()) {
-	label := fmt.Sprintf("Ours %d", index+1)
-	if !ours {
-		label = fmt.Sprintf("Theirs %d", index+1)
-	}
+// conflictHunkSide renders one side of one conflict block: the lines the
+// draft's block carries for it, or the deletion note for a side that
+// removed them.
+func conflictHunkSide(c *ui.Context, index int, ours bool, body string, p palette) {
 	key := fmt.Sprintf("conflict-hunk-%d-ours", index)
 	if !ours {
 		key = fmt.Sprintf("conflict-hunk-%d-theirs", index)
 	}
 	ui.Row(c.Key(key)).Grow(1).Basis(0).MinWidth(0).Gap(6).AlignItems(ui.Start).Children(func() {
-		var keep *bool
-		if ours {
-			keep = &st.choices[index].Ours
-		} else {
-			keep = &st.choices[index].Theirs
-		}
-		if cb := ui.Checkbox(c.Key(key+"-keep"), keep, label).Label(label); cb.Changed() {
-			recompute()
-		}
 		if body == "" {
 			ui.Text(c, "This side deleted these lines.").FontSize(12).TextColor(p.muted).Grow(1).MinWidth(0)
 			return

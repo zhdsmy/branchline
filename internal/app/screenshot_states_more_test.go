@@ -117,7 +117,7 @@ func setupScreenshotConflictList(t *testing.T) *testHarness {
 
 // setupScreenshotMergeHunksEditor captures the same merge in progress with
 // the hunk resolver of f.txt open: both conflict blocks in the visible
-// area, their side checkboxes, and the conflicted draft in the result
+// area, their resolution buttons, and the conflicted draft in the result
 // editor.
 func setupScreenshotMergeHunksEditor(t *testing.T) *testHarness {
 	t.Helper()
@@ -134,9 +134,17 @@ func setupScreenshotMergeHunksEditor(t *testing.T) *testHarness {
 			t.Fatalf("merge-hunks-editor state missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}
-	for _, label := range []string{"All Ours", "All Theirs", "Column layout"} {
-		if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, label); !ok {
-			t.Fatalf("merge-hunks-editor state missing the %s control; texts=%q", label, h.ui.Texts())
+	for _, control := range []struct {
+		role  ui.Role
+		label string
+	}{
+		{ui.RoleButton, "Use Ours for All Conflicts"},
+		{ui.RoleButton, "Use Theirs for All Conflicts"},
+		{ui.RoleButton, "Conflict 1: Use Ours"},
+		{ui.RoleCheckBox, "Column layout"},
+	} {
+		if _, ok := h.ui.AccessByRole(control.role, control.label); !ok {
+			t.Fatalf("merge-hunks-editor state missing the %s control; texts=%q", control.label, h.ui.Texts())
 		}
 	}
 	return h

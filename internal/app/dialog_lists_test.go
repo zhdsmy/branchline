@@ -347,24 +347,26 @@ func dialogConflictFixture(t *testing.T, name string, hunks int) *gitRepoFixture
 }
 
 // hunkListCenter returns a point inside the merge view's conflict block
-// list: the center of whichever Ours checkbox currently renders.
+// list: the center of whichever card's Use Ours button currently renders.
 func hunkListCenter(t *testing.T, h *testHarness) (float32, float32) {
 	t.Helper()
 	st := editorState(t, h)
 	for i := len(st.inspection.Hunks); i >= 1; i-- {
-		if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, fmt.Sprintf("Ours %d", i)); ok {
-			return cb.Bounds.X + cb.Bounds.W/2, cb.Bounds.Y + cb.Bounds.H/2
+		if btn, ok := h.ui.AccessByRole(ui.RoleButton, fmt.Sprintf("Conflict %d: Use Ours", i)); ok {
+			return btn.Bounds.X + btn.Bounds.W/2, btn.Bounds.Y + btn.Bounds.H/2
 		}
 	}
-	t.Fatalf("no visible hunk checkbox; texts=%q", lastTexts(h.ui, 30))
+	t.Fatalf("no visible hunk card button; texts=%q", lastTexts(h.ui, 30))
 	return 0, 0
 }
 
 // The merge editor of a 500-block conflict: navigating Next to the last
 // block scrolls exactly to it, scrolling back up afterwards stays where the
-// user put the list — the navigation never locks the scroll — and choosing
-// Theirs on the last block composes a resolution the save writes byte for
-// byte into the working tree and the index.
+// user put the list — the navigation never locks the scroll — and resolving
+// the last block to both sides, then every block to ours, composes a
+// resolution the save writes byte for byte into the working tree and the
+// index. The navigation runs before the resolutions: a resolved block
+// leaves the card list, so the walk needs every block still present.
 func TestDialogListConflictFiveHundredHunks(t *testing.T) {
 	repo := dialogConflictFixture(t, "conflict-dialog-500", 500)
 	h := openConflictedMerge(t, repo)
@@ -378,11 +380,6 @@ func TestDialogListConflictFiveHundredHunks(t *testing.T) {
 	if len(st.inspection.Hunks) != 500 {
 		t.Fatalf("fixture: %d hunks, want 500", len(st.inspection.Hunks))
 	}
-
-	// Resolve every block with Ours first so the save at the end is legal
-	// once the last block gains Theirs.
-	mustClick(t, h, "All Ours")
-	h.ui.Frame()
 
 	// Next 499 times walks the focus to the last block. The frame cost of
 	// the virtual list keeps this fast.
@@ -426,15 +423,18 @@ func TestDialogListConflictFiveHundredHunks(t *testing.T) {
 		t.Fatalf("list pulled back after free scrolling: first block at y=%v then %v", y1, y2)
 	}
 
-	// The last block takes Theirs on top of Ours: both sides compose into
-	// the result, ours first. Scroll back down to it; its checkbox is the
-	// real control, not a state write.
+	// The last block takes both sides, then every block takes ours: the
+	// composition keeps ours first and then theirs on the last block alone.
+	// Scroll back down to it; its card button is the real control, not a
+	// state write.
 	for i := 0; i < 40 && !hasExactText(h.ui, "Conflict 500"); i++ {
 		h.ui.Move(cx, cy)
 		h.ui.Scroll(cx, cy, 0, 3000)
 		h.ui.Frame()
 	}
-	mustClick(t, h, "Theirs 500")
+	mustClick(t, h, "Conflict 500: Use Both")
+	h.ui.Frame()
+	mustClick(t, h, "Use Ours for All Conflicts")
 	h.ui.Frame()
 	st = editorState(t, h)
 	if draft := st.draft; strings.Count(draft, "main-h500-edit") != 1 || strings.Count(draft, "side-h500-edit") != 1 {

@@ -52,9 +52,9 @@ func TestConfiguredLinuxConflictResolve(t *testing.T) {
 	h.ui.Frame()
 	selectConflictRow(t, h, "m.txt")
 	openMergeHunks(t, h)
-	mustClick(t, h, "Ours 1")
+	mustClick(t, h, "Conflict 2: Use Theirs")
 	h.ui.Frame()
-	mustClick(t, h, "Theirs 2")
+	mustClick(t, h, "Conflict 1: Use Ours")
 	h.ui.Frame()
 	if btn := saveButton(t, h); btn.Disabled {
 		t.Fatal("Save and Mark Resolved disabled with both blocks chosen")
