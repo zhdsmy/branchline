@@ -613,6 +613,14 @@ func (a *app) historyDetailPane(c *ui.Context, p palette) {
 		// surface one commit's tree under another.
 		hv.filesView.resetForModeChange()
 	}
+	// The clipboard flush precedes the pane body so a Copy Path choice of
+	// the all-files rows lands on the clipboard in the frame after the
+	// choice; the menu build recording it never receives a *ui.Context.
+	if hv.filesView.hasClipboard {
+		c.WriteClipboard(hv.filesView.clipboard)
+		hv.filesView.clipboard = ""
+		hv.filesView.hasClipboard = false
+	}
 	ui.Row(c.Key("history-detail-pane")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Column(c.Key("history-detail-left")).Width(320).FillHeight().Shrink(0).Children(func() {
 			switch hv.mode {

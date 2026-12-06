@@ -221,6 +221,12 @@ type historyFilesView struct {
 	contentErr     error
 	contentList    ui.ListState
 	contentSel     int
+
+	// clipboard records the path a Copy Path menu choice copied, flushed
+	// into the clipboard by the page's frame because the menu build never
+	// receives one.
+	clipboard    string
+	hasClipboard bool
 }
 
 // historyFilesFlatCache is the one-entry cache of the flattened rows: the
@@ -647,6 +653,9 @@ func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, r
 		})
 		ui.Text(c, row.display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
+	b.ContextMenu(func(m *ui.Menu) {
+		a.historyAllFilesFolderMenu(m, row.fullPath)
+	})
 	if b.Clicked() {
 		st.focusFolder = row.fullPath
 		a.setHistoryFilesFolderExpanded(row.fullPath, !expanded)
@@ -672,6 +681,9 @@ func (a *app) historyAllFilesFileRow(c *ui.Context, hovered bool, p palette, row
 		r.Background(p.hover)
 	}
 	entry := row.entry
+	r.ContextMenu(func(m *ui.Menu) {
+		a.historyAllFilesFileMenu(m, entry)
+	})
 	r.Children(func() {
 		icon, fb := "doc", fallbackFileDoc
 		switch entry.Mode {
@@ -806,4 +818,40 @@ func (a *app) historyFileContentLineRow(c *ui.Context, p palette, index int, tex
 			ui.Text(c, strconv.Itoa(index+1)).Font("monospace").FontSize(11).TextColor(p.faint).SingleLine().Width(numWidth).Shrink(0).TextAlign(ui.End)
 			ui.Text(c, text).Font("monospace").FontSize(codeSize).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).Grow(1)
 		})
+}
+
+// historyAllFilesFileMenu is the context menu of a file row of the tree:
+// the open entries acting on the file's version at the tree's commit, then
+// File History and Blame pinned at that commit, then Copy Path. A submodule
+// entry has neither a blob to open nor a file to inspect: every entry but
+// Copy Path is disabled on its rows.
+func (a *app) historyAllFilesFileMenu(m *ui.Menu, entry git.TreeEntry) {
+	hv := &a.historyView
+	rev := hv.sel
+	path := entry.Path
+	submodule := entry.Mode == "160000"
+	a.openFileMenuItems(m, submodule, func(action openFileAction) {
+		a.openCommittedFile(action, rev, path)
+	})
+	if m.Item("File History…").ID("file-history").Disabled(submodule).Chosen() {
+		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
+	}
+	if m.Item("Blame…").ID("file-blame").Disabled(submodule).Chosen() {
+		a.openFileInspector(pageHistory, inspectorModeBlame, path, rev)
+	}
+	m.Separator()
+	if m.Item("Copy Path").ID("file-copy-path").Chosen() {
+		hv.filesView.clipboard = path
+		hv.filesView.hasClipboard = true
+	}
+}
+
+// historyAllFilesFolderMenu is the context menu of a folder row: Copy Path
+// alone, copying the folder's repository-relative path.
+func (a *app) historyAllFilesFolderMenu(m *ui.Menu, folderPath string) {
+	hv := &a.historyView
+	if m.Item("Copy Path").ID("folder-copy-path").Chosen() {
+		hv.filesView.clipboard = folderPath
+		hv.filesView.hasClipboard = true
+	}
 }
