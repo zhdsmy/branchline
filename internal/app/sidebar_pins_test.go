@@ -339,3 +339,131 @@ func TestSidebarPinHideAbsentFromBatchMenu(t *testing.T) {
 	h.ui.CloseMenu()
 	h.ui.Frame()
 }
+
+// Switching repositories in the same window replaces the active pin and hide
+// state with the newly opened repository's settings, resets the transient
+// Show Hidden choice to unchecked, and rebuilds the cached row table.
+func TestSidebarPinHideResetsOnRepoSwitch(t *testing.T) {
+	repoA := pickFixture(t, "pin-switch-a")
+	repoB := pickFixture(t, "pin-switch-b")
+
+	h := newRefSortTestApp(t)
+	pinAlphabeticalSortOrders(t, h)
+
+	// Open repository B first to record its own pin and hide settings.
+	h.openRepo(repoB.StoreRepo())
+	h.drain()
+	chooseRefMenuItem(t, h, "master", "Pin")
+	chooseRefMenuItem(t, h, "zeta", "Hide")
+
+	// Switch to repository A: B's choices must not leak; A starts clean.
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+	assertSidebarOrder(t, h, "alpha", "beta", "master", "zeta")
+	if got := countAccessName(h.ui, "Pinned"); got != 0 {
+		t.Fatalf("Pinned markers in clean repo A = %d, want 0", got)
+	}
+	if !sidebarBranchRowVisible(h, "zeta") {
+		t.Fatal("repo B's hide of zeta leaked into repo A")
+	}
+
+	// Pin zeta, hide beta, and transiently enable Show Hidden on repo A.
+	chooseRefMenuItem(t, h, "zeta", "Pin")
+	chooseRefMenuItem(t, h, "beta", "Hide")
+	chooseSectionMenuItem(t, h, "Branches", "Show Hidden Branches (1)")
+	if !sidebarBranchRowVisible(h, "beta") {
+		t.Fatal("beta not revealed in repo A before switching")
+	}
+	rowsBeforeSwitch := &h.app.refsView.sidebarRows.rows[0]
+
+	// Switch back to repository B: B's own pin (master) and hide (zeta) load,
+	// Show Hidden resets to unchecked, and the row table rebuilds.
+	h.openRepo(repoB.StoreRepo())
+	h.drain()
+	if &h.app.refsView.sidebarRows.rows[0] == rowsBeforeSwitch {
+		t.Fatal("row table did not rebuild on repository switch")
+	}
+	assertSidebarOrder(t, h, "master", "alpha", "beta")
+	if sidebarBranchRowVisible(h, "zeta") {
+		t.Fatal("repo B's hidden zeta visible after switch even though Show Hidden is transient")
+	}
+	openSectionMenu(t, h, "Branches")
+	itemB, ok := menuItemAccess(h, "Show Hidden Branches (1)")
+	if !ok {
+		t.Fatalf("Show Hidden Branches (1) missing in repo B %q", h.ui.Menu())
+	}
+	if itemB.Checked {
+		t.Fatal("Show Hidden Branches stayed checked after switching to repo B")
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+
+	// Switch back to repository A: A's saved pin (zeta) and hide (beta) reload
+	// while Show Hidden returns to unchecked.
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+	assertSidebarOrder(t, h, "zeta", "alpha", "master")
+	if sidebarBranchRowVisible(h, "beta") {
+		t.Fatal("repo A's hidden beta stayed visible after switching away and back")
+	}
+	openSectionMenu(t, h, "Branches")
+	itemA, ok := menuItemAccess(h, "Show Hidden Branches (1)")
+	if !ok {
+		t.Fatalf("Show Hidden Branches (1) missing in repo A %q", h.ui.Menu())
+	}
+	if itemA.Checked {
+		t.Fatal("Show Hidden Branches stayed checked after switching away and back to repo A")
+	}
+	h.ui.CloseMenu()
+	h.ui.Frame()
+}
+
+// When writing the repository settings fails, the user's Pin and Hide
+// choices still apply for this opening and the failure surfaces as the
+// settings toast.
+func TestSidebarPinHideWriteFailureKeepsChoice(t *testing.T) {
+	setupReadOnly := func(t *testing.T, name string) *testHarness {
+		t.Helper()
+		repo := pickFixture(t, name)
+		storeDir := t.TempDir()
+		t.Cleanup(func() {
+			if err := os.Chmod(storeDir, 0o755); err != nil {
+				t.Errorf("restore store dir permissions: %v", err)
+			}
+		})
+		storePath := filepath.Join(storeDir, "repositories.json")
+
+		h := folderTestHarnessAt(t, storePath)
+		pinAlphabeticalSortOrders(t, h)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		if err := os.Chmod(storeDir, 0o555); err != nil {
+			t.Fatalf("make store dir read-only: %v", err)
+		}
+		return h
+	}
+
+	t.Run("Pin", func(t *testing.T) {
+		h := setupReadOnly(t, "pin-writefail")
+		chooseRefMenuItem(t, h, "zeta", "Pin")
+		assertSidebarOrder(t, h, "zeta", "alpha", "beta", "master")
+		if got := countAccessName(h.ui, "Pinned"); got != 1 {
+			t.Fatalf("Pinned markers after failed save = %d, want 1", got)
+		}
+		if !h.ui.HasText("Cannot save settings") {
+			t.Fatalf("save failure toast missing after Pin; texts=%q", h.ui.Texts())
+		}
+	})
+
+	t.Run("Hide", func(t *testing.T) {
+		h := setupReadOnly(t, "hide-writefail")
+		chooseRefMenuItem(t, h, "beta", "Hide")
+		if sidebarBranchRowVisible(h, "beta") {
+			t.Fatal("beta row stayed visible after Hide when save failed")
+		}
+		if !h.ui.HasText("Cannot save settings") {
+			t.Fatalf("save failure toast missing after Hide; texts=%q", h.ui.Texts())
+		}
+	})
+}

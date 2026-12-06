@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -361,4 +362,118 @@ func TestMergedDeleteReadFailureToast(t *testing.T) {
 	if hasExactText(h.ui, "Delete Branches") {
 		t.Fatal("Delete Branches dialog opened on a failed read")
 	}
+}
+
+// A failed merged-branch read redacts embedded credentials before surfacing
+// the error in the toast.
+func TestMergedDeleteReadFailureRedactsCredentials(t *testing.T) {
+	repo := mergedDeleteFixture(t, "merged-redact")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	r := h.app.session.Repo()
+	if r == nil {
+		t.Fatal("no open repository to wrap")
+	}
+	orig := r.Exec
+	const secret = "top-secret-merged-token"
+	r.Exec = &failFirstRunExecutor{
+		real: orig,
+		args: func(args []string) bool {
+			return len(args) > 0 && args[0] == "show-ref"
+		},
+		err: errors.New("fatal: unable to access 'https://alice:" + secret + "@example.com/repo.git': failed"),
+	}
+	t.Cleanup(func() {
+		h.queue.releaseAllAndWait()
+		r.Exec = orig
+	})
+
+	chooseMergedDeleteItem(t, h, "main")
+
+	for _, txt := range h.ui.Texts() {
+		if strings.Contains(txt, secret) || strings.Contains(txt, "alice:") {
+			t.Fatalf("read failure toast leaked credential secret: %q", txt)
+		}
+	}
+	if !h.ui.HasText("https://example.com/repo.git") {
+		t.Fatalf("read failure toast missing redacted error text; texts=%q", h.ui.Texts())
+	}
+	if hasExactText(h.ui, "Delete Branches") {
+		t.Fatal("Delete Branches dialog opened on a failed read")
+	}
+}
+
+// Even when the checked-out branch is not the target branch and is itself
+// merged into the target, it is excluded from the merged-branch deletion
+// list; when it is the only other merged branch, the empty-result toast
+// appears instead of opening or silently skipping the dialog.
+func TestMergedDeleteExcludesCurrentNonTargetBranch(t *testing.T) {
+	repo := mergedDeleteFixture(t, "merged-current-nontarget")
+	repo.Checkout("merged-one")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	// merged-one is checked out and merged into main: it must not appear
+	// alongside merged-two and pin-me.
+	chooseMergedDeleteItem(t, h, "main")
+	wantBatchDeleteRows(t, h, "merged-two", "pin-me")
+	for _, absent := range []string{"merged-one", "main", "unmerged"} {
+		if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, absent); ok {
+			t.Fatalf("%s is listed in the Delete Branches dialog; texts=%q", absent, h.ui.Texts())
+		}
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("cancel dialog: %v", err)
+	}
+	h.ui.Frame()
+
+	// Pin the other two merged branches so only the checked-out merged-one
+	// remains merged into main: choosing the action must toast the empty
+	// remainder rather than passing the current branch to the dialog.
+	chooseRefMenuItem(t, h, "merged-two", "Pin")
+	chooseRefMenuItem(t, h, "pin-me", "Pin")
+	chooseMergedDeleteItem(t, h, "main")
+
+	if !h.ui.HasText("No other branches are merged into main.") {
+		t.Fatalf("empty-result toast missing when only the checked-out branch is merged; texts=%q", h.ui.Texts())
+	}
+	if hasExactText(h.ui, "Delete Branches") {
+		t.Fatal("Delete Branches dialog opened when only the checked-out branch was merged")
+	}
+}
+
+// While a merge is in progress, the Branches header menu disables the
+// merged-branch deletion item.
+func TestMergedDeleteDisabledDuringMerge(t *testing.T) {
+	repo := newGitRepo(t, "merged-in-progress")
+	repo.CommitFile("conflict.txt", "base\n", "base commit")
+	repo.Git("checkout", "-q", "-b", "side")
+	repo.CommitFile("conflict.txt", "side\n", "side change")
+	repo.Checkout("main")
+	repo.CommitFile("conflict.txt", "main\n", "main change")
+	if _, err := tryGitCommand(repo.Path(), "merge", "side"); err == nil {
+		t.Fatal("expected merge conflict fixture to fail git merge")
+	}
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	if state := h.app.session.Snapshot().Status.State; state != "merge" {
+		t.Fatalf("fixture status state = %q, want merge", state)
+	}
+	if err := h.ui.RightClick("Branches"); err != nil {
+		t.Fatalf("right-click Branches header: %v", err)
+	}
+	h.ui.Frame()
+	err := h.ui.ChooseMenuItem("Delete Branches Merged into main…")
+	if err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("merged deletion during merge: err=%v, want a disabled refusal", err)
+	}
+	dismissMenu(t, h)
 }

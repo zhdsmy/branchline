@@ -161,3 +161,28 @@ func TestMergedBranchesUnbornRepository(t *testing.T) {
 		t.Fatal("MergedBranches on an unborn repository = nil error, want error")
 	}
 }
+
+// MergedBranches reads relative to the named target branch regardless of
+// HEAD: on a detached HEAD it still returns the exact same merged set.
+func TestMergedBranchesDetachedHEAD(t *testing.T) {
+	dir, hashes := mergedBranchesFixture(t)
+	gitRun(t, dir, "checkout", "-q", "--detach", "unmerged")
+
+	r := New(&LocalExecutor{Dir: dir})
+	list, err := r.MergedBranches("main")
+	if err != nil {
+		t.Fatalf("MergedBranches(main) on detached HEAD error: %v", err)
+	}
+	byName := map[string]string{}
+	for _, mb := range list {
+		byName[mb.Name] = mb.Hash
+	}
+	for _, name := range []string{"main", "merged-plain", "ff-topic", "feature/x", "功能/hidden"} {
+		if got := byName[name]; got != hashes[name] {
+			t.Fatalf("detached HEAD MergedBranches(main) %s = %q, want %q", name, got, hashes[name])
+		}
+	}
+	if _, ok := byName["unmerged"]; ok {
+		t.Fatalf("detached HEAD MergedBranches(main) unexpectedly included unmerged: %+v", list)
+	}
+}

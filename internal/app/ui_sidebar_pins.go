@@ -25,9 +25,10 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// fallbackPin is the geometric pin glyph used on systems without SF
-// Symbols, stroked like the other fallback icons.
-var fallbackPin = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v6"/><path d="M5.5 2h5l-.8 5.5H6.3z"/><path d="M8 8.5L6 14.5"/></svg>`)
+// fallbackPin is the diagonal pushpin glyph used on systems without SF
+// Symbols, matching the tilted silhouette of pin.fill: a flat cap, tapered
+// neck, wide collar flange, and sharp diagonal needle.
+var fallbackPin = mustSVG(`<svg viewBox="0 0 16 16" fill="currentColor" stroke="none"><path d="M9.8 2.0L14.0 6.2L13.0 7.2L12.3 6.5L9.8 9.0L11.0 10.2L9.9 11.3L4.7 6.1L5.8 5.0L7.0 6.2L9.5 3.7L8.8 3.0Z"/><path d="M7.3 8.7L2.5 13.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`)
 
 // fallbackEyeSlash is the geometric hidden glyph used on systems without
 // SF Symbols: an eye with a slash through it, stroked like the other
@@ -263,7 +264,7 @@ func (a *app) openMergedBranchesDelete(target string) {
 		return r.MergedBranches(target)
 	}, func(list []git.MergedBranch, err error) {
 		if err != nil {
-			a.toast = err.Error()
+			a.toast = git.RedactText(err.Error())
 			return
 		}
 		merged := make(map[string]string, len(list))
@@ -333,9 +334,13 @@ func sortedRefNames(set map[string]bool) []string {
 // add after a reference row's name: a small box reading its meaning to
 // assistive technology and on hover, the symbol inside it.
 func sidebarMarkerIcon(c *ui.Context, sfName string, fallback *ui.SVG, label string, color ui.Color) {
+	size := float32(10)
+	if sfName == "pin.fill" {
+		size = 11
+	}
 	ui.Box(c).Size(13, 13).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
 		Role(ui.RoleImage).Label(label).Tooltip(label).
 		Children(func() {
-			symbolIcon(c, sfName, fallback, 10, color)
+			symbolIcon(c, sfName, fallback, size, color)
 		})
 }
