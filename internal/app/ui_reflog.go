@@ -25,10 +25,13 @@ type reflogUIState struct {
 	gen  int
 
 	// entries is the reflog as read so far, newest first, numbered across
-	// the pages; more is the walk going on past them. Both come from the
-	// reads alone: a full page means more entries may follow, a short one
-	// that the walk is fully read.
+	// the pages; dates and labels hold each entry's formatted relative time
+	// and accessible row label computed once when its page arrives so steady
+	// frames never re-format times or rebuild labels per visible row. more
+	// reports whether the walk holds at least one entry past entries.
 	entries []git.ReflogEntry
+	dates   []string
+	labels  []string
 	more    bool
 
 	// reading is a read in flight, the first page while entries is still
@@ -90,15 +93,16 @@ func (a *app) closeReflogDialog() {
 // startReflogRead reads one page of HEAD's reflog through the session's
 // read machinery: skip is how many entries the walk leaves out — zero for
 // the opening read, the count read so far for a Load More — so the entries
-// arriving keep numbering across the pages. The repository switch or close
-// drops the completion, and a read finishing short of a full page ends the
-// walk: Load More leaves with it.
+// arriving keep numbering across the pages. Asking git for one entry past
+// the page size tells whether older entries follow without ever offering
+// Load More for an empty final page when the reflog length is a multiple
+// of the page size. The repository switch or close drops the completion.
 func (a *app) startReflogRead(st *reflogUIState, skip int) {
 	st.reading = true
 	st.readErr = ""
 	gen := st.gen
 	started := sessionRead(a.session, reflogReadScope, func(repo *git.Repo) ([]git.ReflogEntry, error) {
-		return repo.Reflog(skip, reflogPageSize)
+		return repo.Reflog(skip, reflogPageSize+1)
 	}, func(entries []git.ReflogEntry, err error) {
 		cur := reflogUI(a)
 		if cur.gen != gen || !cur.open {
@@ -109,10 +113,16 @@ func (a *app) startReflogRead(st *reflogUIState, skip int) {
 			cur.readErr = redactSessionError(err).Error()
 			return
 		}
-		cur.entries = append(cur.entries, entries...)
-		// A full page means the walk was cut off by the page size, so older
-		// entries may remain; a short page reached the end of the reflog.
-		cur.more = len(entries) == reflogPageSize
+		hasMore := len(entries) > reflogPageSize
+		if hasMore {
+			entries = entries[:reflogPageSize]
+		}
+		for _, e := range entries {
+			cur.entries = append(cur.entries, e)
+			cur.dates = append(cur.dates, historyRelDate(e.Time))
+			cur.labels = append(cur.labels, reflogEntryRowLabel(e))
+		}
+		cur.more = hasMore
 	})
 	if !started {
 		st.reading = false
@@ -198,7 +208,12 @@ func (a *app) reflogDialog(c *ui.Context) {
 func (a *app) reflogList(c *ui.Context, p palette, st *reflogUIState) {
 	st.list.Key = func(row int) any { return st.entries[row].Selector }
 	st.list.Selected = &st.selected
-	st.list.Label = func(row int) string { return reflogEntryRowLabel(st.entries[row]) }
+	st.list.Label = func(row int) string {
+		if row < len(st.labels) {
+			return st.labels[row]
+		}
+		return reflogEntryRowLabel(st.entries[row])
+	}
 	listTheme := *c.Theme()
 	listTheme.Accent = p.listSelected
 	listTheme.AccentText = p.onAccent
@@ -214,7 +229,11 @@ func (a *app) reflogList(c *ui.Context, p palette, st *reflogUIState) {
 			ui.List(c.Key("reflog-list"), &st.list, len(st.entries)).
 				FillWidth().FillHeight().Gap(1).Padding(2, 2).
 				Rows(func(row ui.ListRow) {
-					a.reflogEntryRow(row, p, st.entries[row.Index])
+					dateText := ""
+					if row.Index < len(st.dates) {
+						dateText = st.dates[row.Index]
+					}
+					a.reflogEntryRow(row, p, st.entries[row.Index], dateText)
 				})
 		})
 	if st.readErr != "" && len(st.entries) > 0 {
@@ -237,7 +256,7 @@ func (a *app) reflogList(c *ui.Context, p palette, st *reflogUIState) {
 // menu acts on the entry the row names — captured here by value, never
 // read back from the selection — because a right-click does not choose
 // the row.
-func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
+func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry, dateText string) {
 	c := row.Context
 	metaColor := p.muted
 	textColor := p.text
@@ -255,7 +274,7 @@ func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
 			ui.Text(c, e.Selector).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(66).Shrink(0)
 			ui.Text(c, e.Commit.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(54).Shrink(0)
 			ui.Text(c, e.Action).FontSize(11).TextColor(textColor).SingleLine().Ellipsis("…").Width(192).Shrink(0)
-			ui.Text(c, historyRelDate(e.Time)).FontSize(11).TextColor(metaColor).SingleLine().Width(76).Shrink(0)
+			ui.Text(c, dateText).FontSize(11).TextColor(metaColor).SingleLine().Width(76).Shrink(0)
 			ui.Text(c, e.Commit.Subject).FontSize(11).TextColor(textColor).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 		}).
 		ContextMenu(func(m *ui.Menu) {

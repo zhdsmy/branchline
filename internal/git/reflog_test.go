@@ -7,6 +7,8 @@ package git
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -305,4 +307,85 @@ func TestReflogNumberingIsPositional(t *testing.T) {
 			t.Errorf("entry %d of the page Index = %d, want %d", i, e.Index, 1+i)
 		}
 	}
+}
+
+// Removing the repository's reflog files leaves HEAD readable with no
+// reflog entries, matching git reflog's empty exit-0 answer.
+func TestReflogMissingLogFilesReturnsEmpty(t *testing.T) {
+	dir, _, _, _, _ := reflogFixture(t)
+	if err := os.RemoveAll(filepath.Join(dir, ".git", "logs")); err != nil {
+		t.Fatalf("remove .git/logs: %v", err)
+	}
+	r := New(&LocalExecutor{Dir: dir})
+	entries, err := r.Reflog(0, 100)
+	if err != nil {
+		t.Fatalf("Reflog without .git/logs: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries without .git/logs = %d, want none", len(entries))
+	}
+	if oracle := reflogOracle(t, dir); len(oracle) != 0 {
+		t.Fatalf("git reflog without .git/logs = %d entries, want none", len(oracle))
+	}
+}
+
+// A detached HEAD's reflog entries match git reflog in order, numbering,
+// short hash and action, including the detach entry at HEAD@{0}.
+func TestReflogDetachedHeadMatchesGitReflog(t *testing.T) {
+	dir, _, _, dropped, _ := reflogFixture(t)
+	detachTime := time.Date(2024, 3, 4, 17, 0, 0, 0, time.UTC)
+	stamp := detachTime.Format(time.RFC3339)
+	statsGit(t, dir, []string{"GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp}, "checkout", "-q", "--detach", dropped)
+
+	r := New(&LocalExecutor{Dir: dir})
+	entries, err := r.Reflog(0, 100)
+	if err != nil {
+		t.Fatalf("Reflog on detached HEAD: %v", err)
+	}
+	oracle := reflogOracle(t, dir)
+	if len(entries) != len(oracle) {
+		t.Fatalf("detached Reflog = %d entries, git reflog reports %d", len(entries), len(oracle))
+	}
+	if entries[0].Commit.Hash != dropped {
+		t.Errorf("HEAD@{0} hash = %q, want detached commit %q", entries[0].Commit.Hash, dropped)
+	}
+	if !entries[0].Time.Equal(detachTime) {
+		t.Errorf("HEAD@{0} time = %v, want %v", entries[0].Time, detachTime)
+	}
+	for i, e := range entries {
+		if e.Index != i || e.Selector != fmt.Sprintf("HEAD@{%d}", i) {
+			t.Errorf("entry %d selector = %q (index %d)", i, e.Selector, e.Index)
+		}
+		if e.Action != oracle[i].action {
+			t.Errorf("entry %d action = %q, git reflog says %q", i, e.Action, oracle[i].action)
+		}
+		if !strings.HasPrefix(e.Commit.Hash, oracle[i].short) {
+			t.Errorf("entry %d hash = %q, git reflog says %q", i, e.Commit.Hash, oracle[i].short)
+		}
+	}
+}
+
+// A non-Git directory and a corrupt HEAD both fail git log -g with exit
+// code 128; Reflog must return the error instead of misreading either as
+// an unborn repository.
+func TestReflogReadFailureReturnsError(t *testing.T) {
+	t.Run("non-git directory", func(t *testing.T) {
+		r := New(&LocalExecutor{Dir: t.TempDir()})
+		entries, err := r.Reflog(0, 100)
+		if err == nil {
+			t.Fatalf("Reflog in a non-Git directory succeeded with %d entries, want error", len(entries))
+		}
+	})
+
+	t.Run("corrupt HEAD", func(t *testing.T) {
+		dir, _, _, _, _ := reflogFixture(t)
+		if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("corrupt head contents\n"), 0o644); err != nil {
+			t.Fatalf("corrupt .git/HEAD: %v", err)
+		}
+		r := New(&LocalExecutor{Dir: dir})
+		entries, err := r.Reflog(0, 100)
+		if err == nil {
+			t.Fatalf("Reflog on corrupt HEAD succeeded with %d entries, want error", len(entries))
+		}
+	})
 }

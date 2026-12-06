@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -359,6 +361,48 @@ func TestReflogNewBranchDialogOnChangesPage(t *testing.T) {
 	}
 	if !h.ui.HasText("Start point:") {
 		t.Fatalf("the New Branch dialog does not render; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+}
+
+// Choosing Checkout Commit… from the Reflog dialog while on the History
+// page mounts exactly one Checkout Commit modal: commitActionModals owns
+// the mount on History and reflogModals skips it there.
+func TestReflogCheckoutCommitOnHistoryPageMountsSingleModal(t *testing.T) {
+	repo, dropped, _ := reflogAppFixture(t, "reflog-checkout-history-single")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	if h.app.route.page != pageHistory {
+		t.Fatalf("page = %v, want History", h.app.route.page)
+	}
+	openReflogThroughMenu(t, h)
+	h.drain()
+
+	chooseReflogRowItem(t, h, reflogRowLabel("HEAD@{2}", "commit: drop me", "drop me"), "Checkout Commit…")
+	if reflogStateOf(h).open {
+		t.Fatal("the Reflog dialog survived choosing Checkout Commit… on History")
+	}
+	if !commitMiscUI(h.app).checkoutOpen {
+		t.Fatal("the Checkout Commit dialog did not open on History")
+	}
+	if framedDialogs != 1 {
+		t.Fatalf("framedDialogs = %d, want 1 (duplicate checkoutCommitModal mount)", framedDialogs)
+	}
+	confirmCount := 0
+	for _, info := range h.ui.AccessAll() {
+		if info.Role == ui.RoleButton && info.Name == "Confirm Checkout Commit" {
+			confirmCount++
+		}
+	}
+	if confirmCount != 1 {
+		t.Fatalf("Confirm Checkout Commit button count = %d, want 1", confirmCount)
+	}
+	if !hasExactText(h.ui, "HEAD will be detached at "+short7(dropped)+" drop me") {
+		t.Fatalf("Checkout Commit dialog text missing; texts=%q", h.ui.Texts())
 	}
 	if err := h.ui.Click("Cancel"); err != nil {
 		t.Fatalf("click Cancel: %v", err)

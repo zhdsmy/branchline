@@ -562,3 +562,313 @@ func TestReflogQuickLaunchFindsCommand(t *testing.T) {
 		t.Fatalf("choosing Reflog… in the palette did not open the dialog; texts=%q", h.ui.Texts())
 	}
 }
+
+// reflogCountExecutor counts how many reflog reads git ran without relying
+// on the capped command log.
+type reflogCountExecutor struct {
+	real  git.Executor
+	mu    sync.Mutex
+	reads int
+}
+
+func (e *reflogCountExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	for _, a := range args {
+		if a == "--date=unix" {
+			e.mu.Lock()
+			e.reads++
+			e.mu.Unlock()
+			break
+		}
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *reflogCountExecutor) Describe() string { return e.real.Describe() }
+
+func (e *reflogCountExecutor) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reads
+}
+
+// When the reflog length is an exact multiple of the page size (100 or
+// 200), Load More never offers a trailing empty page: 100 entries omit the
+// button on the first page, and 200 entries remove it as soon as the second
+// page completes, with no extra read.
+func TestReflogLoadMoreExactMultiple(t *testing.T) {
+	t.Run("exact 100", func(t *testing.T) {
+		repo := reflogBigFixture(t, "reflog-exact-100", 100)
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+		repoGit := h.app.session.Repo()
+		counter := &reflogCountExecutor{real: repoGit.Exec}
+		repoGit.Exec = counter
+		t.Cleanup(func() {
+			if repoGit.Exec == counter {
+				repoGit.Exec = counter.real
+			}
+		})
+
+		openReflogThroughMenu(t, h)
+		h.drain()
+
+		st := reflogStateOf(h)
+		if len(st.entries) != 100 {
+			t.Fatalf("entries = %d, want 100", len(st.entries))
+		}
+		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Load More"); ok {
+			t.Fatal("Load More appeared when the reflog holds exactly 100 entries")
+		}
+		if got := counter.count(); got != 1 {
+			t.Fatalf("reflog reads = %d, want 1", got)
+		}
+		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
+	})
+
+	t.Run("exact 200", func(t *testing.T) {
+		repo := reflogBigFixture(t, "reflog-exact-200", 200)
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+		repoGit := h.app.session.Repo()
+		counter := &reflogCountExecutor{real: repoGit.Exec}
+		repoGit.Exec = counter
+		t.Cleanup(func() {
+			if repoGit.Exec == counter {
+				repoGit.Exec = counter.real
+			}
+		})
+
+		openReflogThroughMenu(t, h)
+		h.drain()
+
+		st := reflogStateOf(h)
+		if len(st.entries) != 100 {
+			t.Fatalf("first page entries = %d, want 100", len(st.entries))
+		}
+		btn, ok := h.ui.AccessByRole(ui.RoleButton, "Load More")
+		if !ok {
+			t.Fatal("Load More missing after the first 100 of 200 entries")
+		}
+		h.ui.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+		h.ui.Frame()
+		h.drain()
+
+		st = reflogStateOf(h)
+		if len(st.entries) != 200 {
+			t.Fatalf("after Load More entries = %d, want 200", len(st.entries))
+		}
+		if st.entries[99].Action != "reset: synthetic 100" || st.entries[100].Action != "reset: synthetic 99" {
+			t.Errorf("page seam actions = %q / %q, want synthetic 100 / synthetic 99", st.entries[99].Action, st.entries[100].Action)
+		}
+		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Load More"); ok {
+			t.Fatal("Load More survived the final full page of 200 entries")
+		}
+		if got := counter.count(); got != 2 {
+			t.Fatalf("reflog reads = %d, want 2", got)
+		}
+		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
+	})
+}
+
+// reflogLateExecutor intercepts the first reflog walk, holds it past
+// cancellation until release closes, and then returns a forged record even
+// after the context was canceled; later walks run the real git command and
+// signal secondDone once finished.
+type reflogLateExecutor struct {
+	real       git.Executor
+	entered    chan struct{}
+	canceled   chan struct{}
+	release    chan struct{}
+	secondDone chan struct{}
+	forged     []byte
+
+	mu        sync.Mutex
+	calls     int
+	closeOnce sync.Once
+}
+
+func (e *reflogLateExecutor) releaseNow() {
+	e.closeOnce.Do(func() { close(e.release) })
+}
+
+func (e *reflogLateExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	isReflog := false
+	for _, a := range args {
+		if a == "--date=unix" {
+			isReflog = true
+			break
+		}
+	}
+	if isReflog {
+		e.mu.Lock()
+		e.calls++
+		call := e.calls
+		e.mu.Unlock()
+		if call == 1 {
+			close(e.entered)
+			select {
+			case <-ctx.Done():
+				close(e.canceled)
+			case <-e.release:
+			}
+			<-e.release
+			return e.forged, nil
+		}
+		out, err := e.real.Run(ctx, stdin, args...)
+		if call == 2 && e.secondDone != nil {
+			close(e.secondDone)
+		}
+		return out, err
+	}
+	return e.real.Run(ctx, stdin, args...)
+}
+
+func (e *reflogLateExecutor) Describe() string { return e.real.Describe() }
+
+// A late completion from a canceled opening — whether closed and reopened
+// on the same repository, or abandoned when switching to another repository
+// and opening the dialog there — must never land in the newly opened dialog.
+func TestReflogLateCompletionDoesNotCorruptReopenedDialog(t *testing.T) {
+	forged := []byte(strings.Join([]string{
+		"1111111111111111111111111111111111111111",
+		"",
+		"Stale Author",
+		"stale@example.com",
+		"1700000000",
+		"HEAD@{1700000000}",
+		"stale: late old opening",
+		"stale subject",
+	}, "\x1f") + "\x1e")
+
+	t.Run("close and reopen", func(t *testing.T) {
+		repo, _, _ := reflogAppFixture(t, "reflog-late-reopen")
+		h := newTestApp(t)
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		repoGit := h.app.session.Repo()
+		late := &reflogLateExecutor{
+			real:       repoGit.Exec,
+			entered:    make(chan struct{}),
+			canceled:   make(chan struct{}),
+			release:    make(chan struct{}),
+			secondDone: make(chan struct{}),
+			forged:     forged,
+		}
+		repoGit.Exec = late
+		t.Cleanup(func() {
+			late.releaseNow()
+			if repoGit.Exec == late {
+				repoGit.Exec = late.real
+			}
+		})
+
+		// First opening enters git; closing cancels it, while the executor
+		// holds its forged stale result until after the second opening loads.
+		openReflogThroughMenu(t, h)
+		select {
+		case <-late.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("first read never reached the reflog walk")
+		}
+		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
+		select {
+		case <-late.canceled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("closing the dialog never canceled the first read")
+		}
+
+		// Reopen the dialog and let the second read populate it before
+		// releasing the first read's late completion.
+		openReflogThroughMenu(t, h)
+		select {
+		case <-late.secondDone:
+		case <-time.After(10 * time.Second):
+			t.Fatal("second read never finished")
+		}
+		h.queue.waitPosted(t)
+		h.queue.RunNext(t)
+		h.ui.Frame()
+		if got := len(reflogStateOf(h).entries); got != 5 {
+			t.Fatalf("reopened dialog holds %d entries before late result, want 5", got)
+		}
+
+		late.releaseNow()
+		h.drain()
+
+		st := reflogStateOf(h)
+		if !st.open {
+			t.Fatal("reopened dialog closed when the late result arrived")
+		}
+		if len(st.entries) != 5 {
+			t.Fatalf("reopened dialog entries after late result = %d, want 5", len(st.entries))
+		}
+		if h.ui.HasText("stale: late old opening") || h.ui.HasText("stale subject") {
+			t.Fatalf("late result from the closed opening corrupted the reopened dialog; texts=%q", h.ui.Texts())
+		}
+		if !h.ui.HasText("commit: drop me") {
+			t.Fatalf("reopened dialog lost its own entries; texts=%q", h.ui.Texts())
+		}
+		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
+	})
+
+	t.Run("switch repo and reopen", func(t *testing.T) {
+		repoA, _, _ := reflogAppFixture(t, "reflog-late-switch-a")
+		repoB := newGitRepo(t, "reflog-late-switch-b")
+		repoB.CommitFile("b.txt", "b\n", "repo b initial")
+
+		h := newTestApp(t)
+		h.openRepo(repoA.StoreRepo())
+		h.drain()
+
+		repoAGit := h.app.session.Repo()
+		late := &reflogLateExecutor{
+			real:     repoAGit.Exec,
+			entered:  make(chan struct{}),
+			canceled: make(chan struct{}),
+			release:  make(chan struct{}),
+			forged:   forged,
+		}
+		repoAGit.Exec = late
+		t.Cleanup(func() {
+			late.releaseNow()
+			if repoAGit.Exec == late {
+				repoAGit.Exec = late.real
+			}
+		})
+
+		openReflogThroughMenu(t, h)
+		select {
+		case <-late.entered:
+		case <-time.After(10 * time.Second):
+			t.Fatal("repo A read never reached the reflog walk")
+		}
+
+		h.openRepo(repoB.StoreRepo())
+		select {
+		case <-late.canceled:
+		case <-time.After(10 * time.Second):
+			t.Fatal("switching repositories never canceled repo A's read")
+		}
+
+		// Open the dialog on repo B, then release repo A's late forged
+		// completion so it arrives while repo B's dialog is open.
+		openReflogThroughMenu(t, h)
+		late.releaseNow()
+		h.drain()
+
+		st := reflogStateOf(h)
+		if !st.open {
+			t.Fatal("repo B's dialog closed when repo A's late result arrived")
+		}
+		if len(st.entries) != 1 || st.entries[0].Commit.Subject != "repo b initial" {
+			t.Fatalf("repo B dialog entries = %+v, want only repo b initial", st.entries)
+		}
+		if h.ui.HasText("stale: late old opening") || h.ui.HasText("stale subject") {
+			t.Fatalf("repo A's late result leaked into repo B's dialog; texts=%q", h.ui.Texts())
+		}
+		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
+	})
+}
