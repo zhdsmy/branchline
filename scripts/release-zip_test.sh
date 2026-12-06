@@ -18,6 +18,20 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+# The release version every positive case expects: exactly what
+# internal/app/version.go carries, the version source release-zip.sh reads.
+# A test run without the constant proving nothing, the harness fails hard
+# instead of guessing a version.
+APP_RELEASE=$(sed -n 's/^const releaseVersion = "\(.*\)"$/\1/p' "$REPO_ROOT/internal/app/version.go" 2>/dev/null | head -1)
+case "$APP_RELEASE" in
+    ''|*\"*) echo "test harness: cannot read releaseVersion from internal/app/version.go" >&2; exit 1 ;;
+esac
+# A version that always differs from APP_RELEASE while sharing its core:
+# valid for the script's syntax rules, rejected by the exact-match check.
+APP_RELEASE_MISMATCH="${APP_RELEASE}-x"
+# The version grep -E needs: dots escaped.
+APP_RELEASE_RE=$(printf '%s' "$APP_RELEASE" | sed 's/\./\\./g')
+
 SHA_ENV='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
 SHA_ENV_LOWER='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 
@@ -171,11 +185,12 @@ assert_contains() {
 
 make_workspace() {
     ws="$TEST_ROOT/$1"
-    mkdir -p "$ws/scripts" "$ws/logs" "$ws/tmp"
+    mkdir -p "$ws/scripts" "$ws/logs" "$ws/tmp" "$ws/internal/app"
     cp "$PKG_SCRIPT_SRC" "$ws/scripts/package-macos.sh"
     cp "$RELZIP_SCRIPT_SRC" "$ws/scripts/release-zip.sh"
     cp "$TPN_STUB" "$ws/scripts/third-party-notices.py"
     cp "$MYGO_JSON_SRC" "$ws/mygo.json"
+    cp "$REPO_ROOT/internal/app/version.go" "$ws/internal/app/version.go"
     cp "$REPO_ROOT/LICENSE" "$ws/LICENSE"
     cp "$REPO_ROOT/THIRD_PARTY_NOTICES" "$ws/THIRD_PARTY_NOTICES"
     printf '%s' "$ws"
@@ -362,7 +377,7 @@ PY
 
 # ---------------------------------------------------------------------------
 # Positive: default invocation packages the signed bundle with the default
-# version v<mygo.json version> and passes every round-trip assertion.
+# version v<releaseVersion> and passes every round-trip assertion.
 # ---------------------------------------------------------------------------
 ws=$(make_workspace positive_default)
 make_valid_bundle "$ws"
@@ -372,7 +387,7 @@ out=$(env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/l
     FAKE_EXPECT_VERIFY_REQ="=certificate leaf = H\"$SHA_ENV\"" \
     sh "$ws/scripts/release-zip.sh" 2>&1) || status=$?
 
-zip_path="$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip"
+zip_path="$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip"
 sha_path="$zip_path.sha256"
 pos_ok=1
 if [ "$status" -ne 0 ]; then
@@ -380,7 +395,7 @@ if [ "$status" -ne 0 ]; then
     pos_ok=0
 else
     assert_contains "$out" 'Release zip created:' || { fail 'positive_default' "summary missing header: $out"; pos_ok=0; }
-    assert_contains "$out" 'Version: v0.2.0' || { fail 'positive_default' "summary missing version: $out"; pos_ok=0; }
+    assert_contains "$out" "Version: v$APP_RELEASE" || { fail 'positive_default' "summary missing version: $out"; pos_ok=0; }
     assert_contains "$out" 'Architecture: darwin-arm64' || { fail 'positive_default' "summary missing arch: $out"; pos_ok=0; }
     assert_contains "$out" 'SHA-256: ' || { fail 'positive_default' "summary missing digest: $out"; pos_ok=0; }
     assert_contains "$out" 'Contents: Branchline.app, LICENSE, THIRD_PARTY_NOTICES' || { fail 'positive_default' "summary missing contents: $out"; pos_ok=0; }
@@ -390,7 +405,7 @@ fi
 
 if [ -f "$sha_path" ]; then
     sha_line=$(cat "$sha_path")
-    printf '%s' "$sha_line" | grep -Eq '^[0-9a-f]{64}  Branchline-v0\.2\.0-darwin-arm64\.zip$' || {
+    printf '%s' "$sha_line" | grep -Eq "^[0-9a-f]{64}  Branchline-v${APP_RELEASE_RE}-darwin-arm64\\.zip\$" || {
         fail 'positive_default' "sha256 file format wrong: $sha_line"
         pos_ok=0
     }
@@ -400,7 +415,7 @@ if [ -f "$sha_path" ]; then
             pos_ok=0 ;;
     esac
     shasum_status=0
-    shasum_out=$(cd "$ws/build/release" && shasum -a 256 -c 'Branchline-v0.2.0-darwin-arm64.zip.sha256' 2>&1) || shasum_status=$?
+    shasum_out=$(cd "$ws/build/release" && shasum -a 256 -c "Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" 2>&1) || shasum_status=$?
     if [ "$shasum_status" -ne 0 ]; then
         fail 'positive_default' "independent shasum -c failed: $shasum_out"
         pos_ok=0
@@ -426,18 +441,18 @@ assert_no_new_artifacts positive_default "$ws" "$ws/build/release" "$zip_path" "
 [ "$pos_ok" -eq 1 ] && pass 'default invocation packages zip+sha256 with correct naming, checksum format, round-trip signature check and clean staging'
 
 # ---------------------------------------------------------------------------
-# Positive: explicit --version with a pre-release tag.
+# Positive: explicit --version matching releaseVersion exactly.
 # ---------------------------------------------------------------------------
 ws=$(make_workspace positive_version)
 make_valid_bundle "$ws"
 status=0
 out=$(env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" \
-    sh "$ws/scripts/release-zip.sh" --version v0.2.0-alpha.1 2>&1) || status=$?
-if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v0.2.0-alpha.1-darwin-arm64.zip" ] \
-    && [ -f "$ws/build/release/Branchline-v0.2.0-alpha.1-darwin-arm64.zip.sha256" ] \
-    && assert_contains "$out" 'Version: v0.2.0-alpha.1'; then
-    pass 'explicit --version v0.2.0-alpha.1 produces a pre-release tagged zip'
+    sh "$ws/scripts/release-zip.sh" --version "v$APP_RELEASE" 2>&1) || status=$?
+if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" ] \
+    && [ -f "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" ] \
+    && assert_contains "$out" "Version: v$APP_RELEASE"; then
+    pass 'explicit --version matching releaseVersion produces a matching tagged zip'
 else
     fail 'positive_version' "status=$status out=$out"
 fi
@@ -451,19 +466,19 @@ make_valid_bundle "$ws"
 status=0
 env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" \
-    sh "$ws/scripts/release-zip.sh" --version 0.2.0-alpha.1 >/dev/null 2>&1 || status=$?
+    sh "$ws/scripts/release-zip.sh" --version "$APP_RELEASE" >/dev/null 2>&1 || status=$?
 norm_ok=1
 [ "$status" -eq 0 ] || { fail 'positive_normalize_flag' "exit $status"; norm_ok=0; }
-[ -f "$ws/build/release/Branchline-v0.2.0-alpha.1-darwin-arm64.zip" ] || { fail 'positive_normalize_flag' 'zip missing or not normalized to leading v'; norm_ok=0; }
+[ -f "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" ] || { fail 'positive_normalize_flag' 'zip missing or not normalized to leading v'; norm_ok=0; }
 
 ws2=$(make_workspace positive_normalize_env)
 make_valid_bundle "$ws2"
 status=0
 env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws2/tmp" FAKE_LOG_DIR="$ws2/logs" \
-    BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" BRANCHLINE_RELEASE_VERSION=0.2.0-alpha.1 \
+    BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" BRANCHLINE_RELEASE_VERSION="$APP_RELEASE" \
     sh "$ws2/scripts/release-zip.sh" >/dev/null 2>&1 || status=$?
 [ "$status" -eq 0 ] || { fail 'positive_normalize_env' "exit $status"; norm_ok=0; }
-[ -f "$ws2/build/release/Branchline-v0.2.0-alpha.1-darwin-arm64.zip" ] || { fail 'positive_normalize_env' 'zip missing or not normalized to leading v'; norm_ok=0; }
+[ -f "$ws2/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" ] || { fail 'positive_normalize_env' 'zip missing or not normalized to leading v'; norm_ok=0; }
 [ "$norm_ok" -eq 1 ] && pass 'version without leading v is normalized via --version flag and via environment variable'
 
 # ---------------------------------------------------------------------------
@@ -475,7 +490,7 @@ status=0
 out=$(env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" \
     sh "$ws/scripts/release-zip.sh" --arch amd64 2>&1) || status=$?
-if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v0.2.0-darwin-amd64.zip" ] \
+if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v$APP_RELEASE-darwin-amd64.zip" ] \
     && assert_contains "$out" 'Architecture: darwin-amd64'; then
     pass '--arch amd64 packages the amd64 bundle with matching artifact names'
 else
@@ -488,7 +503,7 @@ status=0
 env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" FAKE_GOARCH=amd64 \
     sh "$ws/scripts/release-zip.sh" >/dev/null 2>&1 || status=$?
-if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v0.2.0-darwin-amd64.zip" ]; then
+if [ "$status" -eq 0 ] && [ -f "$ws/build/release/Branchline-v$APP_RELEASE-darwin-amd64.zip" ]; then
     pass 'default architecture comes from go env GOARCH'
 else
     fail 'positive_goarch' "exit $status"
@@ -505,7 +520,7 @@ env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     sh "$ws/scripts/release-zip.sh" --out-dir dist >/dev/null 2>&1 || status=$?
 outdir_ok=1
 [ "$status" -eq 0 ] || { fail 'positive_outdir_rel' "exit $status"; outdir_ok=0; }
-[ -f "$ws/dist/Branchline-v0.2.0-darwin-arm64.zip" ] || { fail 'positive_outdir_rel' 'zip missing in relative out dir'; outdir_ok=0; }
+[ -f "$ws/dist/Branchline-v$APP_RELEASE-darwin-arm64.zip" ] || { fail 'positive_outdir_rel' 'zip missing in relative out dir'; outdir_ok=0; }
 
 abs_out="$ws/abs-out"
 status=0
@@ -513,7 +528,7 @@ env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" \
     sh "$ws/scripts/release-zip.sh" --force --out-dir "$abs_out" >/dev/null 2>&1 || status=$?
 [ "$status" -eq 0 ] || { fail 'positive_outdir_abs' "exit $status"; outdir_ok=0; }
-[ -f "$abs_out/Branchline-v0.2.0-darwin-arm64.zip" ] || { fail 'positive_outdir_abs' 'zip missing in absolute out dir'; outdir_ok=0; }
+[ -f "$abs_out/Branchline-v$APP_RELEASE-darwin-arm64.zip" ] || { fail 'positive_outdir_abs' 'zip missing in absolute out dir'; outdir_ok=0; }
 [ "$outdir_ok" -eq 1 ] && pass '--out-dir redirects artifacts to relative and absolute directories'
 
 # ---------------------------------------------------------------------------
@@ -522,24 +537,24 @@ env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
 ws=$(make_workspace positive_force)
 make_valid_bundle "$ws"
 mkdir -p "$ws/build/release"
-printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip"
-printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256"
+printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip"
+printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256"
 status=0
 env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" \
     sh "$ws/scripts/release-zip.sh" --force >/dev/null 2>&1 || status=$?
 force_ok=1
 [ "$status" -eq 0 ] || { fail 'positive_force' "exit $status"; force_ok=0; }
-if printf 'sentinel-zip\n' | cmp -s - "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip"; then
+if printf 'sentinel-zip\n' | cmp -s - "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip"; then
     fail 'positive_force' 'zip still contains the sentinel content'
     force_ok=0
 fi
-if printf 'sentinel-sha\n' | cmp -s - "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256"; then
+if printf 'sentinel-sha\n' | cmp -s - "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256"; then
     fail 'positive_force' 'sha256 still contains the sentinel content'
     force_ok=0
 fi
 if [ "$force_ok" -eq 1 ]; then
-    verify_zip_contents positive_force "$ws" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip" || force_ok=0
+    verify_zip_contents positive_force "$ws" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" || force_ok=0
 fi
 [ "$force_ok" -eq 1 ] && pass '--force replaces existing artifacts with fully verified new ones'
 
@@ -599,19 +614,31 @@ if run_expect_fail 'roundtrip_verify_fail' 'did not survive packaging' "$ws" \
 fi
 
 # ---------------------------------------------------------------------------
-# Negative: version core must match mygo.json.
+# Negative: an explicit version that is not exactly releaseVersion is
+# rejected, whether the difference is in the core, in the suffix or passed
+# through the environment.
 # ---------------------------------------------------------------------------
 ws=$(make_workspace negative_version_mismatch)
 make_valid_bundle "$ws"
 mismatch_ok=1
-run_expect_fail 'version_minor_mismatch' 'does not match mygo.json version' "$ws" \
+run_expect_fail 'version_minor_mismatch' 'does not match releaseVersion' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" --version v0.3.0-alpha.1 >/dev/null || mismatch_ok=0
-run_expect_fail 'version_patch_mismatch' 'does not match mygo.json version' "$ws" \
+run_expect_fail 'version_patch_mismatch' 'does not match releaseVersion' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" --version 0.2.1 >/dev/null || mismatch_ok=0
-run_expect_fail 'version_env_mismatch' 'does not match mygo.json version' "$ws" \
+run_expect_fail 'version_env_mismatch' 'does not match releaseVersion' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" BRANCHLINE_RELEASE_VERSION=v1.0.0 sh "$ws/scripts/release-zip.sh" >/dev/null || mismatch_ok=0
+run_expect_fail 'version_suffix_mismatch' 'does not match releaseVersion' "$ws" \
+    BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" --version "$APP_RELEASE_MISMATCH" >/dev/null || mismatch_ok=0
+# The failure message shows both versions, so the operator sees what the
+# constant carries and what was passed.
+out=$(env -i PATH="$BASE_PATH" HOME="$HOME" TMPDIR="$ws/tmp" FAKE_LOG_DIR="$ws/logs" \
+    BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" --version "$APP_RELEASE_MISMATCH" 2>&1) && mismatch_ok=0
+case "$out" in
+    *"$APP_RELEASE"*) : ;;
+    *) fail 'version_mismatch_message' "failure message does not show releaseVersion $APP_RELEASE: $out"; mismatch_ok=0 ;;
+esac
 assert_no_new_artifacts version_mismatch "$ws" "$ws/build/release" || mismatch_ok=0
-[ "$mismatch_ok" -eq 1 ] && pass 'version core mismatching mygo.json is rejected'
+[ "$mismatch_ok" -eq 1 ] && pass 'a version not exactly matching releaseVersion is rejected with both values shown'
 
 # ---------------------------------------------------------------------------
 # Negative: malformed or path-traversing versions are rejected.
@@ -629,35 +656,60 @@ assert_no_new_artifacts version_invalid "$ws" "$ws/build/release" || invalid_ok=
 [ "$invalid_ok" -eq 1 ] && pass 'malformed, empty and path-traversing versions are rejected'
 
 # ---------------------------------------------------------------------------
+# Negative: a workspace whose internal/app/version.go is missing or carries
+# no releaseVersion constant refuses before any packaging work.
+# ---------------------------------------------------------------------------
+ws=$(make_workspace negative_version_source)
+make_valid_bundle "$ws"
+source_ok=1
+rm "$ws/internal/app/version.go"
+if run_expect_fail 'version_source_missing' 'version.go' "$ws" \
+        BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" >/dev/null \
+    && assert_no_new_artifacts version_source_missing "$ws" "$ws/build/release"; then
+    :
+else
+    source_ok=0
+fi
+printf 'package app\n\n// no constant here\n' >"$ws/internal/app/version.go"
+if run_expect_fail 'version_source_empty' 'version.go' "$ws" \
+        BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" >/dev/null \
+    && assert_no_new_artifacts version_source_empty "$ws" "$ws/build/release"; then
+    :
+else
+    source_ok=0
+fi
+[ "$source_ok" -eq 1 ] && pass 'missing or constantless internal/app/version.go refuses packaging'
+
+# ---------------------------------------------------------------------------
 # Negative: existing artifacts are never overwritten without --force, and the
 # refusal happens before any verification or packaging work.
 # ---------------------------------------------------------------------------
 ws=$(make_workspace negative_overwrite_zip)
 make_valid_bundle "$ws"
 mkdir -p "$ws/build/release"
-printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip"
+printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip"
 printf 'sentinel-zip\n' >"$TEST_ROOT/sentinel-zip-copy"
 zip_guard_ok=1
 run_expect_fail 'overwrite_zip_refused' 'Refusing to overwrite' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" >/dev/null || zip_guard_ok=0
-cmp -s "$TEST_ROOT/sentinel-zip-copy" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip" || {
+cmp -s "$TEST_ROOT/sentinel-zip-copy" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" || {
     fail 'overwrite_zip_refused' 'pre-existing zip content changed despite refusal'
     zip_guard_ok=0
 }
-assert_no_new_artifacts overwrite_zip "$ws" "$ws/build/release" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip" || zip_guard_ok=0
+assert_no_new_artifacts overwrite_zip "$ws" "$ws/build/release" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" || zip_guard_ok=0
 
 ws=$(make_workspace negative_overwrite_sha)
 make_valid_bundle "$ws"
 mkdir -p "$ws/build/release"
-printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256"
+printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256"
 printf 'sentinel-sha\n' >"$TEST_ROOT/sentinel-sha-copy"
 run_expect_fail 'overwrite_sha_refused' 'Refusing to overwrite' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" sh "$ws/scripts/release-zip.sh" >/dev/null || zip_guard_ok=0
-cmp -s "$TEST_ROOT/sentinel-sha-copy" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256" || {
+cmp -s "$TEST_ROOT/sentinel-sha-copy" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" || {
     fail 'overwrite_sha_refused' 'pre-existing sha256 content changed despite refusal'
     zip_guard_ok=0
 }
-assert_no_new_artifacts overwrite_sha "$ws" "$ws/build/release" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256" || zip_guard_ok=0
+assert_no_new_artifacts overwrite_sha "$ws" "$ws/build/release" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" || zip_guard_ok=0
 [ "$zip_guard_ok" -eq 1 ] && pass 'pre-existing zip or sha256 without --force is refused and preserved byte-for-byte'
 
 # ---------------------------------------------------------------------------
@@ -666,24 +718,24 @@ assert_no_new_artifacts overwrite_sha "$ws" "$ws/build/release" "$ws/build/relea
 ws=$(make_workspace negative_force_keeps_old)
 make_valid_bundle "$ws"
 mkdir -p "$ws/build/release"
-printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip"
-printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256"
+printf 'sentinel-zip\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip"
+printf 'sentinel-sha\n' >"$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256"
 printf 'sentinel-zip\n' >"$TEST_ROOT/fkeep-zip-copy"
 printf 'sentinel-sha\n' >"$TEST_ROOT/fkeep-sha-copy"
 force_fail_ok=1
 run_expect_fail 'force_roundtrip_fail' 'did not survive packaging' "$ws" \
     BRANCHLINE_SIGN_IDENTITY="$SHA_ENV" FAKE_ROUNDTRIP_VERIFY_FAIL=1 sh "$ws/scripts/release-zip.sh" --force >/dev/null || force_fail_ok=0
-cmp -s "$TEST_ROOT/fkeep-zip-copy" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip" || {
+cmp -s "$TEST_ROOT/fkeep-zip-copy" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" || {
     fail 'force_roundtrip_fail' 'pre-existing zip changed even though packaging failed'
     force_fail_ok=0
 }
-cmp -s "$TEST_ROOT/fkeep-sha-copy" "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256" || {
+cmp -s "$TEST_ROOT/fkeep-sha-copy" "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" || {
     fail 'force_roundtrip_fail' 'pre-existing sha256 changed even though packaging failed'
     force_fail_ok=0
 }
 assert_no_new_artifacts force_roundtrip_fail "$ws" "$ws/build/release" \
-    "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip" \
-    "$ws/build/release/Branchline-v0.2.0-darwin-arm64.zip.sha256" || force_fail_ok=0
+    "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip" \
+    "$ws/build/release/Branchline-v$APP_RELEASE-darwin-arm64.zip.sha256" || force_fail_ok=0
 [ "$force_fail_ok" -eq 1 ] && pass 'failed packaging with --force leaves pre-existing artifacts byte-for-byte intact'
 
 # ---------------------------------------------------------------------------

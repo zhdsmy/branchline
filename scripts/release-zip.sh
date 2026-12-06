@@ -16,8 +16,9 @@ matching .zip.sha256 checksum file (default output directory: build/release).
 
 Options:
   --version <ver>   release version tag, e.g. v0.2.0-alpha.1 or 0.2.0-alpha.1
-                    (normalized to a leading-v tag; the core major.minor.patch
-                    must match the version in mygo.json; default: v<mygo.json version>;
+                    (normalized to a leading-v tag; without the leading v it must
+                    match releaseVersion in internal/app/version.go exactly;
+                    default: v<releaseVersion>;
                     may also be set via BRANCHLINE_RELEASE_VERSION)
   --arch <arch>     target architecture arm64 or amd64 (default: go env GOARCH)
   --out-dir <dir>   output directory (default: build/release, created if missing)
@@ -135,6 +136,18 @@ APP_PATH="$APP_OUT/darwin-$ARCH/$APP_NAME.app"
 
 # --- Release version resolution and validation -------------------------------
 
+# The application's own release version constant is the one source of what
+# this build is: the default tag is v<releaseVersion>, and an explicit
+# --version or BRANCHLINE_RELEASE_VERSION must equal it after its leading v
+# is stripped, so a tag the build does not carry is never packaged.
+VERSION_GO="$REPO_ROOT/internal/app/version.go"
+[ -f "$VERSION_GO" ] || fail "Cannot read the release version: $VERSION_GO is missing."
+RELEASE_VERSION=$(sed -n 's/^const releaseVersion = "\(.*\)"$/\1/p' "$VERSION_GO" | head -1)
+case "$RELEASE_VERSION" in
+    ''|*\"*)
+        fail "Cannot read the release version: no releaseVersion constant in $VERSION_GO." ;;
+esac
+
 raw_version=''
 if [ "$CLI_VERSION_SET" -eq 1 ]; then
     raw_version=$CLI_VERSION
@@ -146,7 +159,7 @@ if [ -z "$raw_version" ]; then
     if [ "$CLI_VERSION_SET" -eq 1 ] || [ "${BRANCHLINE_RELEASE_VERSION+set}" = set ]; then
         fail 'Empty release version: pass a non-empty value to --version or BRANCHLINE_RELEASE_VERSION.'
     fi
-    raw_version="v$APP_VERSION"
+    raw_version="v$RELEASE_VERSION"
 fi
 
 case "$raw_version" in
@@ -162,9 +175,17 @@ esac
 printf '%s' "$VERSION_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+([.-][A-Za-z0-9.-]+)?$' || \
     fail "Invalid release version '$raw_version': expected v<major>.<minor>.<patch> with an optional alphanumeric pre-release suffix."
 
-VERSION_CORE=$(printf '%s' "$VERSION_TAG" | cut -c2- | grep -o '^[0-9]*\.[0-9]*\.[0-9]*')
-if [ "$VERSION_CORE" != "$APP_VERSION" ]; then
-    fail "Release version core '$VERSION_CORE' does not match mygo.json version '$APP_VERSION' (refusing to package a $APP_VERSION build as $VERSION_TAG)."
+stripped_version=${VERSION_TAG#v}
+if [ "$stripped_version" != "$RELEASE_VERSION" ]; then
+    fail "Release version '$stripped_version' does not match releaseVersion '$RELEASE_VERSION' in internal/app/version.go."
+fi
+
+# The constant's own core must match mygo.json, the same invariant the
+# application's test suite pins: packaging stops here rather than trusting a
+# tree whose two version sources drifted apart.
+RELEASE_VERSION_CORE=$(printf '%s' "$RELEASE_VERSION" | grep -o '^[0-9]*\.[0-9]*\.[0-9]*')
+if [ "$RELEASE_VERSION_CORE" != "$APP_VERSION" ]; then
+    fail "releaseVersion core '$RELEASE_VERSION_CORE' does not match mygo.json version '$APP_VERSION' (the two version sources disagree; fix internal/app/version.go)."
 fi
 
 # --- Output directory and overwrite protection -------------------------------
