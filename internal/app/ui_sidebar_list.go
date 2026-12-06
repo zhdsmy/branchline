@@ -97,6 +97,15 @@ type sidebarRowEntry struct {
 	tag    git.Tag
 	stash  git.Stash
 
+	// The upstream marker of a local branch row, computed when the row
+	// table is built so drawing only reads it: the count text and what it
+	// tells on hover and to assistive technology, or — when the upstream is
+	// gone — the icon's telling with trackGone set. A branch without a
+	// marker carries empty strings throughout.
+	trackText string
+	trackTip  string
+	trackGone bool
+
 	// Worktree rows: the checkout itself and whether it is the main one —
 	// the first of the list git reports — which its Remove Worktree… menu
 	// item needs.
@@ -266,6 +275,19 @@ func sidebarBranchFolderRow(item sidebarFolderItem[git.Branch], prefix, labelPre
 		depth:      item.depth,
 		padLeft:    basePad + float32(item.depth)*sidebarFolderIndent,
 	}
+}
+
+// sidebarBranchLeafRow is the row entry of one local branch leaf: the row's
+// identity and indentation, and the upstream marker — the count text and
+// its telling, or the gone icon's — computed here, when the row table is
+// built, so the row itself only ever reads them.
+func sidebarBranchLeafRow(br git.Branch, key string, depth int, padLeft float32, fullName bool) sidebarRowEntry {
+	entry := sidebarRowEntry{
+		kind: sidebarRowBranch, key: key,
+		branch: br, depth: depth, padLeft: padLeft, fullName: fullName,
+	}
+	entry.trackText, entry.trackTip, entry.trackGone = sidebarBranchTrack(br)
+	return entry
 }
 
 // sidebarTagFolderRow is sidebarBranchFolderRow for the tag tree.
@@ -451,20 +473,14 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				rows = append(rows, sidebarRowEntry{kind: sidebarRowPlaceholder, key: "ph-branches", text: "No matches"})
 			}
 			for _, br := range localVisible {
-				rows = append(rows, sidebarRowEntry{
-					kind: sidebarRowBranch, key: "br-" + br.FullName,
-					branch: br, depth: 0, padLeft: 10, fullName: true,
-				})
+				rows = append(rows, sidebarBranchLeafRow(br, "br-"+br.FullName, 0, 10, true))
 			}
 		default:
 			for _, item := range localItems {
 				if item.folder {
 					rows = append(rows, sidebarBranchFolderRow(item, "branches:", "", closed, 10))
 				} else {
-					rows = append(rows, sidebarRowEntry{
-						kind: sidebarRowBranch, key: "br-" + localSorted[item.leaf].FullName,
-						branch: localSorted[item.leaf], depth: item.depth, padLeft: 10 + float32(item.depth)*sidebarFolderIndent,
-					})
+					rows = append(rows, sidebarBranchLeafRow(localSorted[item.leaf], "br-"+localSorted[item.leaf].FullName, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false))
 				}
 			}
 		}
@@ -750,7 +766,7 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 		a.sidebarFolderRow(c, entry)
 	case sidebarRowBranch:
 		inflight := a.refsView.delOpen && a.refsView.delChecking
-		a.branchRow(c, entry.branch, inflight, rc.localVisible, rc.localPicks, entry.padLeft, entry.fullName)
+		a.branchRow(c, entry, inflight, rc.localVisible, rc.localPicks)
 	case sidebarRowRemoteBranch:
 		a.remoteBranchRow(c, entry.branch, a.session.Snapshot().Refs, rc.remoteVisible, rc.remotePicks, entry.padLeft, entry.fullName)
 	case sidebarRowNewTag:

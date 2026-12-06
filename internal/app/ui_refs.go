@@ -171,7 +171,10 @@ func (a *app) newBranchRow(c *ui.Context) {
 // check out, with a delete button on non-current branches. The text is the
 // last slash segment of the name — the folders ahead of it are rows of
 // their own — while the accessible name, the tooltip, and everything the
-// row acts on keep the full name. Clicking selects the row in the sidebar's
+// row acts on keep the full name. After the name the row reads its upstream
+// marker — the ahead/behind count or the gone-upstream icon — from the row
+// entry: the strings were computed when the row table was built, so the row
+// never formats them while it draws. Clicking selects the row in the sidebar's
 // multi-selection — Cmd-click toggles it, a Shift-click selects the range
 // from the anchor along ordered, the visible branches in the sidebar's
 // display order — and with two or more rows selected every selected row
@@ -180,10 +183,14 @@ func (a *app) newBranchRow(c *ui.Context) {
 // narrows the selection to it first, so the batch menu only ever shows what
 // the user sees selected. ordered is the visible display-order slice the
 // cached row table was built with; reading it here never re-sorts or
-// allocates. fullName asks the row to show the whole name — the filtered
-// sidebar's flat rows have no folders ahead of them to shorten against —
-// and then carries no tooltip: the visible text already is the name.
-func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []git.Branch, pickedCount int, padLeft float32, fullName bool) {
+// allocates. The entry's fullName asks the row to show the whole name — the
+// filtered sidebar's flat rows have no folders ahead of them to shorten
+// against — and then carries no tooltip: the visible text already is the
+// name.
+func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ordered []git.Branch, pickedCount int) {
+	br := entry.branch
+	padLeft := entry.padLeft
+	fullName := entry.fullName
 	p := a.pal
 	iconColor := p.faint
 	weight := 400
@@ -220,6 +227,20 @@ func (a *app) branchRow(c *ui.Context, br git.Branch, inflight bool, ordered []g
 		}
 		ui.Text(c, text).FontSize(12.5).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
 		ui.Spacer(c)
+		// The upstream marker — the count or the gone-upstream icon — is
+		// the strings the row table computed; drawing never formats them.
+		// Neither shrinks: the name ahead of them gives way first.
+		switch {
+		case entry.trackGone:
+			ui.Box(c).Size(13, 13).Shrink(0).AlignItems(ui.Center).Justify(ui.Center).
+				Role(ui.RoleImage).Label(entry.trackTip).Tooltip(entry.trackTip).
+				Children(func() {
+					symbolIcon(c, "icloud.slash", fallbackCloudSlash, 11, p.faint)
+				})
+		case entry.trackText != "":
+			ui.Text(c, entry.trackText).FontSize(11).TextColor(p.muted).SingleLine().Shrink(0).
+				Label(entry.trackTip).Tooltip(entry.trackTip)
+		}
 		if !br.Current {
 			delColor := p.faint
 			// The delete affordance stays dim until the row or the button is

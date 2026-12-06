@@ -132,20 +132,9 @@ func submoduleStatePieces(s git.SubmoduleState) []string {
 	}
 	var out []string
 	if s.Recorded != "" && s.Recorded != s.Head {
-		switch {
-		case s.Behind > 0 || s.Ahead > 0:
-			arrows := ""
-			if s.Behind > 0 {
-				arrows += fmt.Sprintf("↓%d", s.Behind)
-			}
-			if s.Ahead > 0 {
-				if arrows != "" {
-					arrows += " "
-				}
-				arrows += fmt.Sprintf("↑%d", s.Ahead)
-			}
+		if arrows := aheadBehindText(s.Ahead, s.Behind); arrows != "" {
 			out = append(out, arrows)
-		default:
+		} else {
 			out = append(out, "Different commit")
 		}
 	}
