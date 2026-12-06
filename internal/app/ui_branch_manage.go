@@ -69,6 +69,7 @@ func (a *app) branchManageMenuItems(m *ui.Menu, br git.Branch) {
 	st := branchManageUI(a)
 	busy := a.session.Busy()
 	m.Separator()
+	a.sidebarPinHideMenuItems(m, localBranchPickKey(br.Name), br.FullName, br.Current)
 	if m.Item("Rename…").Disabled(busy).Chosen() {
 		a.openRenameBranchDialog(br)
 	}

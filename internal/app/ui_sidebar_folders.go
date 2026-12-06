@@ -360,6 +360,8 @@ func (a *app) loadSidebarRefSettings() {
 	}
 	st.sidebarClosedLoaded = true
 	st.sidebarClosed = map[string]bool{}
+	st.sidebarPinned = map[string]bool{}
+	st.sidebarHidden = map[string]bool{}
 	a.branchesCollapsed = false
 	a.remotesCollapsed = false
 	a.tagsCollapsed = false
@@ -379,6 +381,12 @@ func (a *app) loadSidebarRefSettings() {
 	}
 	for _, folder := range meta.Local.SidebarClosed {
 		st.sidebarClosed[folder] = true
+	}
+	for _, name := range meta.Local.PinnedRefs {
+		st.sidebarPinned[name] = true
+	}
+	for _, name := range meta.Local.HiddenRefs {
+		st.sidebarHidden[name] = true
 	}
 	sections := meta.Local.SidebarSections
 	a.branchesCollapsed = sidebarCollapsedFromSettings(sections.Branches)
