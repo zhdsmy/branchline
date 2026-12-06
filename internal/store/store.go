@@ -62,6 +62,13 @@ type RepoSettings struct {
 	// Missing keys keep the original defaults.
 	SidebarSections SidebarSections `json:"sidebarSections,omitempty"`
 
+	// PinnedRefs are the full reference names — refs/heads/<name>,
+	// refs/tags/<name> — the sidebar pins to the head of their section;
+	// HiddenRefs the ones it hides. Both keep sorted, deduplicated full
+	// names; a reference no longer there simply shows nothing.
+	PinnedRefs []string `json:"pinnedRefs,omitempty"`
+	HiddenRefs []string `json:"hiddenRefs,omitempty"`
+
 	MainBranch    string `json:"mainBranch,omitempty"`
 	AuthorName    string `json:"authorName,omitempty"`
 	AuthorEmail   string `json:"authorEmail,omitempty"`
