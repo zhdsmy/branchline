@@ -25,7 +25,7 @@ const longPathCount = 2200
 var (
 	// Each segment stays well under the 255 bytes a directory entry may
 	// measure on this machine and on a Linux server, and the whole path
-	// under a tenth of the 1024 bytes a macOS path may measure.
+	// well under the 1024 bytes a macOS path may measure.
 	longPathSeg150 = strings.Repeat("x", 150)
 	longPathSeg55  = strings.Repeat("x", 55)
 	longPathPad30  = strings.Repeat("x", 30)
