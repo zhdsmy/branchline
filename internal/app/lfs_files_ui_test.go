@@ -40,18 +40,6 @@ func lfsFilesStateWrite(t *testing.T, name, content string) {
 	}
 }
 
-// lfsFilesStateRemove deletes name from the stand-in's state directory.
-func lfsFilesStateRemove(t *testing.T, name string) {
-	t.Helper()
-	state := os.Getenv("LFS_FAKE_STATE")
-	if state == "" {
-		t.Fatal("LFS_FAKE_STATE is not set: installLFSEnvironment did not run")
-	}
-	if err := os.Remove(filepath.Join(state, name)); err != nil && !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-}
-
 // lfsFileListing is the three-file listing most of the files-section tests
 // work against: one downloaded file, one pointer-only file, and the
 // downloaded one locked by Ada.
