@@ -560,6 +560,13 @@ type file struct {
 	// Workspaces are the workspaces made in Configure Workspaces, which
 	// exist without a repository in them.
 	Workspaces []string `json:"workspaces,omitempty"`
+	// UpdateCheckedAt is when the update check last completed, RFC3339;
+	// empty means none ever ran. UpdateNotified is the version the automatic
+	// update prompt last announced. Both live outside Settings on purpose:
+	// they change on a schedule, not by the user editing the settings, so
+	// writing them never advances the settings revision.
+	UpdateCheckedAt string `json:"updateCheckedAt,omitempty"`
+	UpdateNotified  string `json:"updateNotified,omitempty"`
 }
 
 // Account is a hosting service the user can browse and clone from.
@@ -777,6 +784,9 @@ type Settings struct {
 	// GitHubToken records only that a GitHub personal access token was
 	// saved — the token itself lives in the login keychain, never here.
 	GitHubToken bool `json:"githubToken,omitempty"`
+	// DisableUpdateCheck turns the automatic update check off. The reverse
+	// spelling keeps an old store reading as the default: checking on.
+	DisableUpdateCheck bool `json:"disableUpdateCheck,omitempty"`
 }
 
 // ToolSetup is a program and its arguments, with $LOCAL, $REMOTE, $BASE and
@@ -830,7 +840,7 @@ func settingsUnset(v Settings) bool {
 		v.DiffTool == "" && v.MergeTool == "" && v.CustomDiff == (ToolSetup{}) && v.CustomMerge == (ToolSetup{}) && v.DiffFont == "" && v.DiffFontSize == 0 && v.DiffTabWidth == 0 && len(v.SourceFolders) == 0 && len(v.SSHKeys) == 0 && len(v.SSHKeyFiles) == 0 &&
 		!v.GitHubAvatars && !v.HandleGitHub && !v.HandleBitbucket && v.CommitPrompt == "" && v.ReviewPrompt == "" && v.UpdateFeed == "" && v.SupportEmail == "" && v.LastUpdateCheck == "" && len(v.Commands) == 0 &&
 		len(v.MergeTools) == 0 && !v.NoIssueLinks && !v.DisableStatusUpdate && v.StatusUpdateSeconds == 0 && !v.AutoCheckUpdates && !v.AutoDownloadUpdates && v.UpdateInterval == "" && v.UpdateChannel == "" && !v.NoSyntaxHighlight && v.ScanDepth == 0 &&
-		!v.GitHubToken
+		!v.GitHubToken && !v.DisableUpdateCheck
 }
 
 func (s *Store) Settings() Settings {
@@ -1006,6 +1016,56 @@ func (s *Store) SetAppearance(appearance string) error {
 	s.data.Appearance = appearance
 	if err := s.save(); err != nil {
 		s.data.Appearance = previous
+		return err
+	}
+	return nil
+}
+
+// UpdateCheck reads when the update check last completed and which version
+// the automatic prompt last announced. The zero time answers never: a store
+// whose file predates the fields, and one whose saved time does not parse —
+// a corrupt entry must never pin the check as forever-done. Neither value is
+// a setting, so Settings never carries them.
+func (s *Store) UpdateCheck() (checkedAt time.Time, notified string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.data.UpdateCheckedAt != "" {
+		if at, err := time.Parse(time.RFC3339Nano, s.data.UpdateCheckedAt); err == nil {
+			checkedAt = at
+		}
+	}
+	return checkedAt, s.data.UpdateNotified
+}
+
+// SetUpdateChecked records when the update check last completed; the zero
+// time clears the record. The write is not a settings write: the settings
+// revision stays put, and a failure the file answers rolls the memory back.
+func (s *Store) SetUpdateChecked(at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.UpdateCheckedAt
+	if at.IsZero() {
+		s.data.UpdateCheckedAt = ""
+	} else {
+		s.data.UpdateCheckedAt = at.UTC().Format(time.RFC3339Nano)
+	}
+	if err := s.save(); err != nil {
+		s.data.UpdateCheckedAt = previous
+		return err
+	}
+	return nil
+}
+
+// SetUpdateNotified records which version the automatic update prompt last
+// announced; the empty version clears the record. The write follows
+// SetUpdateChecked exactly: no settings revision, a failed write rolled back.
+func (s *Store) SetUpdateNotified(version string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	previous := s.data.UpdateNotified
+	s.data.UpdateNotified = version
+	if err := s.save(); err != nil {
+		s.data.UpdateNotified = previous
 		return err
 	}
 	return nil

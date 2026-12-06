@@ -11,6 +11,7 @@ import (
 // Menu item IDs of the application menu bar. The dynamic enabled state is
 // keyed by these IDs, and tests find items through them with Menu.ItemByID.
 const (
+	menuIDCheckForUpdates    = "menu.check-for-updates"
 	menuIDSettings           = "menu.settings"
 	menuIDNewRepository      = "menu.file.new-repository"
 	menuIDClone              = "menu.file.clone"
@@ -110,6 +111,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 	return mygo.NewMenu([]*mygo.MenuItem{
 		{Label: appName, Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
+			cmd(menuIDCheckForUpdates),
 			mygo.Separator(),
 			cmd(menuIDSettings),
 			mygo.Separator(),

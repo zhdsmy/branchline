@@ -1,16 +1,19 @@
 package app
 
 import (
+	"context"
 	"os"
 	"reflect"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
+	"github.com/zhdsmy/branchline/internal/update"
 )
 
 type pageKind int
@@ -126,6 +129,13 @@ type app struct {
 	postFn     func(func())
 	spawnFn    func(func())
 	openRepoFn func(store.Repo) *git.Repo
+
+	// updateNowFn and updateFetchFn are the clock and the request of the
+	// update check: nil means the wall clock and the real releases endpoint,
+	// and tests substitute both — the clock so the automatic check's schedule
+	// is driven by hand, the request so nothing ever reaches the network.
+	updateNowFn   func() time.Time
+	updateFetchFn func(ctx context.Context) (*update.Release, error)
 
 	// menuSetEnabledFn applies a menu item's enabled state instead of
 	// MenuItem.SetEnabled, which posts a native menu update tests have no
@@ -377,6 +387,7 @@ func Run() error {
 		a.menubarAppFn = func() *app { return mainApp }
 		mygo.App.OnQuit(a.closeSyncUI)
 		a.loadGitHubToken()
+		startUpdateChecks(a)
 		startAutoRefresh(a)
 		a.openStartupRepo()
 		// Links that arrived before the app existed — the one it may have

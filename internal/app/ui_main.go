@@ -61,6 +61,10 @@ func (a *app) view(c *ui.Context) {
 	a.statsDialog(c)
 	a.lfsDialog(c)
 	a.quickLaunchView(c)
+	// The update dialog mounts last: the automatic prompt defers behind any
+	// dialog the frame already drew, the Quick Launch palette included, so
+	// the count must be final when it runs.
+	a.updateCheckDialog(c)
 
 	// The dialog count is final once every dialog in the frame has mounted:
 	// wiring the drop target here rather than ahead of the children drops

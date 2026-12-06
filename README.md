@@ -52,12 +52,16 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
   - **Commit**: **Subject Soft Limit**, **Subject Hard Limit**, **Page Guide** (**Page guide at column**), and **Add Signed-off-by to commits**.
   - **Git**: **Global User Information** (**User Name**, **User Email**), **Git Toolchain** (**Git Instance** with detected binaries or **Custom…**, and **ENV PATH**: **Process + Homebrew**, **Process PATH**, or **Login shell** for local repositories; SSH repositories keep using Git on the server), and **Verbose Git Trace** (**Enable verbose Git output**).
 
+### Updates
+
+- **Check for Updates…** in the application menu checks GitHub Releases on demand, and Branchline also checks automatically at most once a day (pre-releases included; **Settings → General → Check for updates automatically** turns the automatic check off). When a newer version exists the dialog links to its download page — Branchline never downloads or installs updates itself.
+
 ## Known limitations
 
 - **Whole-file staging only:** **Local Changes** stages, unstages, and discards whole files. Hunk- and line-level staging are not implemented yet.
 - **Inline diff and conflict limits:** Diffs and conflicted files larger than 2 MB, binary files, and submodule conflicts are not rendered inline (whole-side conflict actions and **Mark Resolved** still work).
 - **Git version gates:** Core features require Git 2.25 or later (local or on the SSH server). **Update dependent branches** (`--update-refs`) and merge/rebase conflict prediction require Git 2.38 or later.
-- **Not yet implemented:** Multi-select actions, Git submodules, worktrees, Git LFS, Git Flow, automatic background fetch, and in-app updates are not in this alpha.
+- **Not yet implemented:** Multi-select actions, Git submodules, worktrees, Git LFS, Git Flow, and automatic background fetch are not in this alpha.
 - **SSH host keys and credentials:** New or changed SSH host keys must be verified in Terminal first, and passwords/passphrases are never stored.
 
 ## Requirements
