@@ -202,6 +202,36 @@ func TestConflictMergeDraftBrokenBlocks(t *testing.T) {
 	if got := mergeViewCount(t, h); got != "" {
 		t.Fatalf("count with no complete block = %q, want none", got)
 	}
+	if h.ui.HasText("All conflicts resolved") {
+		t.Fatalf("all-resolved text shown with broken markers; texts=%q", h.ui.Texts())
+	}
+	// The toolbar omits the progress text node altogether when no complete
+	// block remains: no blank text node appears in the accessibility tree, and
+	// Previous sits flush with the second row's first button instead of after
+	// an empty gap.
+	for _, node := range h.ui.AccessAll() {
+		if node.Role == ui.RoleText && node.Name == "" {
+			t.Fatalf("empty text accessibility node left in tree: %+v", node)
+		}
+	}
+	prevBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Previous Conflict")
+	if !ok || !prevBtn.Disabled {
+		t.Fatalf("Previous Conflict = %+v found=%v, want disabled", prevBtn, ok)
+	}
+	allOursBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Use Ours for All Conflicts")
+	if !ok || !allOursBtn.Disabled {
+		t.Fatalf("Use Ours for All Conflicts = %+v found=%v, want disabled", allOursBtn, ok)
+	}
+	allTheirsBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Use Theirs for All Conflicts")
+	if !ok || !allTheirsBtn.Disabled {
+		t.Fatalf("Use Theirs for All Conflicts = %+v found=%v, want disabled", allTheirsBtn, ok)
+	}
+	if prevBtn.Bounds.X != allOursBtn.Bounds.X {
+		t.Fatalf("Previous Conflict left edge = %v, want flush with All Ours at %v (count text left an empty slot)", prevBtn.Bounds.X, allOursBtn.Bounds.X)
+	}
+	if !navDisabled(t, h, "Next Conflict") {
+		t.Fatal("Next Conflict enabled with no complete block")
+	}
 	if btn := saveButton(t, h); !btn.Disabled {
 		t.Fatal("save enabled with only broken markers left")
 	}

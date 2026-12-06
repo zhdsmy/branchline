@@ -218,6 +218,136 @@ func TestConflictMergeDraftBulkOneUndoStep(t *testing.T) {
 	}
 }
 
+// TestConflictMergeDraftBulkCRLFAndDiff3OneUndoStep checks the toolbar's
+// bulk buttons on both CRLF drafts and diff3 blocks (carrying a base
+// section): All Ours and All Theirs produce exact byte-for-byte results
+// preserving carriage returns and stripping diff3 base sections, a single
+// undo restores every block and its original bytes, and saving writes the
+// exact resolved bytes.
+func TestConflictMergeDraftBulkCRLFAndDiff3OneUndoStep(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(t *testing.T, repo *gitRepoFixture)
+		wantCRLF bool
+		wantBase bool
+	}{
+		{
+			name: "crlf",
+			setup: func(t *testing.T, repo *gitRepoFixture) {
+				twoHunkEOLMergeFixture(t, repo, "\r\n", false)
+			},
+			wantCRLF: true,
+		},
+		{
+			name: "diff3",
+			setup: func(t *testing.T, repo *gitRepoFixture) {
+				twoHunkDiff3MergeFixture(t, repo)
+			},
+			wantBase: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newGitRepo(t, "cmerge-bulk-"+tc.name)
+			tc.setup(t, repo)
+
+			h := openConflictedMerge(t, repo)
+			selectConflictRow(t, h, "f.txt")
+			openMergeHunks(t, h)
+
+			if tc.wantBase && !h.ui.HasText("diff3") {
+				t.Fatalf("fixture: diff3 badge missing on initial cards; texts=%q", h.ui.Texts())
+			}
+
+			mustClick(t, h, "Conflict result")
+			st := editorState(t, h)
+			st.resultEditor.GoTo(editor.Pos{Line: 0, Col: 0})
+			h.ui.Type("user note\n")
+			h.ui.Frame()
+
+			st = editorState(t, h)
+			edited := st.draft
+			if !strings.HasPrefix(edited, "user note") {
+				t.Fatalf("fixture: typed draft missing user note: %q", edited)
+			}
+			if tc.wantCRLF && !strings.HasPrefix(edited, "user note\r\n") {
+				t.Fatalf("fixture: CRLF draft did not adopt CRLF for typed line: %q", edited)
+			}
+			if tc.wantBase && (!strings.Contains(edited, "base-mid1") || !strings.Contains(edited, "base-mid2")) {
+				t.Fatalf("fixture: diff3 draft missing base lines: %q", edited)
+			}
+
+			wantOurs := resolveExpected(t, edited, "ours")
+			wantTheirs := resolveExpected(t, edited, "theirs")
+
+			mustClick(t, h, "Use Ours for All Conflicts")
+			h.ui.Frame()
+			st = editorState(t, h)
+			if st.draft != wantOurs {
+				t.Fatalf("draft after All Ours:\ngot  %q\nwant %q", st.draft, wantOurs)
+			}
+			if tc.wantCRLF && strings.Contains(strings.ReplaceAll(st.draft, "\r\n", ""), "\n") {
+				t.Fatalf("All Ours introduced bare LF into CRLF draft: %q", st.draft)
+			}
+			if tc.wantBase && (strings.Contains(st.draft, "base-mid1") || strings.Contains(st.draft, "base-mid2") || strings.Contains(st.draft, "|||||||")) {
+				t.Fatalf("All Ours left diff3 base content behind: %q", st.draft)
+			}
+			if !h.ui.HasText("All conflicts resolved") {
+				t.Fatalf("count after All Ours not all-resolved; texts=%q", h.ui.Texts())
+			}
+			for _, label := range []string{"Use Ours for All Conflicts", "Use Theirs for All Conflicts"} {
+				if btn, ok := h.ui.AccessByRole(ui.RoleButton, label); !ok || !btn.Disabled {
+					t.Fatalf("bulk button %q after resolving all = %+v found=%v, want disabled", label, btn, ok)
+				}
+			}
+
+			// Single undo brings every block back byte for byte, including CRLF
+			// endings and diff3 base sections.
+			h.ui.Command("undo")
+			h.ui.Frame()
+			st = editorState(t, h)
+			if st.draft != edited {
+				t.Fatalf("one undo after All Ours:\ngot  %q\nwant %q", st.draft, edited)
+			}
+			if got := countExactText(h.ui, "Conflict 1"); got != 1 || countExactText(h.ui, "Conflict 2") != 1 {
+				t.Fatalf("cards after one undo missing; texts=%q", h.ui.Texts())
+			}
+			if got := mergeViewCount(t, h); got != "1/2" {
+				t.Fatalf("count after one undo = %q, want 1/2", got)
+			}
+			if tc.wantBase && !h.ui.HasText("diff3") {
+				t.Fatalf("diff3 badge did not return after one undo; texts=%q", h.ui.Texts())
+			}
+
+			mustClick(t, h, "Use Theirs for All Conflicts")
+			h.ui.Frame()
+			st = editorState(t, h)
+			if st.draft != wantTheirs {
+				t.Fatalf("draft after All Theirs:\ngot  %q\nwant %q", st.draft, wantTheirs)
+			}
+			if tc.wantCRLF && strings.Contains(strings.ReplaceAll(st.draft, "\r\n", ""), "\n") {
+				t.Fatalf("All Theirs introduced bare LF into CRLF draft: %q", st.draft)
+			}
+			if tc.wantBase && (strings.Contains(st.draft, "base-mid1") || strings.Contains(st.draft, "base-mid2") || strings.Contains(st.draft, "|||||||")) {
+				t.Fatalf("All Theirs left diff3 base content behind: %q", st.draft)
+			}
+
+			// One undo restores every block from All Theirs too, then redo
+			// reapplies All Theirs before saving.
+			h.ui.Command("undo")
+			h.ui.Frame()
+			st = editorState(t, h)
+			if st.draft != edited {
+				t.Fatalf("one undo after All Theirs:\ngot  %q\nwant %q", st.draft, edited)
+			}
+			mustClick(t, h, "Use Theirs for All Conflicts")
+			h.ui.Frame()
+			saveAndAssertBytes(t, h, repo, wantTheirs)
+		})
+	}
+}
+
 // TestConflictMergeDraftBusyDisablesButtons disables the card buttons and
 // the bulk buttons while a write runs, exactly as the action bar and the
 // save of the same view are.

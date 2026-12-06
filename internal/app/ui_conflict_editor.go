@@ -549,6 +549,9 @@ func conflictSidePreview(c *ui.Context, ins git.ConflictInspection, ours bool, p
 func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEditorState, ins git.ConflictInspection, p palette, busy bool) {
 	scan := st.draftScan()
 	blocks := scan.blocks
+	if st.activeHunk < 0 {
+		st.activeHunk = 0
+	}
 	if n := len(blocks); n > 0 && st.activeHunk >= n {
 		st.activeHunk = n - 1
 	}
@@ -601,7 +604,9 @@ func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflict
 
 	ui.Column(c.Key("conflict-merge-toolbar")).FillWidth().Padding(6, 10).Gap(6).Shrink(0).Children(func() {
 		ui.Row(c.Key("conflict-merge-toolbar-primary")).FillWidth().GapX(8).GapY(6).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Text(c, progress).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+			if progress != "" {
+				ui.Text(c, progress).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+			}
 
 			navDisabled := n < 2
 			if ui.Button(c.Key("conflict-prev"), "Previous").Label("Previous Conflict").FontSize(11.5).Padding(2, 7).Disabled(navDisabled).Clicked() {
@@ -614,7 +619,7 @@ func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflict
 			}
 
 			ui.Spacer(c)
-			if ui.PrimaryButton(c.Key("conflict-save"), "Save & Mark Resolved").Label("Save and Mark Resolved").Disabled(busy || st.draftScan().markers).Clicked() {
+			if ui.PrimaryButton(c.Key("conflict-save"), "Save & Mark Resolved").Label("Save and Mark Resolved").Disabled(busy || scan.markers).Clicked() {
 				a.saveResolvedConflict(f, st)
 			}
 		})

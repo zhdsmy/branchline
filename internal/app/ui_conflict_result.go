@@ -112,16 +112,15 @@ func conflictResultHunkEdits(hk git.ConflictHunk, side string, startOf func(line
 // resultHunkStartOf snapshots the result buffer and returns the byte offset
 // mapping of its lines: the position of each line's first byte, the end of
 // the text past the last line.
-func resultHunkStartOf(buf *editor.Buffer) (func(line int) int, editor.Snapshot) {
+func resultHunkStartOf(buf *editor.Buffer) func(line int) int {
 	snap := buf.Snapshot()
 	count := snap.LineCount()
-	startOf := func(line int) int {
+	return func(line int) int {
 		if line >= count {
 			return snap.Len()
 		}
 		return snap.LineStart(line)
 	}
-	return startOf, snap
 }
 
 // applyConflictResolution replaces the index-th conflict block of the
@@ -140,7 +139,7 @@ func (a *app) applyConflictResolution(st *conflictEditorState, index int, side s
 	if index < 0 || index >= len(hunks) {
 		return
 	}
-	startOf, _ := resultHunkStartOf(buf)
+	startOf := resultHunkStartOf(buf)
 	edits := conflictResultHunkEdits(hunks[index], side, startOf)
 	if len(edits) == 0 {
 		return
@@ -166,7 +165,7 @@ func (a *app) applyAllConflictResolutions(st *conflictEditorState, side string) 
 	if len(hunks) == 0 {
 		return
 	}
-	startOf, _ := resultHunkStartOf(buf)
+	startOf := resultHunkStartOf(buf)
 	var edits []editor.Edit
 	for _, hk := range hunks {
 		edits = append(edits, conflictResultHunkEdits(hk, side, startOf)...)
