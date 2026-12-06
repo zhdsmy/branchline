@@ -146,10 +146,16 @@ func (a *app) startLineHistoryLoad() {
 func (a *app) loadLineHistoryDiff(cm git.LineHistoryCommit) {
 	st := a.fileInspectorUI()
 	cm.Parents = append([]string(nil), cm.Parents...)
+	// A merge commit carries no patch and no new-side path in it: the diff
+	// panel shows its empty state, titled with the file's own path.
+	path := cm.Path
+	if path == "" {
+		path = st.path
+	}
 	st.diff.Load(a.session, fileHistoryDiffScope, diffRequest{
 		Kind:   diffLineHistory,
 		Commit: cm.Commit,
-		File:   git.FileChange{Path: cm.Path},
+		File:   git.FileChange{Path: path},
 		Patch:  cm.Patch,
 	})
 }

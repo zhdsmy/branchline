@@ -143,7 +143,10 @@ func (r diffRequest) valid() bool {
 			return false
 		}
 	case diffLineHistory:
-		if r.Patch == "" {
+		// The patch may be empty: git log -L lists a merge commit whose
+		// resolution touched the tracked lines without printing a patch for
+		// it, and the panel then shows its empty state.
+		if r.Commit.Hash == "" {
 			return false
 		}
 	}
