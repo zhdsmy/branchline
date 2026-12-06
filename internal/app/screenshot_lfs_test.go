@@ -2,7 +2,6 @@ package app
 
 import (
 	"testing"
-
 )
 
 // setupScreenshotLFSDialog captures the Git LFS dialog of an initialized

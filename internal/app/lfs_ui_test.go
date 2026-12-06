@@ -869,6 +869,14 @@ func TestLFSPruneConfirmation(t *testing.T) {
 	if !h.ui.HasText(warning) {
 		t.Errorf("the prune warning is missing; texts=%q", h.ui.Texts())
 	}
+	// The body stays under the warning — the confirmation lives inside the
+	// dialog — with its write buttons disabled.
+	if !h.ui.HasText("Tracked Patterns") {
+		t.Errorf("the dialog body is gone under the confirmation; texts=%q", h.ui.Texts())
+	}
+	if btn := lfsButton(t, h, "Fetch Git LFS Objects"); !btn.Disabled {
+		t.Error("Fetch is enabled under the prune confirmation")
+	}
 	if got := lfsLogCount(t, log); got != base {
 		t.Fatalf("the prune click alone ran %d invocation(s)", got-base)
 	}
@@ -887,8 +895,8 @@ func TestLFSPruneConfirmation(t *testing.T) {
 	if got := lfsLogCount(t, log); got != base {
 		t.Fatalf("Enter ran %d invocation(s)", got-base)
 	}
-	if !h.ui.HasText("Tracked Patterns") {
-		t.Errorf("the dialog body did not come back after canceling; texts=%q", h.ui.Texts())
+	if h.ui.HasText(warning) {
+		t.Error("the prune warning survived canceling the confirmation")
 	}
 
 	// Space cancels the same way.
@@ -1006,7 +1014,7 @@ func TestLFSLoopbackSSHSetupAndTrack(t *testing.T) {
 	if !h.ui.HasText("Git LFS is not set up for this repository.") {
 		t.Fatalf("the server repository does not start uninitialized; texts=%q", h.ui.Texts())
 	}
-	if !h.ui.HasText("Adds the Git LFS filters to the global Git configuration on "+repo.Host+" and the Git LFS hooks to this repository.") {
+	if !h.ui.HasText("Adds the Git LFS filters to the global Git configuration on " + repo.Host + " and the Git LFS hooks to this repository.") {
 		t.Errorf("the SSH setup explanation is missing; texts=%q", h.ui.Texts())
 	}
 
