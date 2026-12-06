@@ -18,6 +18,7 @@ func (a *app) branchesSectionContextMenu(m *ui.Menu) {
 	if m.Item("New Branch…").Disabled(disabled).Chosen() {
 		a.openNewBranchDialog()
 	}
+	a.mergedBranchesDeleteMenuItem(m)
 	a.branchesSortMenuItems(m)
 	a.branchesGitFlowMenu(m)
 	a.showHiddenBranchesMenuItem(m)

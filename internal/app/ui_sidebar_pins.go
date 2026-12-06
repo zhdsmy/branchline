@@ -20,6 +20,9 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // fallbackPin is the geometric pin glyph used on systems without SF
@@ -204,6 +207,90 @@ func hiddenRefCount(hidden map[string]bool, prefix string, existing func(name st
 		}
 	}
 	return n
+}
+
+// mergedBranchesTarget is the branch the merged-branch deletion reads
+// against: the repository's MainBranch setting when a branch of that name
+// exists locally, main otherwise, master when there is no main, and empty
+// when none of them is a local branch — the menu item disables then,
+// because the question merged into what would have no answer.
+func mergedBranchesTarget(local store.RepoSettings, branches []git.Branch) string {
+	have := map[string]bool{}
+	for _, br := range branches {
+		have[br.Name] = true
+	}
+	if mb := strings.TrimSpace(local.MainBranch); mb != "" && have[mb] {
+		return mb
+	}
+	if have["main"] {
+		return "main"
+	}
+	if have["master"] {
+		return "master"
+	}
+	return ""
+}
+
+// mergedBranchesDeleteMenuItem is the merged-branch deletion entry of the
+// Branches section header menu, right behind New Branch: the branches
+// merged into the target, deleted through the shared batch dialog. It
+// disables when no target exists, while a write runs, and while an
+// operation is in progress — the batch deletion itself refuses those too,
+// so the item never opens a dialog that can only fail.
+func (a *app) mergedBranchesDeleteMenuItem(m *ui.Menu) {
+	snap := a.session.Snapshot()
+	target := mergedBranchesTarget(repoLocalSettings(a), snap.Refs.Branches)
+	disabled := target == "" || !a.session.HasRepo() || a.session.Busy() || snap.Status.State != ""
+	label := "Delete Branches Merged…"
+	if target != "" {
+		label = "Delete Branches Merged into " + target + "…"
+	}
+	if m.Item(label).Disabled(disabled).Chosen() {
+		a.openMergedBranchesDelete(target)
+	}
+}
+
+// openMergedBranchesDelete reads the branches merged into target in the
+// background — a read only, superseded by another choice and dropped with
+// the repository generation — and opens the batch deletion dialog over
+// exactly the ones the snapshot agrees with: in the merged list, at the
+// commit the read still reports, never the target itself, never the
+// checked-out branch, and never a pinned branch, hidden ones included. An
+// empty remainder answers with the toast instead of opening an empty
+// dialog, and a failed read surfaces as the error's own text.
+func (a *app) openMergedBranchesDelete(target string) {
+	sessionRead(a.session, "sidebar-merged-branches", func(r *git.Repo) ([]git.MergedBranch, error) {
+		return r.MergedBranches(target)
+	}, func(list []git.MergedBranch, err error) {
+		if err != nil {
+			a.toast = err.Error()
+			return
+		}
+		merged := make(map[string]string, len(list))
+		for _, mb := range list {
+			merged[mb.Name] = mb.Hash
+		}
+		st := &a.refsView
+		var branches []git.Branch
+		for _, br := range a.session.Snapshot().Refs.Branches {
+			hash, ok := merged[br.Name]
+			if !ok || hash != br.Hash {
+				continue
+			}
+			if br.Name == target || br.Current {
+				continue
+			}
+			if st.sidebarPinned[br.FullName] {
+				continue
+			}
+			branches = append(branches, br)
+		}
+		if len(branches) == 0 {
+			a.toast = "No other branches are merged into " + target + "."
+			return
+		}
+		a.openBatchDeleteDialog(branches)
+	})
 }
 
 // saveSidebarPinnedHidden writes the pinned and hidden reference names into
