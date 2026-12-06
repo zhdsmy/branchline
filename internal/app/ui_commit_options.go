@@ -4,35 +4,31 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
-
-	"github.com/zhdsmy/branchline/internal/git"
 )
 
 // commitBoxRecentsState is the commit box's cache of the repository's recent
 // commit messages, the pool the Options menu's Recent Messages submenu
-// offers. git log never runs inside a frame: the messages are read once in
-// the background whenever the snapshot's HEAD moves past the HEAD the cache
-// answered for — the repository opening, a commit of the app's own, and an
-// external commit the refresh picks up alike — and the menu replays the
-// cache. reading suppresses a second read while one is in flight; a HEAD
-// that moves during the read re-triggers after it lands, so the list never
-// settles a commit behind.
+// offers. git log never runs inside a frame: the messages ride the commit
+// box defaults' one background read, re-armed whenever the snapshot's HEAD
+// moves past the HEAD the cache answered for — the repository opening, a
+// commit of the app's own, and an external commit the refresh picks up
+// alike — and the menu replays the cache. reading suppresses a second read
+// while one is in flight; a HEAD that moves during the read re-triggers
+// after it lands, so the list never settles a commit behind.
 type commitBoxRecentsState struct {
 	repoGen  uint64
 	head     string
 	answered bool
 	reading  bool
-	readHead string
 	messages []string
 }
 
-const commitBoxRecentsScope = "commit-box-recents"
-
 // syncCommitBoxRecents keeps the recent-messages cache aimed at the loaded
-// snapshot's HEAD. A read failure — an unborn repository above all — answers
-// as an empty list at that HEAD, so the menu shows its empty row instead of
-// re-reading every frame. The check itself is comparisons only; frames at a
-// settled HEAD run no git at all.
+// snapshot's HEAD. The re-read is the commit box defaults' own worker: a
+// HEAD keying the cache is immutable — the walk from it answers the same
+// messages forever — so frames at a settled HEAD run no git at all, and a
+// repository opening or a commit needs no worker beyond the one the box
+// always spawned.
 func (a *app) syncCommitBoxRecents() {
 	st := featureState(a, func() *commitBoxRecentsState { return &commitBoxRecentsState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
@@ -49,18 +45,7 @@ func (a *app) syncCommitBoxRecents() {
 	if st.answered && st.head == head {
 		return
 	}
-	st.reading = true
-	st.readHead = head
-	sessionRead(a.session, commitBoxRecentsScope, func(repo *git.Repo) ([]string, error) {
-		return repo.RecentMessages(10)
-	}, func(messages []string, err error) {
-		st.reading = false
-		// Error or not, the read answered for the HEAD it started at: an
-		// unborn repository's empty list settles exactly like a read one.
-		st.head = st.readHead
-		st.answered = true
-		st.messages = messages
-	})
+	a.readCommitBoxDefaults()
 }
 
 // recentMessageFirstLine is the menu row of one recent message: its first
