@@ -547,6 +547,8 @@ var sidebarAccessBaselineMenu = []string{
 	"Checkout",
 	"Push to 'origin'…",
 	"-",
+	"Pin",
+	"Hide",
 	"Rename…",
 	"Delete…",
 	"-",

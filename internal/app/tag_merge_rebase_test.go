@@ -94,7 +94,7 @@ func TestTagMergeRebaseMergeLightweightTag(t *testing.T) {
 	if menu[push+1] != "-" || menu[push+2] != "Merge into 'main'…" {
 		t.Fatalf("menu %q: no separator between Push… and the merge item", menu)
 	}
-	if menu[rebaseItem+1] != "Interactively Rebase on 'lw-feat'…" || menu[rebaseItem+2] != "-" || menu[rebaseItem+3] != "New Branch…" || menu[rebaseItem+4] != "New Tag…" || menu[rebaseItem+5] != "Delete…" {
+	if menu[rebaseItem+1] != "Interactively Rebase on 'lw-feat'…" || menu[rebaseItem+2] != "-" || menu[rebaseItem+3] != "New Branch…" || menu[rebaseItem+4] != "New Tag…" || menu[rebaseItem+5] != "Pin" || menu[rebaseItem+6] != "Hide" || menu[rebaseItem+7] != "Delete…" {
 		t.Fatalf("menu %q: entries between the rebase item and Delete… out of order", menu)
 	}
 
