@@ -20,6 +20,39 @@ func (a *app) branchesSectionContextMenu(m *ui.Menu) {
 	}
 	a.branchesSortMenuItems(m)
 	a.branchesGitFlowMenu(m)
+	a.showHiddenBranchesMenuItem(m)
+}
+
+// showHiddenBranchesMenuItem is the transient Show Hidden choice of the
+// Branches section header menu: the count of the hidden branches the
+// repository still holds, disabled at zero because there would be nothing
+// to reveal. The check mark is this opening's choice only — it is never
+// written to the settings — and revealing or re-hiding rows is no write,
+// so the item never disables while one runs.
+func (a *app) showHiddenBranchesMenuItem(m *ui.Menu) {
+	existing := map[string]bool{}
+	for _, br := range a.session.Snapshot().Refs.Branches {
+		existing[br.Name] = true
+	}
+	count := hiddenRefCount(a.refsView.sidebarHidden, "refs/heads/", func(name string) bool { return existing[name] })
+	m.Separator()
+	if m.Item(fmt.Sprintf("Show Hidden Branches (%d)", count)).Checked(a.refsView.showHiddenBranches).Disabled(count == 0).Chosen() {
+		a.setSidebarShowHidden(sidebarRefLocalBranch, !a.refsView.showHiddenBranches)
+	}
+}
+
+// showHiddenTagsMenuItem is the transient Show Hidden choice of the Tags
+// section header menu, exactly as the branches' one.
+func (a *app) showHiddenTagsMenuItem(m *ui.Menu) {
+	existing := map[string]bool{}
+	for _, tag := range a.session.Snapshot().Refs.Tags {
+		existing[tag.Name] = true
+	}
+	count := hiddenRefCount(a.refsView.sidebarHidden, "refs/tags/", func(name string) bool { return existing[name] })
+	m.Separator()
+	if m.Item(fmt.Sprintf("Show Hidden Tags (%d)", count)).Checked(a.refsView.showHiddenTags).Disabled(count == 0).Chosen() {
+		a.setSidebarShowHidden(sidebarRefTag, !a.refsView.showHiddenTags)
+	}
 }
 
 // openNewBranchDialog opens the New Branch dialog with the same fresh draft
@@ -53,6 +86,7 @@ func (a *app) tagsSectionContextMenu(m *ui.Menu) {
 		a.openNewTagDialog("")
 	}
 	a.tagsSortMenuItems(m)
+	a.showHiddenTagsMenuItem(m)
 }
 
 // remoteFetchMenuItem is the first entry of a remote row's context menu:
