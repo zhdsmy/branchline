@@ -165,6 +165,7 @@ func (a *app) multiRebaseMenuItems(m *ui.Menu, cm git.Commit) {
 // squash editor or the drop confirmation, one at a time.
 func (a *app) multiRebaseModals(c *ui.Context) {
 	a.multiRebaseSquashModal(c)
+	a.multiRebaseDropModal(c)
 }
 
 // multiRebaseSquashModal is the message editor of Squash N Commits: the
@@ -233,6 +234,49 @@ func (a *app) multiRebaseSquashModal(c *ui.Context) {
 	// first one starts disables the button — and either way the one
 	// confirmation path runs once.
 	if confirmed || cmdConfirmed {
+		a.submitMultiRebase()
+	}
+	if !st.open {
+		a.closeMultiRebaseModal()
+	}
+}
+
+// multiRebaseDropModal is the confirmation of Drop N Commits: the commits
+// listed oldest first and what the rewrite does, no message to edit. Drop
+// discards the commits outright, so its confirmation is the destructive one
+// — red, deaf to Enter, the focus on Cancel — and it stays disabled while a
+// write runs, because a busy session would refuse the write anyway.
+func (a *app) multiRebaseDropModal(c *ui.Context) {
+	p := a.pal
+	st := multiRebaseUI(a)
+	if !st.open || st.action != "drop" {
+		return
+	}
+	n := len(st.hashes)
+	confirm := fmt.Sprintf("Drop %d Commits", n)
+
+	_, cancelled, confirmed := dialogFrame(c, p, "multi-rebase-drop-modal", &st.open, confirm+"?", 430, func() {
+		ui.Scroll(c.Key("multi-rebase-drop-list")).FillWidth().MaxHeight(160).Shrink(0).Children(func() {
+			ui.Column(c).Gap(4).FillWidth().Children(func() {
+				for _, h := range st.hashes {
+					ui.Row(c.Key("multi-rebase-drop-row-" + h)).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
+						ui.Text(c, irShort(h)).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+						ui.Text(c, st.subjects[h]).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					})
+				}
+			})
+		})
+		ui.Text(c, "The commits are removed from the current branch. Later commits are replayed. The branch is backed up first to "+irBackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(394)
+		if err := a.session.ActionErr(); st.submitClicked && err != nil {
+			ui.Text(c, err.Error()).FontSize(12).TextColor(p.danger).MaxWidth(394)
+		}
+	},
+		dialogAction{key: "multi-rebase-drop-cancel", text: "Cancel", label: "Cancel", disabled: st.submitClicked && a.session.Busy()},
+		dialogAction{key: "multi-rebase-drop-confirm", text: confirm, label: confirm, disabled: a.session.Busy(), destructive: true})
+	if cancelled {
+		a.closeMultiRebaseModal()
+	}
+	if confirmed {
 		a.submitMultiRebase()
 	}
 	if !st.open {
