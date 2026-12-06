@@ -777,3 +777,144 @@ func TestLFSPreviewCapsAtTwenty(t *testing.T) {
 		t.Error("the twentieth file is missing from the preview")
 	}
 }
+
+// selectLFSRemote switches the dialog's remote drop-down to name through
+// the real select control.
+func selectLFSRemote(t *testing.T, h *testHarness, name string) {
+	t.Helper()
+	st := lfsStateOf(h)
+	from, to := -1, -1
+	options := append([]string{"Default"}, st.remotes...)
+	for i, r := range options {
+		if r == st.remote {
+			from = i
+		}
+		if r == name {
+			to = i
+		}
+	}
+	if from < 0 || to < 0 {
+		t.Fatalf("cannot switch remote %q -> %q in %v", st.remote, name, options)
+	}
+	driveSelect(t, h, "LFS Remote", from, to)
+	if got := lfsStateOf(h).remote; got != name {
+		t.Fatalf("dialog remote = %q, want %q", got, name)
+	}
+}
+
+// Fetch and pull pass the remote the drop-down holds — nothing for
+// Default — and finish with their toasts.
+func TestLFSObjectsFetchAndPull(t *testing.T) {
+	repo := newGitRepo(t, "lfs-objects")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	repo.AddBareRemote("origin")
+	repo.AddBareRemote("upstream")
+	h, log := openLFSHarness(t, repo, true)
+	h.drain()
+
+	// The Default choice passes no remote.
+	clickLFSButton(t, h, "Fetch Git LFS Objects")
+	h.drain()
+	if got := lfsLastInvocation(t, log); !equalArgs(got, []string{"fetch", "--all"}) {
+		t.Fatalf("the Default fetch ran %v, want [fetch --all]", got)
+	}
+	if !h.ui.HasText("Git LFS fetch finished") {
+		t.Errorf("the fetch toast is missing; texts=%q", h.ui.Texts())
+	}
+
+	// A chosen remote travels with the fetch and the pull.
+	selectLFSRemote(t, h, "upstream")
+	clickLFSButton(t, h, "Fetch Git LFS Objects")
+	h.drain()
+	if got := lfsLastInvocation(t, log); !equalArgs(got, []string{"fetch", "--all", "upstream"}) {
+		t.Fatalf("the upstream fetch ran %v, want [fetch --all upstream]", got)
+	}
+	clickLFSButton(t, h, "Pull Git LFS Objects")
+	h.drain()
+	if got := lfsLastInvocation(t, log); !equalArgs(got, []string{"pull", "upstream"}) {
+		t.Fatalf("the upstream pull ran %v, want [pull upstream]", got)
+	}
+	if !h.ui.HasText("Git LFS pull finished") {
+		t.Errorf("the pull toast is missing; texts=%q", h.ui.Texts())
+	}
+
+	// Back on Default the pull passes no remote either.
+	selectLFSRemote(t, h, "Default")
+	clickLFSButton(t, h, "Pull Git LFS Objects")
+	h.drain()
+	if got := lfsLastInvocation(t, log); !equalArgs(got, []string{"pull"}) {
+		t.Fatalf("the Default pull ran %v, want [pull]", got)
+	}
+}
+
+// Prune arms nothing without the confirmation: clicking it swaps the dialog
+// body for the warning, the focus sits on Cancel, Enter and Space cancel
+// back without running, and only the destructive confirm runs the prune.
+func TestLFSPruneConfirmation(t *testing.T) {
+	repo := newGitRepo(t, "lfs-prune")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, log := openLFSHarness(t, repo, true)
+	h.drain()
+
+	base := lfsLogCount(t, log)
+
+	clickLFSButton(t, h, "Prune Git LFS Objects")
+	if !lfsStateOf(h).pruneConfirming {
+		t.Fatalf("the dialog did not enter the prune confirmation; texts=%q", h.ui.Texts())
+	}
+	warning := "Prune deletes local copies of Git LFS objects that recent commits no longer need. Git LFS keeps objects that have not been pushed."
+	if !h.ui.HasText(warning) {
+		t.Errorf("the prune warning is missing; texts=%q", h.ui.Texts())
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("the prune click alone ran %d invocation(s)", got-base)
+	}
+	requireCancelFocused(t, h)
+
+	// Enter is the focused Cancel: back to the dialog, nothing ran, and the
+	// confirmation is gone.
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	if lfsStateOf(h).pruneConfirming {
+		t.Fatal("Enter did not cancel the prune confirmation")
+	}
+	if !lfsStateOf(h).open {
+		t.Fatal("canceling the confirmation closed the whole dialog")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Enter ran %d invocation(s)", got-base)
+	}
+	if !h.ui.HasText("Tracked Patterns") {
+		t.Errorf("the dialog body did not come back after canceling; texts=%q", h.ui.Texts())
+	}
+
+	// Space cancels the same way.
+	clickLFSButton(t, h, "Prune Git LFS Objects")
+	requireCancelFocused(t, h)
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	if lfsStateOf(h).pruneConfirming {
+		t.Fatal("Space did not cancel the prune confirmation")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Space ran %d invocation(s)", got-base)
+	}
+
+	// The destructive confirm runs the prune.
+	clickLFSButton(t, h, "Prune Git LFS Objects")
+	requireCancelFocused(t, h)
+	clickLFSButton(t, h, "Confirm Prune")
+	h.drain()
+	if got := lfsLastInvocation(t, log); !equalArgs(got, []string{"prune"}) {
+		t.Fatalf("the confirmed prune ran %v, want [prune]", got)
+	}
+	if lfsStateOf(h).pruneConfirming {
+		t.Error("the confirmation survived the confirmed prune")
+	}
+	if !h.ui.HasText("Git LFS prune finished") {
+		t.Errorf("the prune toast is missing; texts=%q", h.ui.Texts())
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
