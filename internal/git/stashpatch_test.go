@@ -413,3 +413,75 @@ func TestStashPatchFileNameTable(t *testing.T) {
 		}
 	}
 }
+
+// In a SHA-256 repository StashPatch resolves the SHA-256 empty tree for
+// the untracked commit rather than assuming SHA-1, rejects a 40-character
+// prefix as not a full object id, and produces a patch whose git apply
+// reproduces every tracked and untracked file byte for byte.
+func TestStashPatchSHA256RoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", "-b", "main", "--object-format=sha256")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("git does not support --object-format=sha256: %v (%s)", err, strings.TrimSpace(string(out)))
+	}
+	gitRun(t, dir, "config", "user.name", "Ada")
+	gitRun(t, dir, "config", "user.email", "ada@example.com")
+
+	writeFile(t, dir, "tracked.txt", "sha256 base\n")
+	writeFile(t, dir, "deleted.txt", "remove me\n")
+	writeFileBytes(t, filepath.Join(dir, "binary.bin"), []byte{'S', '2', 0x00, 0x01, 0x02})
+	gitRun(t, dir, "add", "-A")
+	gitRun(t, dir, "commit", "-q", "-m", "base")
+
+	writeFile(t, dir, "tracked.txt", "sha256 stashed\n")
+	writeFile(t, dir, "staged.txt", "staged sha256\n")
+	writeFileBytes(t, filepath.Join(dir, "binary.bin"), []byte{'S', '2', 0x00, 0xfe, 0xff})
+	if err := os.Remove(filepath.Join(dir, "deleted.txt")); err != nil {
+		t.Fatalf("remove deleted.txt: %v", err)
+	}
+	gitRun(t, dir, "add", "staged.txt")
+	writeFile(t, dir, "untracked.txt", "sha256 untracked\n")
+	writeFileBytes(t, filepath.Join(dir, "untracked bin.dat"), []byte{0x00, 0x77, 0x88, 's'})
+	gitRun(t, dir, "stash", "push", "-q", "-u", "-m", "sha256 stash")
+
+	hash := strings.TrimSpace(gitOut(t, dir, "rev-parse", "stash@{0}"))
+	if len(hash) != 64 {
+		t.Fatalf("fixture: stash hash %q length = %d, want 64", hash, len(hash))
+	}
+
+	r := New(&LocalExecutor{Dir: dir})
+	if _, err := r.StashPatch(hash[:40]); err == nil {
+		t.Fatal("StashPatch accepted a 40-digit abbreviation of a SHA-256 commit")
+	}
+	patch, err := r.StashPatch(hash)
+	if err != nil {
+		t.Fatalf("StashPatch(sha256): %v", err)
+	}
+	if !strings.Contains(patch, "untracked.txt") || !strings.Contains(patch, "untracked bin.dat") {
+		t.Fatalf("SHA-256 stash patch missing untracked files:\n%s", patch)
+	}
+
+	base := strings.TrimSpace(gitOut(t, dir, "rev-parse", hash+"^1"))
+	clone := filepath.Join(t.TempDir(), "clone")
+	gitRun(t, dir, "clone", "-q", dir, clone)
+	gitRun(t, clone, "checkout", "-q", base)
+	patchFile := filepath.Join(t.TempDir(), "sha256-stash.patch")
+	if err := os.WriteFile(patchFile, []byte(patch), 0o644); err != nil {
+		t.Fatalf("write patch file: %v", err)
+	}
+	gitRun(t, clone, "apply", "--binary", patchFile)
+
+	want := blobMap(t, dir, hash+"^{tree}")
+	untracked := blobMap(t, dir, hash+"^3^{tree}")
+	if len(untracked) == 0 {
+		t.Fatal("fixture: SHA-256 stash carries no untracked files")
+	}
+	for path, content := range untracked {
+		want[path] = content
+	}
+	got := worktreeMap(t, clone)
+	if why, ok := equalFileMaps(want, got); !ok {
+		t.Fatalf("applied SHA-256 worktree differs from stash content: %s\nwant files: %v\ngot files:  %v", why, sortedKeys(want), sortedKeys(got))
+	}
+}

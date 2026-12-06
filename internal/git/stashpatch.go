@@ -40,8 +40,8 @@ func (r *Repo) StashPatch(hash string) (string, error) {
 	}
 	// The untracked commit of the stash is parentless, so its files are all
 	// additions against the empty tree — resolved by object format from the
-	// hash's length, never hardcoded.
-	empty, err := r.emptyTreeHash(hash)
+	// resolved untracked parent id, never hardcoded.
+	empty, err := r.emptyTreeHash(parents[2])
 	if err != nil {
 		return "", err
 	}
@@ -65,6 +65,9 @@ func (r *Repo) stashPatchParents(hash string) ([]string, error) {
 	lines := strings.Split(string(out), "\n")
 	if len(lines) < 2 || !strings.HasPrefix(lines[0], "commit ") {
 		return nil, fmt.Errorf("%s is not a commit", shortStashHash(hash))
+	}
+	if resolved := strings.TrimSpace(strings.TrimPrefix(lines[0], "commit ")); len(resolved) != len(hash) {
+		return nil, fmt.Errorf("a stash patch needs the full stash commit object id")
 	}
 	for _, parent := range strings.Fields(lines[1]) {
 		if !isHex(parent) {

@@ -69,7 +69,6 @@ type stashUIState struct {
 
 	dropBatchOpen bool
 	dropBatchRows []stashDropBatchRow
-	dropBatchList ui.ListState
 }
 
 // stashDropBatchRow is one stash entry as the Drop Stashes dialog captured

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -417,5 +418,87 @@ func TestStashDropBatchDialogClosesOnRepoSwitch(t *testing.T) {
 	}
 	if st := h.app.stashUI(); st.dropBatchOpen {
 		t.Fatal("the batch drop dialog state survived the repository switch")
+	}
+}
+
+// Clicking either the monospace reflog name or the message text toggles its
+// row's checkbox without leaving a list-selection highlight behind, while
+// every row keeps a unique checkbox accessible label and long lists stay
+// bounded inside the scroll container.
+func TestStashDropBatchClickTextTogglesAndScrolls(t *testing.T) {
+	repo, _ := setupBatchDropStashRepo(t, "stash-batch-click-text")
+	h := openStashApp(t, repo)
+
+	openDropBatchDialog(t, h, "stash@{3}")
+
+	// Clicking the monospace reflog name toggles stash@{1}.
+	if err := h.ui.Click("stash@{1}"); err != nil {
+		t.Fatalf("click monospace name stash@{1}: %v", err)
+	}
+	h.ui.Frame()
+	if box := dropStashCheck(t, h, "stash@{1}"); !box.Checked {
+		t.Fatal("clicking stash@{1} text did not check its row")
+	}
+	if _, ok := h.ui.Find("Drop 2 Stashes"); !ok {
+		t.Fatalf("button did not advance to Drop 2 Stashes; texts=%q", h.ui.Texts())
+	}
+
+	// Clicking the message text toggles stash@{2} on and back off.
+	if err := h.ui.Click("On main: bravo work"); err != nil {
+		t.Fatalf("click message text of stash@{2}: %v", err)
+	}
+	h.ui.Frame()
+	if box := dropStashCheck(t, h, "stash@{2}"); !box.Checked {
+		t.Fatal("clicking message text did not check stash@{2}")
+	}
+	if _, ok := h.ui.Find("Drop 3 Stashes"); !ok {
+		t.Fatalf("button did not advance to Drop 3 Stashes; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("On main: bravo work"); err != nil {
+		t.Fatalf("re-click message text of stash@{2}: %v", err)
+	}
+	h.ui.Frame()
+	if box := dropStashCheck(t, h, "stash@{2}"); box.Checked {
+		t.Fatal("re-clicking message text did not uncheck stash@{2}")
+	}
+
+	// Every checkbox label is unique and no list-row selection exists inside
+	// the dialog.
+	seenBoxes := map[string]bool{}
+	for _, node := range h.ui.AccessAll() {
+		if node.Role == ui.RoleCheckBox {
+			if seenBoxes[node.Name] {
+				t.Fatalf("duplicate checkbox accessible label %q", node.Name)
+			}
+			seenBoxes[node.Name] = true
+		}
+		if node.Selected {
+			t.Fatalf("unexpected selected node %+v inside Drop Stashes dialog", node)
+		}
+	}
+	if len(seenBoxes) != 4 {
+		t.Fatalf("checkbox count in Drop Stashes dialog = %d, want 4", len(seenBoxes))
+	}
+
+	// Many entries cap the list inside the scroll region so the footer stays
+	// visible within the window.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+	for i := 0; i < 12; i++ {
+		repo.WriteFile("a.txt", fmt.Sprintf("many-%d\n", i))
+		pushStashCLI(t, repo, fmt.Sprintf("extra stash %d", i))
+	}
+	h.app.session.Reload()
+	h.drain()
+
+	openDropBatchDialog(t, h, "stash@{0}")
+	confirmBtn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Drop Stashes")
+	if !ok {
+		t.Fatal("Confirm Drop Stashes button missing with 16 entries")
+	}
+	if confirmBtn.Bounds.Y+confirmBtn.Bounds.H > 800 {
+		t.Fatalf("Confirm Drop Stashes button overflowed the window: bounds=%+v", confirmBtn.Bounds)
 	}
 }
