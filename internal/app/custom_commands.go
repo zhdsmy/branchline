@@ -655,7 +655,10 @@ func (a *app) customCommandConfirmDialog(c *ui.Context) {
 		ui.Text(c, st.confirmDisplay).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(444)
 	},
 		dialogAction{key: "custom-command-cancel", text: "Cancel", label: "Cancel"},
-		dialogAction{key: "custom-command-run", text: "Run", label: "Run", autoFocus: true})
+		// The command is arbitrary and the dialog exists because the user
+		// asked to be asked: Run follows the destructive rules, so the dialog
+		// opens with the focus on Cancel and Enter and Space only cancel.
+		dialogAction{key: "custom-command-run", text: "Run", label: "Run", destructive: true})
 	if confirmed {
 		st.confirmOpen = false
 		fresh, ok := verifyCustomCommandUnchanged(a.store.Settings().Commands, cmd)
