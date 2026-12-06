@@ -39,7 +39,9 @@ func worktreeNewConfirmButton(t *testing.T, h *testHarness) (ui.AccessInfo, bool
 }
 
 // worktreeNewCreateLog collects the git invocations of the write the dialog
-// ran, identified by the Create worktree activity entry.
+// ran, identified by the Create worktree activity entry. The entry's log must
+// be complete: past its record cap a git worktree add could hide in what
+// dropped and assertNoWorktreeAdd would pass on a prefix.
 func worktreeNewCreateLog(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
 	var entry *activityEntry
@@ -51,7 +53,10 @@ func worktreeNewCreateLog(t *testing.T, h *testHarness) []git.CommandRecord {
 	if entry == nil {
 		t.Fatalf("no Create worktree entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := entry.commands()
+	commands, dropped := entry.commands()
+	if dropped > 0 {
+		t.Fatalf("the Create worktree entry dropped %d command record(s): the no-worktree-add assertion is unreliable", dropped)
+	}
 	return commands
 }
 

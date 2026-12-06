@@ -108,6 +108,52 @@ func (e *recordingExecutor) Run(ctx context.Context, stdin []byte, args ...strin
 
 func (e *recordingExecutor) Describe() string { return e.real.Describe() }
 
+// Worktree delegates the working-tree-root probe the diff reads type-assert
+// on the executor: a plain wrapper would make a local repository's reads
+// fall to "cannot read the working tree". An SSH executor keeps answering ""
+// exactly as before, so its reads still go through RunShell below.
+func (e *recordingExecutor) Worktree() string {
+	if rooted, ok := e.real.(interface{ Worktree() string }); ok {
+		return rooted.Worktree()
+	}
+	if local, ok := e.real.(*git.LocalExecutor); ok {
+		return local.Dir
+	}
+	return ""
+}
+
+// RunShell delegates the remote-shell probe the SSH working-tree reads
+// type-assert on the executor.
+func (e *recordingExecutor) RunShell(ctx context.Context, command string) ([]byte, error) {
+	shell, ok := e.real.(interface {
+		RunShell(context.Context, string) ([]byte, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("executor %s cannot run remote shell commands", e.real.Describe())
+	}
+	return shell.RunShell(ctx, command)
+}
+
+// DirPath delegates the remote directory probe alongside RunShell.
+func (e *recordingExecutor) DirPath() string {
+	if shell, ok := e.real.(interface{ DirPath() string }); ok {
+		return shell.DirPath()
+	}
+	return ""
+}
+
+// gitSubcommandIs reports whether the invocation's first real argument —
+// past any leading -c key=value or -C dir pairs — is name. Executor-level
+// arguments never carry the -C pair a local executor adds itself, but the
+// app's shell-script probes lead with -c, so matching args[0] alone would
+// misread them.
+func gitSubcommandIs(args []string, name string) bool {
+	for len(args) >= 2 && (args[0] == "-c" || args[0] == "-C") {
+		args = args[2:]
+	}
+	return len(args) > 0 && args[0] == name
+}
+
 // countInvocations counts the recorded git invocations match accepts.
 func (r *commandRecorder) countInvocations(match func(args []string) bool) int {
 	r.mu.Lock()
