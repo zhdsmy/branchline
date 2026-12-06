@@ -605,6 +605,28 @@ func TestHistoryMultiSquashGuardCommitNotOnBranch(t *testing.T) {
 	assertNoBackupRef(t, repo)
 }
 
+// A non-adjacent pair fed straight to the guard refuses the write: the menu
+// never offers it, but the guard is the second line and its live-plan
+// adjacency check must hold on its own — a squashed pair split across
+// unrelated commits would fold them together.
+func TestHistoryMultiSquashGuardNonAdjacentRefused(t *testing.T) {
+	repo := newGitRepo(t, "hms-guard-nonadjacent")
+	repo.CommitFile("base.txt", "base\n", "base commit")
+	repo.CommitFile("q1.txt", "q one\n", "q one")
+	q2 := repo.CommitFile("q2.txt", "q two\n", "q two")
+	repo.CommitFile("q3.txt", "q three\n", "q three")
+	q4 := repo.CommitFile("q4.txt", "q four\n", "q four")
+	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+
+	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
+	err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q4}, "folded")
+	if err == nil || !strings.Contains(err.Error(), "no longer adjacent") {
+		t.Fatalf("guarded squash of a non-adjacent pair = %v, want an adjacency refusal", err)
+	}
+	assertQuickRepoUnchanged(t, repo, head, "5")
+	assertNoBackupRef(t, repo)
+}
+
 // A merge commit inside the range the rewrite would replay refuses the
 // write — directly at the guard, because the menu disables the pair before
 // the dialog can open — and the history stays exactly as it was.

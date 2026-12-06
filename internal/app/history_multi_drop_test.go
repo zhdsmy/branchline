@@ -27,11 +27,6 @@ func openMultiDrop(t *testing.T, h *testHarness, hashes []string, subjects []str
 	h.ui.Frame()
 }
 
-// dropDialogButton is the destructive confirmation's primary label.
-func dropDialogButton(n int) string {
-	return fmt.Sprintf("Drop %d Commits", n)
-}
-
 // --- destructive confirmation ---
 
 // The drop confirmation is destructive: its primary paints in the danger
