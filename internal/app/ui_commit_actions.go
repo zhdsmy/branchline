@@ -133,6 +133,7 @@ func resetModeNote(mode string) string {
 // tagging) add their items to this one menu so every commit action shares a
 // single composition root.
 func (a *app) commitContextMenu(m *ui.Menu, cm git.Commit) {
+	a.multiRebaseMenuItems(m, cm)
 	a.checkoutCommitMenuItem(m, cm)
 	snap := a.session.Snapshot()
 	branch := snap.Status.Branch
@@ -205,6 +206,7 @@ func (a *app) commitActionModals(c *ui.Context) {
 	a.interactiveRebaseModal(c)
 	a.checkoutCommitModal(c)
 	a.commitRebaseQuickModals(c)
+	a.multiRebaseModals(c)
 	a.fileResetModal(c)
 	a.bisectEndModal(c)
 }
