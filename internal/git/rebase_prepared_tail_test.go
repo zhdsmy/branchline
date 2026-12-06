@@ -19,6 +19,16 @@ func TestRebaseExplicitPreparedTailSurvivesStopsAndReopen(t *testing.T) {
 				server = startSSHD(t)
 			}
 			for _, stop := range []string{"none", "edit", "conflict"} {
+				if server != nil && stop == "none" {
+					// Over SSH the stop-free cell is a subset of the two kept
+					// ones: its whole invocation sequence — the todo fed
+					// through stdin to a prepared rebase -i — opens edit and
+					// conflict too, which then add the only distinct executor
+					// paths, the stopped-sha and rebase-merge/interactive
+					// reads and the prepared rebase --continue after a
+					// reopen. The full matrix runs on the local leg.
+					continue
+				}
 				t.Run(stop, func(t *testing.T) {
 					dir, hashes := linearRepo(t, 4)
 					open := func() *Repo {
