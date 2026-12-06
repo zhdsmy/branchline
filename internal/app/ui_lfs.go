@@ -439,7 +439,7 @@ func (a *app) lfsTrackedSection(c *ui.Context, p palette, st *lfsUIState, busy b
 		ui.Scroll(c.Key("lfs-patterns-scroll")).FillWidth().MaxHeight(96).Shrink(0).Children(func() {
 			ui.Column(c).Gap(2).FillWidth().Children(func() {
 				for i, pattern := range st.patterns {
-					ui.Text(c, pattern).Key(fmt.Sprintf("lfs-pattern-%d", i)).FontSize(12).Font("monospace").TextColor(p.text).SingleLine()
+					ui.Text(c.Key(fmt.Sprintf("lfs-pattern-%d", i)), pattern).FontSize(12).Font("monospace").TextColor(p.text).SingleLine()
 				}
 			})
 		})
@@ -477,7 +477,7 @@ func (a *app) lfsTrackedSection(c *ui.Context, p palette, st *lfsUIState, busy b
 						shown = shown[:lfsPreviewCap]
 					}
 					for i, file := range shown {
-						ui.Text(c, file).Key(fmt.Sprintf("lfs-preview-file-%d", i)).FontSize(11.5).Font("monospace").TextColor(p.text).SingleLine()
+						ui.Text(c.Key(fmt.Sprintf("lfs-preview-file-%d", i)), file).FontSize(11.5).Font("monospace").TextColor(p.text).SingleLine()
 					}
 					if len(st.previewFiles) > lfsPreviewCap {
 						ui.Text(c, "and "+strconv.Itoa(len(st.previewFiles)-lfsPreviewCap)+" more").FontSize(11).TextColor(p.muted)
