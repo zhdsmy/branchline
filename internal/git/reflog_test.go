@@ -19,9 +19,9 @@ import (
 // text: it is the independent oracle of another git command reading the
 // same entries.
 type reflogOracleEntry struct {
-	index   int
-	short   string
-	action  string
+	index  int
+	short  string
+	action string
 }
 
 func reflogOracle(t *testing.T, dir string) []reflogOracleEntry {
