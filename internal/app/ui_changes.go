@@ -578,6 +578,10 @@ func (a *app) commitChanges() {
 	amend := s.amend
 	expectedHead := s.amendHead
 	signedOff := a.store != nil && a.store.Settings().SignedOffBy
+	// The push-after-commit preference is captured with the message: the
+	// commit the user clicked for honors what the button said then, whatever
+	// the menu does while git runs.
+	pushAfter := a.store != nil && a.store.Settings().PushAfterCommit
 	options := git.CommitOptions{SignedOff: signedOff}
 	switch {
 	case s.signCommit:
@@ -609,8 +613,32 @@ func (a *app) commitChanges() {
 		// configuration, and the box seeds from the template again.
 		s.signTouched = false
 		s.signCommit = s.signConfig
+		if pushAfter {
+			// The push cannot start here: syncPush's pre-flight reads the
+			// snapshot, which still predates this commit — on the first
+			// commit it would misread the branch as unborn and never push.
+			// The pending flag fires it from the first frame whose reload
+			// has settled.
+			s.pendingPush = true
+		}
 		a.readCommitBoxDefaults()
 	})
+}
+
+// syncCommitBoxPush fires the quick push a successful Push After Commit
+// commit asked for, from the frame whose session has settled: no write in
+// flight and no snapshot load, so syncPush's pre-flight reads the state the
+// commit left behind rather than the one it replaced. Nothing here defers
+// past that: the push a completion dropped for a repository switch never
+// reaches the flag, and a frame arriving while the session is busy again
+// simply waits for the next one.
+func (a *app) syncCommitBoxPush() {
+	s := &a.changesView
+	if !s.pendingPush || a.session.Busy() || a.session.Loading() {
+		return
+	}
+	s.pendingPush = false
+	a.syncPush()
 }
 
 func (a *app) changesPage(c *ui.Context) {
@@ -619,6 +647,7 @@ func (a *app) changesPage(c *ui.Context) {
 	s.ensureDefaults()
 	a.syncChangesRepoState()
 	a.syncCommitBoxRecents()
+	a.syncCommitBoxPush()
 	if s.selected {
 		if st := a.session.Snapshot().Status; a.session.Loaded() && !a.session.Busy() {
 			cache := s.listCache.lookup(st)
@@ -1289,7 +1318,11 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			ui.MenuButton(c, "Options", func(m *ui.Menu) {
 				a.commitBoxOptionsMenu(m)
 			}).Label("Commit Options").FontSize(11).Padding(2, 6).Shrink(0).Disabled(a.session.Busy())
-			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
+			commitText := "Commit"
+			if a.store != nil && a.store.Settings().PushAfterCommit {
+				commitText = "Commit and Push"
+			}
+			if ui.PrimaryButton(c.Key("commit-button"), commitText).Label(commitText).Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
 				a.commitChanges()
 			}
 		})
