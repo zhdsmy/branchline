@@ -65,6 +65,7 @@ type lineHistoryBlockerExecutor struct {
 
 	mu       sync.Mutex
 	seenOnce bool
+	firstCtx context.Context
 }
 
 func newLineHistoryBlockerExecutor(t *testing.T, delegate git.Executor) *lineHistoryBlockerExecutor {
@@ -93,6 +94,9 @@ func (e *lineHistoryBlockerExecutor) Run(ctx context.Context, stdin []byte, args
 		e.seenOnce = true
 		e.mu.Unlock()
 		if first {
+			e.mu.Lock()
+			e.firstCtx = ctx
+			e.mu.Unlock()
 			e.enteredOnce.Do(func() { close(e.entered) })
 			select {
 			case <-e.release:
@@ -604,6 +608,20 @@ func TestLineHistoryRangeChangeCancelsRead(t *testing.T) {
 	}
 	h.ui.Frame()
 	openBlameLinesHarness(t, h, 6, 8)
+	// Entering the other range cancels the blocked read: its command's
+	// context ends, so the git log -L it hung in is killed rather than left
+	// running, and nothing it can still post is applied.
+	ex.mu.Lock()
+	firstCtx := ex.firstCtx
+	ex.mu.Unlock()
+	if firstCtx == nil {
+		t.Fatal("the blocker never saw the first line-history command")
+	}
+	select {
+	case <-firstCtx.Done():
+	case <-time.After(queueTimeout):
+		t.Fatal("the canceled read's context never ended after the range change")
+	}
 	h.drain()
 
 	if st.lines.start != 6 || st.lines.end != 8 {
