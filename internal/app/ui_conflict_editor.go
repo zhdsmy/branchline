@@ -15,14 +15,17 @@ import (
 const conflictInspectScope = "conflict-inspect"
 
 // conflictScan is the one-entry cache of the draft's conflict-marker scan:
-// the draft the results belong to, whether it carries conflict markers, and
-// the number of complete conflict blocks in it — at least one while markers
+// the draft the results belong to, whether it carries conflict markers, the
+// number of complete conflict blocks in it — at least one while markers
 // remain, because unpaired or truncated markers still block saving and no
-// consumer ever reports zero conflicts over a marked draft.
+// consumer ever reports zero conflicts over a marked draft — and the blocks
+// themselves, the single parse every consumer of the draft's conflict
+// structure shares.
 type conflictScan struct {
 	draft   string
 	markers bool
 	hunks   int
+	blocks  []git.ConflictHunk
 }
 
 // conflictEditorState is the per-app state of the conflict block inspector
@@ -161,22 +164,27 @@ func (st *conflictEditorState) writeDraft(text string) {
 }
 
 // draftScan returns the cached marker scan of the current draft, computing it
-// the first time this draft content is asked for. A draft already empty
-// compares equal to the zero cache's empty key: its zero results are exactly
-// right, so the first frame needs no scan either.
+// the first time this draft content is asked for. The parse of the draft's
+// conflict blocks is the scan's single expensive step, and its result is the
+// only parse the card list, the count and the decorations share — a frame
+// whose draft is unchanged compares two string headers and parses nothing.
+// A draft already empty compares equal to the zero cache's empty key: its
+// zero results are exactly right, so the first frame needs no scan either.
 func (st *conflictEditorState) draftScan() conflictScan {
 	if st.scan.draft == st.draft {
 		return st.scan
 	}
 	markers := git.HasConflictMarkers(st.draft)
 	hunks := 0
+	var blocks []git.ConflictHunk
 	if markers {
-		hunks = git.CountConflictHunks(st.draft)
+		blocks = git.ParseConflictHunks(st.draft)
+		hunks = len(blocks)
 		if hunks == 0 {
 			hunks = 1
 		}
 	}
-	st.scan = conflictScan{draft: st.draft, markers: markers, hunks: hunks}
+	st.scan = conflictScan{draft: st.draft, markers: markers, hunks: hunks, blocks: blocks}
 	return st.scan
 }
 
@@ -545,16 +553,20 @@ func conflictSidePreview(c *ui.Context, ins git.ConflictInspection, ours bool, p
 // the progress, navigation, bulk side choices and the save action; below it
 // every conflict block with its per-side choices, and the editable result.
 func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEditorState, ins git.ConflictInspection, p palette, busy bool) {
-	hunks := ins.Hunks
-	if len(st.choices) != len(hunks) {
-		choices := make([]git.ConflictChoice, len(hunks))
+	scan := st.draftScan()
+	blocks := scan.blocks
+	if n := len(blocks); n > 0 && st.activeHunk >= n {
+		st.activeHunk = n - 1
+	}
+	if len(st.choices) != len(blocks) {
+		choices := make([]git.ConflictChoice, len(blocks))
 		copy(choices, st.choices)
 		st.choices = choices
 	}
 	recompute := func() { st.recompute() }
 
 	ui.Column(c.Key("conflict-merge")).Grow(1).FillWidth().MinHeight(0).Children(func() {
-		a.conflictMergeToolbar(c, f, st, ins, p, busy, recompute)
+		a.conflictMergeToolbar(c, f, st, scan, p, busy, recompute)
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		if st.saveErr != nil {
 			ui.Text(c, st.saveErr.Error()).FontSize(11.5).TextColor(p.danger).Padding(6, 12, 0, 12).MaxWidth(720).Shrink(0)
@@ -563,7 +575,7 @@ func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEdi
 			ui.Text(c, "The result still contains conflict markers.").FontSize(11.5).TextColor(p.danger).Padding(6, 12, 0, 12).MaxWidth(720).Shrink(0)
 		}
 		versions := func() {
-			a.conflictHunkList(c, st, ins, p, recompute)
+			a.conflictHunkList(c, st, scan, p, recompute)
 		}
 		result := func() {
 			a.conflictResultEditor(c, st, p)
@@ -586,26 +598,28 @@ func (a *app) conflictMergeView(c *ui.Context, f git.FileChange, st *conflictEdi
 // wrapping rows — navigation and save on the first row, bulk side choices and
 // layout toggle on the second — so the primary Save button stays inside the
 // pane at default and narrow window widths.
-func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflictEditorState, ins git.ConflictInspection, p palette, busy bool, recompute func()) {
-	hunks := ins.Hunks
+func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflictEditorState, scan conflictScan, p palette, busy bool, recompute func()) {
+	blocks := scan.blocks
+	n := len(blocks)
 	progress := ""
-	if !st.draftScan().markers {
+	switch {
+	case !scan.markers:
 		progress = "All conflicts resolved"
-	} else if len(hunks) > 0 {
-		progress = fmt.Sprintf("%d/%d", min(st.activeHunk, len(hunks)-1)+1, len(hunks))
+	case n > 0:
+		progress = fmt.Sprintf("%d/%d", min(st.activeHunk, n-1)+1, n)
 	}
 
 	ui.Column(c.Key("conflict-merge-toolbar")).FillWidth().Padding(6, 10).Gap(6).Shrink(0).Children(func() {
 		ui.Row(c.Key("conflict-merge-toolbar-primary")).FillWidth().GapX(8).GapY(6).AlignItems(ui.Center).Wrap().Children(func() {
 			ui.Text(c, progress).FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
 
-			navDisabled := len(hunks) < 2
+			navDisabled := n < 2
 			if ui.Button(c.Key("conflict-prev"), "Previous").Label("Previous Conflict").FontSize(11.5).Padding(2, 7).Disabled(navDisabled).Clicked() {
-				st.activeHunk = (st.activeHunk + len(hunks) - 1) % len(hunks)
+				st.activeHunk = (st.activeHunk + n - 1) % n
 				st.scrollHunk = true
 			}
 			if ui.Button(c.Key("conflict-next"), "Next").Label("Next Conflict").FontSize(11.5).Padding(2, 7).Disabled(navDisabled).Clicked() {
-				st.activeHunk = (st.activeHunk + 1) % len(hunks)
+				st.activeHunk = (st.activeHunk + 1) % n
 				st.scrollHunk = true
 			}
 
@@ -639,15 +653,25 @@ func (a *app) conflictMergeToolbar(c *ui.Context, f git.FileChange, st *conflict
 	})
 }
 
-// conflictHunkList renders the conflict blocks of the inspection in a
+// conflictHunkList renders the complete conflict blocks of the draft in a
 // virtual list, drawing only the blocks in view: each its title, the two
 // versions with the choice checkboxes, and the focus highlight of the
-// navigation target. The navigation scroll runs exactly on the frame the
-// user asked for it, then disarms, so the list never locks its scroll
-// position.
-func (a *app) conflictHunkList(c *ui.Context, st *conflictEditorState, ins git.ConflictInspection, p palette, recompute func()) {
-	hunks := ins.Hunks
+// navigation target. The blocks are the draft scan's own parse, so a block
+// the user edited by hand shows exactly those edits, and one whose markers
+// no longer close drops out of the list. When the draft still carries
+// markers but none of them close into a complete block, the list is one
+// grey note pointing at the result. The navigation scroll runs exactly on
+// the frame the user asked for it, then disarms, so the list never locks
+// its scroll position.
+func (a *app) conflictHunkList(c *ui.Context, st *conflictEditorState, scan conflictScan, p palette, recompute func()) {
+	hunks := scan.blocks
 	ui.Column(c.Key("conflict-hunks-pane")).Grow(1).Basis(0).MinWidth(0).MinHeight(0).FillHeight().Children(func() {
+		if len(hunks) == 0 {
+			if scan.markers {
+				ui.Text(c, "No complete conflict block is left. Fix the remaining markers in the result.").FontSize(12).TextColor(p.muted).Padding(10, 10, 0, 10).MaxWidth(560)
+			}
+			return
+		}
 		st.hunkList.Key = func(row int) any { return row }
 		if st.scrollHunk {
 			st.scrollHunk = false

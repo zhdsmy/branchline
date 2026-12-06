@@ -146,8 +146,9 @@ func (a *app) applyConflictResolution(st *conflictEditorState, index int, side s
 // resultDecorations recomputes the line washes and the action bars of the
 // draft's conflict blocks when the buffer's version — or the theme's
 // polarity, which picks their colors — changed since they were computed.
-// The parse is the draft's own: manual edits move, split and drop the blocks
-// exactly as it reads.
+// The parse is the draft scan's own, shared with the cards and the count:
+// manual edits move, split and drop the blocks exactly as it reads, and a
+// recomputation parses nothing the frame already parsed.
 func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	buf := st.resultEditor.Buffer
 	if buf == nil {
@@ -161,7 +162,7 @@ func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	st.resultDecorVer = version
 	st.resultDecorDark = p.dark
 
-	hunks := git.ParseConflictHunks(st.draft)
+	hunks := st.draftScan().blocks
 	backgrounds := st.resultBackgrounds[:0]
 	for _, hk := range hunks {
 		oursEnd := hk.Mid
