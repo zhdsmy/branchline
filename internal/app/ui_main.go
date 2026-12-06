@@ -361,6 +361,7 @@ func (a *app) pageContent(c *ui.Context) {
 }
 
 func (a *app) renderActivePage(c *ui.Context) {
+	a.syncCommitBoxPush()
 	switch a.route.page {
 	case pageHistory:
 		a.historyPage(c)

@@ -36,6 +36,9 @@ type CommitOptions struct {
 	// signature at all.
 	GPGKey string
 	Sign   CommitSign
+	// NoVerify passes --no-verify: the pre-commit and commit-msg hooks do
+	// not run for this one commit.
+	NoVerify bool
 }
 
 func (r *Repo) CommitWith(message string, amend bool, o CommitOptions) error {
@@ -66,6 +69,9 @@ func (r *Repo) CommitWith(message string, amend bool, o CommitOptions) error {
 	args := []string{"commit", "-F", "-"}
 	if amend {
 		args = append(args, "--amend")
+	}
+	if o.NoVerify {
+		args = append(args, "--no-verify")
 	}
 	if signoff {
 		args = append(args, "--signoff")

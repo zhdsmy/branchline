@@ -384,6 +384,7 @@ var sidebarTabBaseline = []string{
 	"Commit message",
 	"Amend",
 	"Sign Commit",
+	"Commit Options",
 	"Divider",
 	"Ignore Whitespace",
 	"Split",

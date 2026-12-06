@@ -9,7 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/store"
 )
 
 const (
@@ -61,6 +60,16 @@ type changesState struct {
 	signKeys        []git.GPGKey
 	signKeysNoGPG   bool
 	signKeysErr     string
+
+	// skipHooks is the one-shot Skip Hooks choice of the Options menu: it
+	// applies --no-verify to the next commit only, clearing itself when
+	// that commit succeeds and staying on when it fails so a retry keeps
+	// it. pendingPush marks a successful commit whose Push After Commit
+	// preference asks for the quick push behind it; the push must wait for
+	// the post-commit reload, because the snapshot a pre-flight reads in
+	// the completion callback still predates the commit.
+	skipHooks   bool
+	pendingPush bool
 
 	diff diffPanel
 
@@ -308,6 +317,8 @@ func (a *app) resetChangesForRepo() {
 	s.signKeys = nil
 	s.signKeysNoGPG = false
 	s.signKeysErr = ""
+	s.skipHooks = false
+	s.pendingPush = false
 	if a.store != nil {
 		if meta, ok := a.store.Get(a.session.Meta().ID); ok {
 			s.signKey = meta.Local.GPGKey
@@ -315,6 +326,7 @@ func (a *app) resetChangesForRepo() {
 	}
 	s.diff.Clear(a.session, changesDiffScope)
 	s.repoGen = a.session.Generation()
+	a.resetCommitBoxRecents(s.repoGen)
 	s.filter = ""
 	s.treeMode = false
 	if a.store != nil {
@@ -565,8 +577,16 @@ func (a *app) commitChanges() {
 	msg := s.message
 	amend := s.amend
 	expectedHead := s.amendHead
-	signedOff := a.store != nil && a.store.Settings().SignedOffBy
-	options := git.CommitOptions{SignedOff: signedOff}
+	var signedOff, pushAfter bool
+	if a.store != nil {
+		// Capture commit-time settings with the message so the commit honors
+		// what the button showed when clicked, even if settings change while
+		// git runs.
+		settings := a.store.Settings()
+		signedOff = settings.SignedOffBy
+		pushAfter = settings.PushAfterCommit
+	}
+	options := git.CommitOptions{SignedOff: signedOff, NoVerify: s.skipHooks}
 	switch {
 	case s.signCommit:
 		options.Sign = git.CommitSignYes
@@ -594,11 +614,41 @@ func (a *app) commitChanges() {
 			s.templateFilled = ""
 		}
 		// The commit is made: the signing choice returns to the repository's
-		// configuration, and the box seeds from the template again.
+		// configuration, the one-shot hook skip is spent, and the box seeds
+		// from the template again.
 		s.signTouched = false
 		s.signCommit = s.signConfig
+		s.skipHooks = false
+		if pushAfter {
+			// The push cannot start here: syncPush's pre-flight reads the
+			// snapshot, which still predates this commit — on the first
+			// commit it would misread the branch as unborn and never push.
+			// The pending flag fires it from the first frame whose reload
+			// has settled.
+			s.pendingPush = true
+		}
 		a.readCommitBoxDefaults()
 	})
+}
+
+// syncCommitBoxPush fires the quick push a successful Push After Commit
+// commit asked for, from the frame whose session has settled: no write in
+// flight and no snapshot load, so syncPush's pre-flight reads the state the
+// commit left behind rather than the one it replaced. Nothing here defers
+// past that: the push a completion dropped for a repository switch never
+// reaches the flag, and a frame arriving while the session is busy again
+// simply waits for the next one.
+func (a *app) syncCommitBoxPush() {
+	s := &a.changesView
+	if s.repoGen != a.session.Generation() {
+		s.pendingPush = false
+		return
+	}
+	if !s.pendingPush || a.session.Busy() || a.session.Loading() {
+		return
+	}
+	s.pendingPush = false
+	a.syncPush()
 }
 
 func (a *app) changesPage(c *ui.Context) {
@@ -606,6 +656,7 @@ func (a *app) changesPage(c *ui.Context) {
 	s := &a.changesView
 	s.ensureDefaults()
 	a.syncChangesRepoState()
+	a.syncCommitBoxRecents()
 	if s.selected {
 		if st := a.session.Snapshot().Status; a.session.Loaded() && !a.session.Busy() {
 			cache := s.listCache.lookup(st)
@@ -1235,56 +1286,72 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			s.messageTouched = true
 		}
 
+		prefs := a.commitBoxPrefs()
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
-		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("commit-actions")).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			// Checkboxes and buttons do not shrink in a row (ButtonBase is
-			// Shrink(0)), and the HEAD hash keeps its width too: the key
-			// button is the one control whose content has no natural limit,
-			// so it asks to shrink and gives room up when the row fills.
-			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
-			if amendBox.Changed() {
-				a.amendToggled()
-			}
-			if s.amend && s.amendHead != "" {
-				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
-			}
-			signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
-			if signBox.Changed() {
-				s.signTouched = true
-			}
-			if s.signCommit {
-				keyName := "Default"
-				if s.signKey != "" {
-					keyName = s.signKey
+			// Shrink(0)): the left toggle group keeps an 8pt gap between
+			// Amend and Sign while growing to push Options and Commit to the
+			// right edge, and shrinks when full so the key button and amend
+			// HEAD hash yield room before the Commit button ever clips.
+			ui.Row(c.Key("commit-toggles")).Grow(1).Shrink(1).MinWidth(0).Gap(8).AlignItems(ui.Center).Children(func() {
+				amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
+				if amendBox.Changed() {
+					a.amendToggled()
 				}
-				keyBtn := ui.Button(c.Key("sign-key-button"), "").
-					Label("Signing Key").
-					Tooltip(signingKeyTooltip(s.signKey)).
-					FontSize(11).
-					Padding(2, 6).
-					Shrink(1).
-					MaxWidth(signKeyButtonMaxWidth).
-					Disabled(a.session.Busy())
-				keyBtn.Children(func() {
-					ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-				})
-				if keyBtn.Clicked() {
-					a.openSigningKeyDialog()
+				if s.amend && s.amendHead != "" {
+					// The hash asks to shrink with the key button when the row
+					// fills: the Commit button's width is never negotiable, so
+					// the labels that can afford truncation are the ones that
+					// give room up.
+					ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				}
+				signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
+				if signBox.Changed() {
+					s.signTouched = true
+				}
+				if s.signCommit {
+					keyName := "Default"
+					if s.signKey != "" {
+						keyName = s.signKey
+					}
+					keyBtn := ui.Button(c.Key("sign-key-button"), "").
+						Label("Signing Key").
+						Tooltip(signingKeyTooltip(s.signKey)).
+						FontSize(11).
+						Padding(2, 6).
+						Shrink(1).
+						MaxWidth(signKeyButtonMaxWidth).
+						Disabled(a.session.Busy())
+					keyBtn.Children(func() {
+						ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+					})
+					if keyBtn.Clicked() {
+						a.openSigningKeyDialog()
+					}
+				}
+			})
+			ui.MenuButton(c, "Options", func(m *ui.Menu) {
+				a.commitBoxOptionsMenu(m)
+			}).Label("Commit Options").FontSize(11).Padding(2, 4).Shrink(0).Disabled(a.session.Busy())
+			commitText := "Commit"
+			if prefs.PushAfterCommit {
+				commitText = "Commit and Push"
 			}
-			ui.Spacer(c)
-			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
+			if ui.PrimaryButton(c.Key("commit-button"), commitText).Label(commitText).Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
 				a.commitChanges()
 			}
 		})
 
+		// The one-shot hook skip says what the next commit will do without
+		// blocking anything; a plain commit keeps the row away entirely.
+		if s.skipHooks {
+			ui.Text(c, "Hooks will not run for this commit.").FontSize(11).TextColor(p.muted).MaxWidth(520)
+		}
+
 		// The commit message rules warn without blocking: an empty draft or one
 		// inside every limit renders nothing at all, so the box keeps exactly
 		// its default layout.
-		prefs := store.Settings{}
-		if a.store != nil {
-			prefs = a.store.Settings()
-		}
 		if warning, severe := commitMessageWarning(s.message, prefs); warning != "" {
 			color := p.muted
 			if severe {
