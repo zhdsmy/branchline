@@ -1,8 +1,170 @@
 package app
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 )
+
+// multiRebaseUIState is the per-app state of the multi-commit rewrite
+// dialogs: the action the menu opened, the HEAD and branch and the chosen
+// commits captured by value at open time, the subjects shown in the commit
+// list, the asynchronous message read behind the squash editor, and the
+// repository generation they belong to.
+type multiRebaseUIState struct {
+	repoGen uint64
+
+	open           bool
+	action         string
+	expectedHead   string
+	expectedBranch string
+	hashes         []string
+	subjects       map[string]string
+
+	loading       bool
+	readErr       error
+	message       string
+	submitClicked bool
+}
+
+// multiRebaseUI returns the app's multi-commit rewrite state, creating it on
+// first use and discarding every open dialog draft when the repository
+// generation moved past it: a switch or close makes the captured commits,
+// HEAD, branch and message meaningless, so nothing of the previous
+// repository carries over. The message read of the closing dialog is
+// canceled with it, so its late result can never land in the next
+// repository's dialog.
+func multiRebaseUI(a *app) *multiRebaseUIState {
+	st := featureState(a, func() *multiRebaseUIState { return &multiRebaseUIState{} })
+	if gen := a.session.Generation(); st.repoGen != gen {
+		st.repoGen = gen
+		if st.open || st.loading {
+			a.session.cancelRead("multi-rebase-read")
+		}
+		st.clearMultiRebaseDraft()
+	}
+	return st
+}
+
+// clearMultiRebaseDraft closes the dialog and drops every value captured for
+// it, so a reopened dialog starts from the repository as it is then.
+func (st *multiRebaseUIState) clearMultiRebaseDraft() {
+	st.open = false
+	st.action = ""
+	st.expectedHead = ""
+	st.expectedBranch = ""
+	st.hashes = nil
+	st.subjects = nil
+	st.loading = false
+	st.readErr = nil
+	st.message = ""
+	st.submitClicked = false
+}
+
+// openMultiRebaseModal opens the multi-commit rewrite dialog of action for
+// the chosen commits. Everything the dialog or its worker needs later is
+// captured now, on the UI thread: the action, the HEAD and branch the rebase
+// must still find when it runs, the commit hashes ordered oldest first and
+// their subjects — the background guard refuses the write when the repository
+// moved since. The squash action starts its full-message read here so the
+// text is on its way before the dialog first renders.
+func (a *app) openMultiRebaseModal(action string, hashes []string) {
+	st := multiRebaseUI(a)
+	snap := a.session.Snapshot()
+	st.open = true
+	st.action = action
+	st.expectedHead = snap.Status.Head
+	st.expectedBranch = snap.Status.Branch
+	st.hashes = slices.Clone(hashes)
+	st.subjects = map[string]string{}
+	for _, cm := range snap.Commits {
+		for _, h := range st.hashes {
+			if cm.Hash == h {
+				st.subjects[h] = cm.Subject
+			}
+		}
+	}
+	st.readErr = nil
+	st.message = ""
+	st.submitClicked = false
+	if action == "squash" {
+		a.startMultiRebaseMessageRead(st)
+	}
+}
+
+// startMultiRebaseMessageRead reads the commit messages the squash editor
+// pre-fills in one background read: every chosen commit's complete multi-line
+// message joined oldest first, each trimmed of surrounding whitespace and
+// separated from the next by a blank line — never the one-line subjects,
+// which would silently drop the bodies. The result lands only when the dialog
+// still waits for the messages of exactly those commits: a switched
+// repository invalidates the generation in between, and a reopened dialog's
+// different selection rejects a stale callback of the same generation.
+func (a *app) startMultiRebaseMessageRead(st *multiRebaseUIState) {
+	hashes := slices.Clone(st.hashes)
+	st.loading = true
+	st.readErr = nil
+	sessionRead(a.session, "multi-rebase-read", func(repo *git.Repo) (string, error) {
+		parts := make([]string, 0, len(hashes))
+		for _, h := range hashes {
+			message, err := repo.Message(h)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, strings.TrimSpace(message))
+		}
+		return strings.Join(parts, "\n\n"), nil
+	}, func(message string, err error) {
+		if !st.open || st.action != "squash" || !slices.Equal(st.hashes, hashes) {
+			return
+		}
+		st.loading = false
+		if err != nil {
+			st.readErr = err
+			return
+		}
+		st.readErr = nil
+		st.message = message
+	})
+}
+
+// multiRebaseMenuItems opens the commit context menu with the multi-commit
+// rewrites when the right-clicked row belongs to a selection of two or more:
+// Squash and Drop with the count in their labels, then a separator, ahead of
+// the single-commit items. Every feasibility answer comes from the snapshot
+// alone — the menu cannot wait on Git — and an offer the snapshot cannot
+// support is disabled without explanation, because the guarded write checks
+// again with reasons. A single row chosen, or a right-click outside the
+// selection, adds nothing at all: the menu is exactly the single-commit one.
+func (a *app) multiRebaseMenuItems(m *ui.Menu, cm git.Commit) {
+	hv := &a.historyView
+	if hv.selection.Len() < 2 || !hv.selection.Has(cm.Hash) {
+		return
+	}
+	snap := a.session.Snapshot()
+	selected := make([]string, 0, hv.selection.Len())
+	for k := range hv.selection.All() {
+		selected = append(selected, k)
+	}
+	n := hv.selection.Len()
+	feasible := multiRebaseFeasible(snap.Commits, snap.Status.Head, snap.Status.Branch, snap.Status.State, a.session.Busy(), selected)
+	if m.Item(fmt.Sprintf("Squash %d Commits…", n)).Disabled(!feasible.squash).Chosen() {
+		a.openMultiRebaseModal("squash", feasible.hashes)
+	}
+	if m.Item(fmt.Sprintf("Drop %d Commits…", n)).Disabled(!feasible.drop).Chosen() {
+		a.openMultiRebaseModal("drop", feasible.hashes)
+	}
+	m.Separator()
+}
+
+// multiRebaseModals mounts the dialogs of the multi-commit rewrites: the
+// squash editor or the drop confirmation, one at a time.
+func (a *app) multiRebaseModals(c *ui.Context) {
+}
 
 // multiRebaseFeasibility is what the History commit context menu can offer
 // for a multi-commit selection: the chosen commits ordered oldest first, and
