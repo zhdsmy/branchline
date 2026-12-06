@@ -253,14 +253,19 @@ func TestLFSFilesLocksUnavailable(t *testing.T) {
 // canceled — the shape of a read whose git did not stop, so the discard of
 // late completions is what protects the dialog's state.
 type lfsStaleFilesExecutor struct {
-	real      git.Executor
-	out       []byte
-	entered   chan struct{}
-	canceled  chan struct{}
-	release   chan struct{}
-	enterOnce sync.Once
-	mu        sync.Mutex
-	held      int
+	real        git.Executor
+	out         []byte
+	entered     chan struct{}
+	canceled    chan struct{}
+	release     chan struct{}
+	enterOnce   sync.Once
+	releaseOnce sync.Once
+	mu          sync.Mutex
+	held        int
+}
+
+func (e *lfsStaleFilesExecutor) releaseFirst() {
+	e.releaseOnce.Do(func() { close(e.release) })
 }
 
 func (e *lfsStaleFilesExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
@@ -292,7 +297,9 @@ func (e *lfsStaleFilesExecutor) Run(ctx context.Context, stdin []byte, args ...s
 		default:
 		}
 	case <-e.release:
+		return e.out, err
 	}
+	<-e.release
 	return e.out, err
 }
 
@@ -311,7 +318,7 @@ func installLFSStaleFilesExecutor(t *testing.T, h *testHarness) *lfsStaleFilesEx
 	}
 	repoGit.Exec = stale
 	t.Cleanup(func() {
-		close(stale.release)
+		stale.releaseFirst()
 		if repoGit.Exec == stale {
 			repoGit.Exec = stale.real
 		}
@@ -320,8 +327,8 @@ func installLFSStaleFilesExecutor(t *testing.T, h *testHarness) *lfsStaleFilesEx
 }
 
 // Closing the dialog while the files read is in flight cancels it, and the
-// stale completion of the superseded read never reaches the reopened
-// dialog: its listing comes from the fresh read alone.
+// stale completion of the superseded read arriving after the dialog has
+// reopened and loaded fresh rows never overwrites the reopened dialog.
 func TestLFSFilesCloseCancelsRead(t *testing.T) {
 	h, _ := lfsFilesHarness(t, "lfs-files-cancel")
 	stale := installLFSStaleFilesExecutor(t, h)
@@ -343,25 +350,37 @@ func TestLFSFilesCloseCancelsRead(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("closing the dialog never canceled the files read in flight")
 	}
-	h.drain()
 	if lfsStateOf(h).open {
 		t.Fatal("the dialog reopened itself after the close")
 	}
 
-	// Reopen: the stale ls-files answer of the closed dialog must not land,
-	// and the fresh read's rows come from the current fixture alone.
+	// Reopen while the canceled first worker is still held in flight, load
+	// a fresh listing, and then release the stale worker to prove its late
+	// completion does not overwrite the reopened dialog.
 	repoGit := h.app.session.Repo()
 	if repoGit.Exec == stale {
 		repoGit.Exec = stale.real
 	}
 	openLFSThroughMenu(t, h)
-	h.drain()
+	for lfsStateOf(h).reading {
+		h.queue.RunNext(t)
+	}
+	h.ui.Frame()
 	lfsFilesStateWrite(t, "ls-files.txt", "dddd4444 * assets/fresh.bin\n")
 	lfsFilesStateWrite(t, "locks.json", "[]")
 	clickLFSShowFiles(t, h)
-	h.drain()
+	for lfsStateOf(h).filesReading {
+		h.queue.RunNext(t)
+	}
+	h.ui.Frame()
 	if !lfsAccessHas(h, "assets/fresh.bin, Downloaded") {
 		t.Errorf("the fresh listing is missing after reopening; texts=%q", h.ui.Texts())
+	}
+
+	stale.releaseFirst()
+	h.drain()
+	if !lfsAccessHas(h, "assets/fresh.bin, Downloaded") {
+		t.Errorf("the late stale completion replaced the fresh listing; texts=%q", h.ui.Texts())
 	}
 	if lfsAccessHas(h, "assets/downloaded.bin, Downloaded, Locked by Ada") {
 		t.Error("the stale listing of the closed dialog landed in the reopened one")
@@ -602,12 +621,15 @@ func TestLFSFilesLoopbackSSH(t *testing.T) {
 	}
 }
 
-// A plain unlock the server refuses arms the row's Force Unlock button
-// instead of re-reading: the failure shows as the ordinary write error,
-// nothing of the listing reloads, and the next successful re-read — here
-// the one a finished pull starts — reverts the row to its plain Unlock.
+// A plain unlock the server refuses arms only that row's Force Unlock
+// button instead of re-reading: the failure shows as the ordinary write
+// error, nothing of the listing reloads, another locked row keeps its plain
+// Unlock, and both a re-read (from Pull) and closing/reopening the dialog
+// revert the row to its plain Unlock.
 func TestLFSFilesUnlockFailureArmsForceUnlock(t *testing.T) {
 	h, log := lfsFilesHarness(t, "lfs-files-arm-force")
+	lfsFilesStateWrite(t, "ls-files.txt", "aaaa1111 * assets/downloaded.bin\nbbbb2222 * assets/other-locked.bin\ncccc3333 * assets/plain.bin\n")
+	lfsFilesStateWrite(t, "locks.json", `[{"path":"assets/downloaded.bin","owner":{"name":"Ada"},"id":"42"},{"path":"assets/other-locked.bin","owner":{"name":"Bea"},"id":"43"}]`)
 	lfsFilesStateWrite(t, "lock.fail", "x")
 
 	clickLFSShowFiles(t, h)
@@ -628,8 +650,14 @@ func TestLFSFilesUnlockFailureArmsForceUnlock(t *testing.T) {
 	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); ok {
 		t.Error("the plain Unlock button survives its refusal")
 	}
-	// Only the failed row arms: the other locked rows — none here — and the
-	// unlocked rows keep their buttons.
+	// Only the failed row arms: the other locked row keeps its plain Unlock
+	// and the unlocked row keeps its Lock.
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/other-locked.bin"); !ok {
+		t.Error("the other locked row lost its plain Unlock button after an unrelated refusal")
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/other-locked.bin"); ok {
+		t.Error("an unrelated locked row was armed for Force Unlock")
+	}
 	if btn := lfsButton(t, h, "Lock assets/plain.bin"); btn.Disabled {
 		t.Error("an unrelated row's Lock button changed after the refusal")
 	}
@@ -646,6 +674,24 @@ func TestLFSFilesUnlockFailureArmsForceUnlock(t *testing.T) {
 	}
 	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/downloaded.bin"); ok {
 		t.Error("the Force Unlock button survives the re-read")
+	}
+
+	// Re-arm and close the dialog: reopening also reverts to plain Unlock.
+	clickLFSButton(t, h, "Unlock assets/downloaded.bin")
+	h.drain()
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/downloaded.bin"); !ok {
+		t.Fatal("re-arming Force Unlock failed")
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+	openLFSThroughMenu(t, h)
+	h.drain()
+	clickLFSShowFiles(t, h)
+	h.drain()
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); !ok {
+		t.Error("closing and reopening the dialog did not restore the plain Unlock button")
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/downloaded.bin"); ok {
+		t.Error("the Force Unlock button survived closing and reopening the dialog")
 	}
 }
 
@@ -833,11 +879,41 @@ func TestLFSFilesRepoSwitchCancelsRead(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("switching repositories did not cancel the files read in flight")
 	}
-	h.drain()
+	for h.app.session.Loading() {
+		h.queue.RunNext(t)
+	}
+	h.ui.Frame()
 	if lfsStateOf(h).open {
 		t.Fatal("the dialog remained open after switching repositories")
 	}
+	// Release the canceled repo A worker after repo B is loaded: its late
+	// completion must not land in repo B's dialog state.
+	stale.releaseFirst()
+	h.drain()
+	if lfsStateOf(h).open {
+		t.Fatal("the dialog reopened itself when the stale read finished")
+	}
 	if len(lfsStateOf(h).files) != 0 {
 		t.Error("the late completion of the old repository landed in the new one's state")
+	}
+}
+
+// When git lfs ls-files fails, the files section displays the error instead
+// of an empty listing and does not run git lfs locks.
+func TestLFSFilesReadFailure(t *testing.T) {
+	h, log := lfsFilesHarness(t, "lfs-files-read-err")
+	lfsFilesStateWrite(t, "ls-files.fail", "x")
+
+	clickLFSShowFiles(t, h)
+	h.drain()
+
+	if !h.ui.HasText("git lfs: ls-files unsupported in the fixture") {
+		t.Errorf("the ls-files failure is missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("No Git LFS files in this checkout.") {
+		t.Error("a failed ls-files rendered the empty-checkout notice")
+	}
+	if n := lfsInvocationCount(t, log, "locks"); n != 0 {
+		t.Errorf("locks ran %d times after ls-files failed, want 0", n)
 	}
 }

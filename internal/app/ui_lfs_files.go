@@ -110,7 +110,7 @@ func (a *app) startLFSFilesRead(st *lfsUIState) {
 		cur.locksErr = ""
 		if res.locksErr != nil {
 			line, _, _ := strings.Cut(redactSessionError(res.locksErr).Error(), "\n")
-			cur.locksErr = line
+			cur.locksErr = strings.TrimRight(line, "\r")
 		}
 		// The re-read draws the rows again: every force-armed unlock reverts
 		// to its plain button.
@@ -244,14 +244,16 @@ func (a *app) submitLFSLock(path string, unlock bool) {
 	if unlock {
 		label = "Unlock Git LFS File"
 	}
+	gen := st.gen
 	a.session.doThen(label, func(repo *git.Repo) error {
 		return repo.LFSLock(path, unlock, false)
 	}, func(err error) {
 		cur := lfsUI(a)
 		if err != nil {
 			// The failure shows as the ordinary write error; the arming is
-			// the unlock's alone, a failed lock having nothing to force.
-			if unlock && cur.open {
+			// the unlock's alone and only for the same dialog opening, a
+			// failed lock having nothing to force.
+			if unlock && cur.open && cur.gen == gen {
 				if cur.forceEligible == nil {
 					cur.forceEligible = map[string]bool{}
 				}

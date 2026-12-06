@@ -492,7 +492,7 @@ func TestLFSFiles(t *testing.T) {
 	bin := t.TempDir()
 	log := writeFakeGitLFS(t, bin)
 	t.Setenv("PATH", lfsTestPATH(bin))
-	lfsFakeState(t, "ls-files.txt", "aaaa1111 * assets/present.bin\nbbbb2222 - assets/pointer.bin\n")
+	lfsFakeState(t, "ls-files.txt", "aaaa1111 * assets/present.bin\nbbbb2222 - assets/pointer file 日本語.bin\n")
 	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 
 	files, err := r.LFSFiles()
@@ -501,7 +501,7 @@ func TestLFSFiles(t *testing.T) {
 	}
 	want := []LFSFile{
 		{Path: "assets/present.bin", ID: "aaaa1111", Present: true},
-		{Path: "assets/pointer.bin", ID: "bbbb2222", Present: false},
+		{Path: "assets/pointer file 日本語.bin", ID: "bbbb2222", Present: false},
 	}
 	if !reflect.DeepEqual(files, want) {
 		t.Fatalf("files = %+v, want %+v", files, want)
@@ -514,18 +514,44 @@ func TestLFSFiles(t *testing.T) {
 	if !reflect.DeepEqual(calls[0].args, []string{"ls-files", "-l"}) {
 		t.Fatalf("the ls-files invocation = %v, want [ls-files -l] without --all", calls[0].args)
 	}
+
+	// An empty output returns no files and no error.
+	lfsFakeState(t, "ls-files.txt", "")
+	files, err = r.LFSFiles()
+	if err != nil {
+		t.Fatalf("LFSFiles of an empty listing: %v", err)
+	}
+	if len(files) != 0 {
+		t.Fatalf("files of empty listing = %+v, want none", files)
+	}
+
+	// A failing ls-files returns the command's own error.
+	lfsFakeState(t, "ls-files.fail", "x")
+	if _, err := r.LFSFiles(); err == nil {
+		t.Fatal("LFSFiles of a failing ls-files returned no error")
+	} else if !strings.Contains(err.Error(), "ls-files unsupported in the fixture") {
+		t.Fatalf("LFSFiles error = %q, want the stand-in's complaint", err)
+	}
+	lfsFakeRemove(t, "ls-files.fail")
+
+	// Without git-lfs on PATH, LFSFiles returns an error.
+	t.Setenv("PATH", lfsTestPATH(t.TempDir()))
+	if _, err := r.LFSFiles(); err == nil {
+		t.Fatal("LFSFiles without git-lfs installed returned no error")
+	}
 }
 
 // The lock list runs git lfs locks --json exactly once, parses each lock's
-// path, owner and id, and returns the command's own failure — the file list
-// the caller already has must not silently lose the lock answers, so the
-// error travels back instead of an empty list.
+// path, owner (both nested owner.name and flat ownername, or none) and id,
+// preserves paths with spaces, and returns the command's own failure — the
+// file list the caller already has must not silently lose the lock answers,
+// so the error travels back instead of an empty list.
 func TestLFSLocks(t *testing.T) {
 	dir := testRepo(t)
 	bin := t.TempDir()
 	log := writeFakeGitLFS(t, bin)
 	t.Setenv("PATH", lfsTestPATH(bin))
-	lfsFakeState(t, "locks.json", `[{"path":"assets/a.bin","owner":{"name":"Ada"},"id":"42"},{"path":"flat.dat","ownername":"Bea","id":"7"}]`)
+	lfsFakeState(t, "locks.json", `[{"path":"assets/a file.bin","owner":{"name":"Ada"},"id":"42"},{"path":"flat.dat","ownername":"Bea","id":"7"},{"path":"assets/no-owner.bin","id":"99"},{"path":"assets/empty-owner.bin","owner":{"name":""},"id":"100"}]`)
 	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 
 	locks, err := r.LFSLocks()
@@ -533,8 +559,10 @@ func TestLFSLocks(t *testing.T) {
 		t.Fatalf("LFSLocks: %v", err)
 	}
 	want := []LFSLockInfo{
-		{Path: "assets/a.bin", Owner: "Ada", ID: "42"},
+		{Path: "assets/a file.bin", Owner: "Ada", ID: "42"},
 		{Path: "flat.dat", Owner: "Bea", ID: "7"},
+		{Path: "assets/no-owner.bin", Owner: "", ID: "99"},
+		{Path: "assets/empty-owner.bin", Owner: "", ID: "100"},
 	}
 	if !reflect.DeepEqual(locks, want) {
 		t.Fatalf("locks = %+v, want %+v", locks, want)
@@ -557,14 +585,22 @@ func TestLFSLocks(t *testing.T) {
 	}
 	lfsFakeRemove(t, "locks.fail")
 
-	// An empty answer parses as no locks.
-	lfsFakeState(t, "locks.json", "[]")
-	locks, err = r.LFSLocks()
-	if err != nil {
-		t.Fatalf("LFSLocks of an empty answer: %v", err)
+	// Empty array and null answers both parse as no locks.
+	for _, raw := range []string{"[]", "null"} {
+		lfsFakeState(t, "locks.json", raw)
+		locks, err = r.LFSLocks()
+		if err != nil {
+			t.Fatalf("LFSLocks of %s: %v", raw, err)
+		}
+		if len(locks) != 0 {
+			t.Fatalf("locks of %s = %+v, want none", raw, locks)
+		}
 	}
-	if len(locks) != 0 {
-		t.Fatalf("locks of [] = %+v, want none", locks)
+
+	// Without git-lfs on PATH, LFSLocks returns an error.
+	t.Setenv("PATH", lfsTestPATH(t.TempDir()))
+	if _, err := r.LFSLocks(); err == nil {
+		t.Fatal("LFSLocks without git-lfs installed returned no error")
 	}
 }
 

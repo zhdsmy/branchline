@@ -97,12 +97,14 @@ func TestConfiguredLinuxLFSDialog(t *testing.T) {
 // The files section of the dialog against the server's real git-lfs: after
 // the setup and a track, a committed .bin file lists as Downloaded — the
 // object is local because the commit's clean filter wrote it — and the
-// lock server the container does not have degrades to the unavailable
-// note, whichever git-lfs 2.9 or 3.x the image carries. The commit runs
-// through the shell of the server, not RunGit, because the clean filter of
-// the track lives in the container's global configuration and RunGit
-// points GIT_CONFIG_GLOBAL at /dev/null. The cleanup restores the
-// uninitialized global state exactly as TestConfiguredLinuxLFSDialog does.
+// locks read either degrades to the unavailable note or answers an empty
+// lock list (git-lfs 2.9.2, 3.4.1 and 3.7.1 all exit 0 with [] when a
+// repository has no remote), keeping the listing usable either way. The
+// commit runs through the shell of the server, not RunGit, because the
+// clean filter of the track lives in the container's global configuration
+// and RunGit points GIT_CONFIG_GLOBAL at /dev/null. The cleanup restores
+// the uninitialized global state exactly as TestConfiguredLinuxLFSDialog
+// does.
 func TestConfiguredLinuxLFSFiles(t *testing.T) {
 	repo, srv := configuredLinuxRepo(t)
 
@@ -143,11 +145,18 @@ func TestConfiguredLinuxLFSFiles(t *testing.T) {
 	clickLFSShowFiles(t, h)
 	h.drain()
 
+	st := lfsStateOf(h)
+	if st.filesErr != "" {
+		t.Fatalf("listing files failed: %s", st.filesErr)
+	}
 	if !lfsAccessHas(h, "data.bin, Downloaded") {
 		t.Errorf("the committed file does not list as downloaded; texts=%q", h.ui.Texts())
 	}
 	if lfsAccessHas(h, "data.bin, Pointer only") {
 		t.Error("the committed file lists as pointer only although its object is local")
+	}
+	if btn := lfsButton(t, h, "Lock data.bin"); btn.Disabled {
+		t.Error("the Lock button is disabled on the listed file")
 	}
 	unavailable := false
 	for _, txt := range h.ui.Texts() {
@@ -155,8 +164,11 @@ func TestConfiguredLinuxLFSFiles(t *testing.T) {
 			unavailable = true
 		}
 	}
-	if !unavailable {
-		t.Errorf("the locks-unavailable note is missing for a server without lock support; texts=%q", h.ui.Texts())
+	if st.locksErr != "" && !unavailable {
+		t.Errorf("locks failed (%q) without showing the locks-unavailable note; texts=%q", st.locksErr, h.ui.Texts())
+	}
+	if st.locksErr == "" && unavailable {
+		t.Errorf("locks succeeded with an empty list yet showed a locks-unavailable note; texts=%q", h.ui.Texts())
 	}
 
 	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
