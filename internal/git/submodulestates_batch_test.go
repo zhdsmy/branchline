@@ -453,19 +453,20 @@ func TestSubmoduleStatesParseTruncated(t *testing.T) {
 	}
 }
 
-// Fifty checked-out submodules read in exactly three git invocations: the
+// Several checked-out submodules read in exactly three git invocations: the
 // one ls-files of the batch and the two scripts — independent of how many
-// paths the batch holds.
+// paths the batch holds. Six paths prove the invariance the same as fifty
+// did, at a fraction of the fixture's cost.
 func TestSubmoduleStatesCommandCount(t *testing.T) {
 	f := newBatchFixture(t, "cmdcount")
-	const count = 50
+	const count = 6
 	var paths []string
 	for i := 0; i < count; i++ {
 		path := fmt.Sprintf("m%02d", i)
 		f.addSubmodule(t, path)
 		paths = append(paths, path)
 	}
-	f.commit(t, "add fifty submodules")
+	f.commit(t, "add submodules")
 	// Half of them one commit ahead, so rev-list runs for half the batch.
 	for i := 0; i < count; i += 2 {
 		f.inSub(t, fmt.Sprintf("m%02d", i), "commit", "-q", "--allow-empty", "-m", "ahead one")
@@ -514,7 +515,11 @@ func TestSubmoduleStatesCommandCount(t *testing.T) {
 		if lsFiles != 1 || scripts != 2 {
 			commands := []string{}
 			for _, rec := range records {
-				commands = append(commands, strings.Join(rec.Args, " ")[:80])
+				joined := strings.Join(rec.Args, " ")
+				if len(joined) > 80 {
+					joined = joined[:80]
+				}
+				commands = append(commands, joined)
 			}
 			t.Fatalf("the batch ran %d ls-files and %d scripts, want 1 and 2 (3 total); commands: %q", lsFiles, scripts, commands)
 		}

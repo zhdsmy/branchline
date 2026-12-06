@@ -5,7 +5,9 @@ package git_test
 // git runs — about 1 MiB of argv for a process started on this machine, and
 // 128 KiB for the single argument the whole command is when a server's shell
 // runs it over SSH. The path lists here measure about 1.2 MB, so the writes
-// only finish in batches.
+// only finish in batches. The paths are long rather than many: batching
+// measures bytes, never file counts, so a tenth of the files in paths ten
+// times longer exercises the same batches for a tenth of the file I/O.
 
 import (
 	"fmt"
@@ -18,17 +20,28 @@ import (
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
-const (
-	longPathCount = 20000
-	longPathPad   = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+const longPathCount = 2200
+
+var (
+	// Each segment stays well under the 255 bytes a directory entry may
+	// measure on this machine and on a Linux server, and the whole path
+	// under a tenth of the 1024 bytes a macOS path may measure.
+	longPathSeg150 = strings.Repeat("x", 150)
+	longPathSeg55  = strings.Repeat("x", 55)
+	longPathPad30  = strings.Repeat("x", 30)
+
+	// longPathDir is the one directory every bulk file sits in, four levels
+	// of long segment names deep. It is a constant so the writing script
+	// creates it once instead of once per file.
+	longPathDir = "bulk/" + longPathSeg150 + "/" + longPathSeg150 + "/" + longPathSeg150 + "/" + longPathSeg55
 )
 
-// longPathNames are the paths of the bulk files, each about 56 bytes: the
+// longPathNames are the paths of the bulk files, each about 555 bytes: the
 // whole list measures about 1.2 MB on a command line.
 func longPathNames() []string {
 	names := make([]string, longPathCount)
 	for i := range names {
-		names[i] = fmt.Sprintf("bulk/file-%d-%s.txt", i+1, longPathPad)
+		names[i] = fmt.Sprintf("%s/file-%d-%s.txt", longPathDir, i+1, longPathPad30)
 	}
 	return names
 }
@@ -38,7 +51,7 @@ func longPathNames() []string {
 // minimal sh as on BusyBox: no arrays, no brace expansion, no bash syntax.
 func longPathScript(dir string, count int, format string) string {
 	var b strings.Builder
-	b.WriteString("set -e\ncd " + git.ShellQuote(dir) + "\nmkdir -p bulk\npids=\"\"\n")
+	b.WriteString("set -e\ncd " + git.ShellQuote(dir) + "\nmkdir -p " + longPathDir + "\npids=\"\"\n")
 	const chunks = 8
 	per := (count + chunks - 1) / chunks
 	for c := 0; c < chunks; c++ {
@@ -50,7 +63,7 @@ func longPathScript(dir string, count int, format string) string {
 		if end > count {
 			end = count
 		}
-		fmt.Fprintf(&b, "(i=%d; while [ $i -le %d ]; do printf '%s' > \"bulk/file-$i-%s.txt\"; i=$((i+1)); done) &\npids=\"$pids $!\"\n", start, end, format, longPathPad)
+		fmt.Fprintf(&b, "(i=%d; while [ $i -le %d ]; do printf '%s' > \"%s/file-$i-%s.txt\"; i=$((i+1)); done) &\npids=\"$pids $!\"\n", start, end, format, longPathDir, longPathPad30)
 	}
 	b.WriteString("fail=0\nfor p in $pids; do\n\twait \"$p\" || fail=1\ndone\n[ \"$fail\" -eq 0 ]\n")
 	return b.String()
@@ -114,7 +127,7 @@ func runLongPathListFlow(t *testing.T, repo *git.Repo, names []string, rewrite f
 		// Reset back to the initial commit with --mixed so the index drops
 		// bulk/ immediately while every file stays untracked on disk, matching
 		// a Discard All of a fresh build output without paying git rm --cached's
-		// slow per-entry removal across 20,000 paths.
+		// slow per-entry removal across the bulk paths.
 		runGit(t, "reset", "-q", "--mixed", "HEAD~1")
 		untracked := make([]git.FileChange, len(names))
 		for i, n := range names {
@@ -142,7 +155,7 @@ func TestLongPathListLocal(t *testing.T) {
 
 func writeLocalBulkFiles(t *testing.T, dir string, names []string, content string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Join(dir, "bulk"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(longPathDir)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range names {

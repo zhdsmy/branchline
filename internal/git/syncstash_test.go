@@ -42,6 +42,20 @@ func TestSyncStashSurvivesStops(t *testing.T) {
 						actions = append(actions, "skip")
 					}
 					for _, action := range actions {
+						if server != nil {
+							// Over SSH one cell per executor path proves the
+							// transport: pull-rebase/continue is the only cell
+							// running a pull and a prepared rebase --continue,
+							// checkout-merge/commit the only one merging and
+							// feeding a commit message through stdin. Every
+							// other cell's invocations are a subset of theirs;
+							// the full matrix runs on the local leg.
+							keep := (operation == "pull-rebase" && action == "continue") ||
+								(operation == "checkout-merge" && action == "commit")
+							if !keep {
+								continue
+							}
+						}
 						t.Run(action, func(t *testing.T) {
 							dir := syncConflictRepo(t)
 							t.Setenv("GIT_EDITOR", "false")
