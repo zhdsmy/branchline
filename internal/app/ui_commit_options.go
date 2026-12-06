@@ -71,7 +71,6 @@ func (a *app) commitBoxOptionsMenu(m *ui.Menu) {
 			return
 		}
 		for _, msg := range st.messages {
-			msg := msg
 			it := sub.Item(recentMessageFirstLine(msg))
 			if strings.Contains(msg, "\n") {
 				it.Tooltip(msg)

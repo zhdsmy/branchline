@@ -1282,9 +1282,9 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
 		ui.Row(c.Key("commit-actions")).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			// Checkboxes and buttons do not shrink in a row (ButtonBase is
-			// Shrink(0)), and the HEAD hash keeps its width too: the key
-			// button is the one control whose content has no natural limit,
-			// so it asks to shrink and gives room up when the row fills.
+			// Shrink(0)): the key button is the one control whose content has
+			// no natural limit, so it asks to shrink and gives room up when
+			// the row fills, and the amend HEAD hash yields with it.
 			amendBox := ui.Checkbox(c.Key("amend-checkbox"), &s.amend, "Amend").Label("Amend").Disabled(a.session.Busy() || !amendAllowed)
 			if amendBox.Changed() {
 				a.amendToggled()
