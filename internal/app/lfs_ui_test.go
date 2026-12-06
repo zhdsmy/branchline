@@ -21,6 +21,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -915,6 +916,124 @@ func TestLFSPruneConfirmation(t *testing.T) {
 	}
 	if !h.ui.HasText("Git LFS prune finished") {
 		t.Errorf("the prune toast is missing; texts=%q", h.ui.Texts())
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// The dialog of a loopback SSH repository whose server PATH holds no
+// git-lfs reads as not installed on the server host. The test controls the
+// server's PATH through the loopback authorized_keys environment, so the
+// answer does not depend on whether this Mac has git-lfs installed.
+func TestLFSLoopbackSSHNotInstalled(t *testing.T) {
+	srv := sshtest.StartLoopback(t,
+		sshtest.WithServerEnv("PATH", "/usr/bin:/bin"),
+		sshtest.WithServerEnv("GIT_CONFIG_NOSYSTEM", "1"),
+	)
+	remoteDir := srv.InitRepo(t, "repo")
+	if got := srv.RunShell(t, `printf '%s' "$(command -v git-lfs || printf none)"`); got != "none" {
+		t.Fatalf("the controlled server PATH unexpectedly finds git-lfs: %q", got)
+	}
+	repo, err := store.ParseAddress(srv.Address(remoteDir))
+	if err != nil {
+		t.Fatalf("parse loopback address: %v", err)
+	}
+	repo.Name = store.DefaultName(repo.Path)
+	repo.Identity = srv.Identity
+	if binDir := srv.BinDir(); binDir != "" {
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+
+	openLFSThroughMenu(t, h)
+	h.drain()
+
+	want := "Git LFS is not installed on " + repo.Host + "."
+	if !h.ui.HasText(want) {
+		t.Errorf("the server not-installed line is missing %q; texts=%q", want, h.ui.Texts())
+	}
+	if h.ui.HasText("on this Mac") {
+		t.Error("an SSH repository reads as not installed on this Mac")
+	}
+}
+
+// The dialog of a loopback SSH repository whose server PATH holds the
+// stand-in runs the whole flow on the server: not set up first, the setup
+// initializing the server's global configuration, then a track writing the
+// server's .gitattributes and staging it there.
+func TestLFSLoopbackSSHSetupAndTrack(t *testing.T) {
+	serverBin := t.TempDir()
+	log := filepath.Join(t.TempDir(), "lfs-server-invocations.log")
+	serverGlobal := filepath.Join(t.TempDir(), "server-gitconfig")
+	if err := os.WriteFile(filepath.Join(serverBin, "git-lfs"), []byte(fakeGitLFSAppScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := sshtest.StartLoopback(t,
+		sshtest.WithServerEnv("PATH", serverBin+":/usr/bin:/bin"),
+		sshtest.WithServerEnv("GIT_CONFIG_NOSYSTEM", "1"),
+		sshtest.WithServerEnv("GIT_CONFIG_GLOBAL", serverGlobal),
+		sshtest.WithServerEnv("LFS_FAKE_LOG", log),
+	)
+	remoteDir := srv.InitRepo(t, "repo")
+	repo, err := store.ParseAddress(srv.Address(remoteDir))
+	if err != nil {
+		t.Fatalf("parse loopback address: %v", err)
+	}
+	repo.Name = store.DefaultName(repo.Path)
+	repo.Identity = srv.Identity
+	if binDir := srv.BinDir(); binDir != "" {
+		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
+
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+
+	openLFSThroughMenu(t, h)
+	h.drain()
+	if !h.ui.HasText("git-lfs/3.6.1") {
+		t.Fatalf("the stand-in's version is missing; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Git LFS is not set up for this repository.") {
+		t.Fatalf("the server repository does not start uninitialized; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Adds the Git LFS filters to the global Git configuration on "+repo.Host+" and the Git LFS hooks to this repository.") {
+		t.Errorf("the SSH setup explanation is missing; texts=%q", h.ui.Texts())
+	}
+
+	clickLFSButton(t, h, "Set Up Git LFS")
+	h.drain()
+	if !lfsStateOf(h).initialized {
+		t.Fatalf("the server setup did not initialize the dialog; texts=%q", h.ui.Texts())
+	}
+	raw, err := os.ReadFile(serverGlobal)
+	if err != nil || !strings.Contains(string(raw), "lfs") {
+		t.Fatalf("the server's isolated global configuration = %q, %v, want the lfs filters", raw, err)
+	}
+
+	typeInLFSField(t, h, "Pattern to Track", "*.dat")
+	clickLFSButton(t, h, "Track Pattern")
+	h.drain()
+
+	attributes := srv.ReadFile(t, repo.Path, ".gitattributes")
+	if !strings.Contains(string(attributes), "*.dat filter=lfs") {
+		t.Fatalf("the server's .gitattributes = %q, want the tracked line", attributes)
+	}
+	staged := srv.RunGit(t, repo.Path, "diff", "--cached", "--name-only")
+	if !strings.Contains(staged, ".gitattributes") {
+		t.Fatalf(".gitattributes is not staged on the server: %q", staged)
+	}
+	if !h.ui.HasText("*.dat") {
+		t.Errorf("the patterns list did not gain *.dat; texts=%q", h.ui.Texts())
 	}
 	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
 }
