@@ -211,8 +211,8 @@ func (a *app) gitignoreTemplateList(c *ui.Context, p palette, st *gitignoreTempl
 	listTheme.Accent = p.listSelected
 	listTheme.AccentText = p.onAccent
 	height := float32(len(st.templates)*21 + 5)
-	if height > 182 {
-		height = 182
+	if height > 132 {
+		height = 132
 	}
 	ui.Themed(c.Key("gnt-list-theme"), &listTheme).
 		Width(150).Height(height).Shrink(0).Background(ui.Transparent).
@@ -247,7 +247,7 @@ func (a *app) gitignoreTemplatePreview(c *ui.Context, p palette, st *gitignoreTe
 		ui.Text(c, "Choose a template to preview its rules.").FontSize(12).TextColor(p.muted).MaxWidth(400)
 		return
 	}
-	ui.Scroll(c.Key("gnt-preview-scroll")).FillWidth().MaxHeight(182).Shrink(0).Children(func() {
+	ui.Scroll(c.Key("gnt-preview-scroll")).FillWidth().MaxHeight(132).Shrink(0).Children(func() {
 		ui.Text(c, st.templates[st.selected].Patterns).Font("monospace").FontSize(11).TextColor(p.text)
 	})
 }
