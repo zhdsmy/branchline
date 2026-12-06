@@ -72,8 +72,11 @@ ensure_image() {
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends ca-certificates git iproute2 iptables openssh-server >/dev/null
+apt-get install -y -qq --no-install-recommends ca-certificates git git-lfs iproute2 iptables openssh-server >/dev/null
 rm -rf /var/lib/apt/lists/*
+# The git-lfs package sets up its filters system-wide; remove them so every
+# image starts with Git LFS installed but not set up.
+git config --system --remove-section filter.lfs 2>/dev/null || true
 mkdir -p /run/sshd /root/.ssh
 chmod 700 /root/.ssh
 rm -f /etc/ssh/ssh_host_*
@@ -103,7 +106,10 @@ rm -f /etc/ssh/ssh_host_*
 	else
 		docker exec "$_build_cid" /bin/sh -c '
 set -eu
-apk add --no-cache -q ca-certificates git iproute2 iptables openssh
+apk add --no-cache -q ca-certificates git git-lfs iproute2 iptables openssh
+# The git-lfs package sets up its filters system-wide; remove them so every
+# image starts with Git LFS installed but not set up.
+git config --system --remove-section filter.lfs 2>/dev/null || true
 sed -i "s/^root:!:/root:*:/" /etc/shadow
 mkdir -p /run/sshd /root/.ssh
 chmod 700 /root/.ssh
