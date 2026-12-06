@@ -61,6 +61,23 @@ type stashUIState struct {
 
 	dropOpen   bool
 	dropTarget stashTarget
+
+	renOpen    bool
+	renTarget  stashTarget
+	renMessage string
+	renSelAll  bool
+
+	dropBatchOpen bool
+	dropBatchRows []stashDropBatchRow
+	dropBatchList ui.ListState
+}
+
+// stashDropBatchRow is one stash entry as the Drop Stashes dialog captured
+// it when it opened: the identity the deletion is verified against and
+// whether the row is checked.
+type stashDropBatchRow struct {
+	target  stashTarget
+	checked bool
 }
 
 func (a *app) stashUI() *stashUIState {
@@ -233,6 +250,8 @@ func (a *app) stashSidebar(c *ui.Context) {
 	a.saveStashDialog(c)
 	a.applyStashDialog(c)
 	a.dropStashDialog(c)
+	a.renameStashDialog(c)
+	a.dropStashesDialog(c)
 }
 
 // saveStashRow is the Save Stash entry at the head of the Stashes section.
@@ -344,8 +363,20 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 			a.popStash(s)
 		}
 		m.Separator()
+		if m.Item("Rename…").Disabled(busy).Chosen() {
+			a.openRenameStashDialog(s)
+		}
+		if m.Item("Save as Patch…").Disabled(busy || !a.session.Loaded()).Chosen() {
+			a.startStashPatchExport(s)
+		}
+		m.Separator()
 		if m.Item("Drop…").Disabled(busy).Chosen() {
 			a.openDropStashDialog(s)
+		}
+		if len(a.session.Snapshot().Stashes) >= 2 {
+			if m.Item("Drop Stashes…").Disabled(busy).Chosen() {
+				a.openDropStashesDialog(s)
+			}
 		}
 		a.customCommandStashMenuItems(m, s)
 	})

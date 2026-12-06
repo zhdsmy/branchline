@@ -550,11 +550,17 @@ func TestEndOfOptionsInsertedArgs(t *testing.T) {
 		t.Fatalf("cherry-pick args %q, want %q", ex.args, want)
 	}
 
-	// git stash show reads a name behind "--" as a pathspec, so the stash
-	// entry goes behind --end-of-options after the diff flags.
-	_, _ = r.StashPatch("-x")
-	want := []string{"stash", "show", "-p", "--no-ext-diff", "--no-textconv", "--include-untracked", "--end-of-options", "-x"}
-	if !slices.Equal(ex.args, want) {
-		t.Fatalf("stash show args %q, want %q", ex.args, want)
+	// A stash patch reads by the entry's commit object id, so anything that
+	// is not a full hexadecimal object name — an option lookalike included —
+	// is refused before git runs at all: the separator question never reaches
+	// a command line because there is no command line. The recorder keeps
+	// only its latest invocation, so it is reset here for the nothing-ran
+	// assertion.
+	ex.args = nil
+	if _, err := r.StashPatch("-x"); err == nil {
+		t.Fatal("StashPatch(-x) succeeded, want the input refusal")
+	}
+	if ex.args != nil {
+		t.Fatalf("StashPatch(-x) ran git with args %q, want no command at all", ex.args)
 	}
 }

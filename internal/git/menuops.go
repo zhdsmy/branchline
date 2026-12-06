@@ -63,18 +63,3 @@ func (r *Repo) BranchDiff(base, head string) (string, error) {
 	out, err := r.run(quick, append(withEndOfOptions([]string{"diff", "--no-ext-diff"}, base+"..."+head), "--")...)
 	return string(out), err
 }
-
-// StashPatch is the patch of a stash: what applying it changes, as git
-// stash show -p.
-func (r *Repo) StashPatch(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return "", fmt.Errorf("a stash is needed")
-	}
-	out, err := r.run(quick, withEndOfOptions([]string{"stash", "show", "-p", "--no-ext-diff", "--no-textconv", "--include-untracked"}, name)...)
-	if err != nil {
-		// Git before 2.32 does not know --include-untracked here.
-		out, err = r.run(quick, withEndOfOptions([]string{"stash", "show", "-p", "--no-ext-diff", "--no-textconv"}, name)...)
-	}
-	return string(out), err
-}
