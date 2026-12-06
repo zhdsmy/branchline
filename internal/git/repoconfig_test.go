@@ -159,7 +159,7 @@ func TestLFSTrackPreview(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := New(&LocalExecutor{Dir: dir})
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 	patterns := LFSPatterns("*.psd\n\n  video/*.mov \n# a comment\n")
 	if !reflect.DeepEqual(patterns, []string{"*.psd", "video/*.mov"}) {
 		t.Fatalf("patterns %q", patterns)
@@ -176,7 +176,7 @@ func TestLFSTrackPreview(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "git-lfs"), []byte(fakeLFS), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", lfsTestPATH(bin))
 	t.Setenv("LFS_ARGS", filepath.Join(t.TempDir(), "args"))
 	if err := r.LFSTrackAll(patterns); err != nil {
 		t.Fatal(err)

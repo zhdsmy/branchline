@@ -1,13 +1,171 @@
 package git
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
 
+// ErrNoLFS says git-lfs is not installed where the repository's git runs.
+var ErrNoLFS = errors.New("Git LFS is not installed")
+
+// LFSVersion returns the first field of git lfs version — the version and
+// build of the git-lfs git runs — or ErrNoLFS when git answers that lfs is
+// not one of its commands, the state of a machine without git-lfs. Any
+// other failure is the command's own.
+func (r *Repo) LFSVersion() (string, error) {
+	out, err := r.run(quick, "lfs", "version")
+	if err != nil {
+		if lfsMissing(err) {
+			return "", ErrNoLFS
+		}
+		return "", err
+	}
+	version := strings.TrimSpace(string(out))
+	if fields := strings.Fields(version); len(fields) > 0 {
+		return fields[0], nil
+	}
+	return "", fmt.Errorf("git lfs version printed nothing")
+}
+
+// lfsMissing reports whether the failure is git refusing lfs as one of its
+// commands: exit status 1 with the complaint on standard error. The message
+// covers whatever subcommand name was tried, so a stray lfs-something of
+// the user's own configuration never reads as git-lfs missing.
+func lfsMissing(err error) bool {
+	if ExitCode(err) != 1 {
+		return false
+	}
+	var ge *Error
+	if !errors.As(err, &ge) {
+		return false
+	}
+	return strings.Contains(ge.Stderr, "'lfs' is not a git command")
+}
+
+// LFSInstall runs git lfs install: the Git LFS filters go into the global
+// configuration and the Git LFS hooks into this repository. Install is not
+// scoped to the repository (--local): the repository's own filters would be
+// neutralized by the filter protection of the passive reads, while the
+// user's global ones run everywhere — see repofilters.go.
 func (r *Repo) LFSInstall() error {
-	_, err := r.run(quick, "lfs", "install", "--local")
+	_, err := r.run(quick, "lfs", "install")
 	return err
+}
+
+// LFSInitialized reports whether the effective configuration — local over
+// global, as git merges them — defines the lfs clean or process filter, in
+// whichever scope.
+func (r *Repo) LFSInitialized() (bool, error) {
+	_, err := r.run(quick, "config", "--get-regexp", `^filter\.lfs\.(clean|process)$`)
+	if ExitCode(err) == 1 {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// LFSTrackedPatterns lists the patterns the top-level .gitattributes tracks
+// in Git LFS: the first column of every line assigning filter=lfs, in the
+// file's order. A missing file is an empty list, not an error. Subdirectory
+// .gitattributes files do not count: only the top-level one is read.
+func (r *Repo) LFSTrackedPatterns() ([]string, error) {
+	text, err := r.ReadFile(".gitattributes")
+	if err != nil {
+		return nil, err
+	}
+	return ParseLFSTrackedPatterns(text), nil
+}
+
+// ParseLFSTrackedPatterns reads the LFS-tracked patterns of one
+// .gitattributes text: the first column of every line whose filter
+// attribute resolves to lfs. Comment lines — # before any attribute — and
+// blank lines count nothing. The pattern column may be double-quoted, as
+// git reads it for names with whitespace, with \" and \\ escaping; a line
+// whose quote never closes is malformed and counts nothing, exactly as a
+// line without filter=lfs does. One line's later assignment of an attribute
+// wins over the earlier, as git applies them, so filter=lfs followed by
+// -filter tracks nothing while the reverse order tracks.
+func ParseLFSTrackedPatterns(text string) []string {
+	var out []string
+	for _, raw := range strings.Split(text, "\n") {
+		line := strings.TrimRight(raw, "\r")
+		if pattern, tracked := parseLFSAttributesLine(line); tracked {
+			out = append(out, pattern)
+		}
+	}
+	return out
+}
+
+// parseLFSAttributesLine reads one line of a .gitattributes, reporting the
+// pattern of a line whose filter attribute resolves to lfs. Leading
+// whitespace before the pattern is not part of it, as git reads attribute
+// lines.
+func parseLFSAttributesLine(line string) (string, bool) {
+	line = strings.TrimLeft(line, " \t")
+	if line == "" || strings.HasPrefix(line, "#") {
+		return "", false
+	}
+	var pattern string
+	if strings.HasPrefix(line, `"`) {
+		var b strings.Builder
+		rest := line[1:]
+		closed := false
+		for len(rest) > 0 {
+			ch := rest[0]
+			switch {
+			case ch == '\\' && len(rest) > 1:
+				b.WriteByte(rest[1])
+				rest = rest[2:]
+			case ch == '\\':
+				rest = rest[1:]
+			case ch == '"':
+				closed = true
+				rest = rest[1:]
+			default:
+				b.WriteByte(ch)
+				rest = rest[1:]
+			}
+			if closed {
+				break
+			}
+		}
+		if !closed {
+			return "", false
+		}
+		pattern = b.String()
+		line = rest
+	} else {
+		end := strings.IndexAny(line, " \t")
+		if end < 0 {
+			// A line of one word is a pattern without attributes: nothing
+			// assigns filter=lfs on it.
+			return "", false
+		}
+		pattern = line[:end]
+		line = line[end:]
+	}
+	if pattern == "" {
+		return "", false
+	}
+
+	// state tracks the filter attribute as the line's assignments apply in
+	// order: 0 unset or never set, 1 set to a value, 2 the bare attribute.
+	state := 0
+	value := ""
+	for _, tok := range strings.Fields(line) {
+		switch {
+		case tok == "-filter":
+			state, value = 0, ""
+		case tok == "filter":
+			state, value = 2, ""
+		case strings.HasPrefix(tok, "filter="):
+			state, value = 1, strings.TrimPrefix(tok, "filter=")
+		}
+	}
+	return pattern, state == 1 && value == "lfs"
 }
 
 // LFSTrack records a Git LFS pattern in .gitattributes and stages that file.

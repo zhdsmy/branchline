@@ -51,14 +51,15 @@ func (a *app) view(c *ui.Context) {
 		})
 	})
 
-	// The Apply Patch, Repository Settings and Statistics dialogs mount at
-	// the frame root so they live regardless of which page or sidebar
-	// section is showing; the menu gate counts them with every other dialog
-	// the frame draws. The Quick Launch palette mounts here for the same
-	// reason.
+	// The Apply Patch, Repository Settings, Statistics and Git LFS dialogs
+	// mount at the frame root so they live regardless of which page or
+	// sidebar section is showing; the menu gate counts them with every other
+	// dialog the frame draws. The Quick Launch palette mounts here for the
+	// same reason.
 	a.patchApplyDialog(c)
 	a.repoSettingsDialog(c)
 	a.statsDialog(c)
+	a.lfsDialog(c)
 	a.quickLaunchView(c)
 
 	// The dialog count is final once every dialog in the frame has mounted:
