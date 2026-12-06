@@ -187,6 +187,7 @@ func screenshotStates() []screenshotState {
 		{name: "update-available", setup: setupScreenshotUpdateAvailable, crop: screenshotCropRegion, region: image.Rect(369, 307, 831, 493)},
 		{name: "branch-track", setup: setupScreenshotBranchTrack, crop: screenshotCropRegion, region: image.Rect(0, 166, 232, 443)},
 		{name: "commit-box-options", setup: setupScreenshotCommitBoxOptions, crop: screenshotCropRegion, region: image.Rect(232, 415, 604, 580)},
+		{name: "squash-commits-dialog", setup: setupScreenshotSquashCommitsDialog, crop: screenshotCropRegion, region: image.Rect(339, 224, 861, 576)},
 	}
 }
 
