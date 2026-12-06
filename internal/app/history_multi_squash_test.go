@@ -589,7 +589,10 @@ func TestHistoryMultiSquashGuardCommitNotOnBranch(t *testing.T) {
 	repo.Checkout("main")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, sideHash}, "folded")
+	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, sideHash}, "folded")
+	if stopped {
+		t.Fatal("refused off-branch squash reported conflict stop")
+	}
 	if err == nil || !strings.Contains(err.Error(), "no longer on the current branch") {
 		t.Fatalf("guarded squash of an off-branch commit = %v, want a not-on-branch refusal", err)
 	}
@@ -619,7 +622,10 @@ func TestHistoryMultiSquashGuardNonAdjacentRefused(t *testing.T) {
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q4}, "folded")
+	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q4}, "folded")
+	if stopped {
+		t.Fatal("refused non-adjacent squash reported conflict stop")
+	}
 	if err == nil || !strings.Contains(err.Error(), "no longer adjacent") {
 		t.Fatalf("guarded squash of a non-adjacent pair = %v, want an adjacency refusal", err)
 	}
@@ -647,7 +653,10 @@ func TestHistoryMultiSquashGuardMergeInRange(t *testing.T) {
 
 	// The pair q2 + q three sandwiches the merge: the live range plan fails.
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q3}, "folded")
+	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q3}, "folded")
+	if stopped {
+		t.Fatal("refused merge-in-range squash reported conflict stop")
+	}
 	if err == nil || !strings.Contains(err.Error(), "merge commit") {
 		t.Fatalf("guarded squash across a merge = %v, want a merge refusal", err)
 	}

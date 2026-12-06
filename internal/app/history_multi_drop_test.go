@@ -1,9 +1,11 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -183,7 +185,10 @@ func TestHistoryMultiDropAllRefused(t *testing.T) {
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	err := multiRebaseWithGuard(live, "drop", head, "main", []string{c1, c2, c3}, "")
+	stopped, err := multiRebaseWithGuard(live, "drop", head, "main", []string{c1, c2, c3}, "")
+	if stopped {
+		t.Fatal("refused whole-branch drop reported conflict stop")
+	}
 	if err == nil || !strings.Contains(err.Error(), "cannot drop every commit of the branch") {
 		t.Fatalf("guarded drop of the whole branch = %v, want the drop-everything refusal", err)
 	}
@@ -192,9 +197,11 @@ func TestHistoryMultiDropAllRefused(t *testing.T) {
 }
 
 // Dropping a commit a later one depends on stops the rebase on the conflict:
-// the repository carries the rebase state with the backup ref already written,
-// the dialog stays open showing the stop as its error, and aborting through
-// the existing banner returns the branch to exactly what it was.
+// the dialog closes so the rebase banner takes over, the toast reports the
+// conflict stop with the backup ref (not the finished-rewrite copy), the
+// repository carries the rebase state with the backup ref already written, and
+// aborting through the existing banner returns the branch to exactly what it
+// was.
 func TestHistoryMultiDropConflictStopAndAbort(t *testing.T) {
 	repo := newGitRepo(t, "hmd-conflict")
 	repo.CommitFile("f.txt", "base\n", "base commit")
@@ -213,13 +220,21 @@ func TestHistoryMultiDropConflictStopAndAbort(t *testing.T) {
 	}
 	h.drain()
 
-	// The rebase stopped on the conflict: the state is the rebase's, the
-	// banner offers its recovery, and the backup ref already records the old
-	// HEAD.
-	if err := h.app.session.ActionErr(); err == nil {
-		t.Fatal("the conflict stop carried no error")
+	// The rebase stopped on the conflict: no error stays on the session, the
+	// dialog closes so the rebase banner takes over, and the toast reports the
+	// stop with the backup ref rather than the finished-rewrite copy.
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("conflict stop set an action error: %v", err)
 	}
-	assertMultiRefusal(t, h, "rebase banner")
+	assertMultiDialogClosed(t, h)
+	requireDialogClosed(t, h, "the drop confirmation")
+	wantToast := "Stopped on a conflict; " + multiBackupSentence("main", headBefore)
+	if !hasToastAccessNode(h.ui, wantToast) {
+		t.Fatalf("conflict-stop toast %q missing; texts=%q", wantToast, h.ui.Texts())
+	}
+	if hasToastAccessNode(h.ui, "Dropped 2 commits") {
+		t.Fatalf("conflict stop showed the finished-drop toast; texts=%q", h.ui.Texts())
+	}
 	st := h.app.session.Snapshot().Status
 	if st.State != "rebase" {
 		t.Fatalf("state after the conflict stop = %q, want rebase", st.State)
@@ -231,18 +246,9 @@ func TestHistoryMultiDropConflictStopAndAbort(t *testing.T) {
 		t.Fatalf("no conflict stages for f.txt: %q", out)
 	}
 	assertBackupRef(t, repo, "main", headBefore)
-	// The dialog stayed open with its draft: the rewrite is unfinished, not
-	// a success to close over.
-	if !hasExactText(h.ui, "Drop 2 Commits?") {
-		t.Fatalf("drop dialog closed over the conflict stop; texts=%q", h.ui.Texts())
-	}
 
 	// Aborting through the banner returns the branch to exactly what it was;
 	// the backup ref stays, as the record of the rewrite that ran.
-	if err := h.ui.Click("Cancel"); err != nil {
-		t.Fatalf("cancel the drop dialog: %v", err)
-	}
-	h.ui.Frame()
 	if err := h.ui.Click("Abort Operation"); err != nil {
 		t.Fatalf("click Abort Operation: %v", err)
 	}
@@ -262,4 +268,38 @@ func TestHistoryMultiDropConflictStopAndAbort(t *testing.T) {
 	}
 	assertQuickRepoUnchanged(t, repo, headBefore, "4")
 	assertBackupRef(t, repo, "main", headBefore)
+}
+
+// If reading the repository state after the rebase itself fails, the error is
+// returned to the session and the dialog stays open displaying it instead of
+// closing as a silent success.
+func TestHistoryMultiDropPostWriteStatusFailureKeepsDialogOpen(t *testing.T) {
+	repo := newGitRepo(t, "hmd-poststatus-err")
+	repo.CommitFile("base.txt", "base\n", "base commit")
+	q2 := repo.CommitFile("q2.txt", "q two\n", "q two")
+	q3 := repo.CommitFile("q3.txt", "q three\n", "q three")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiDrop(t, h, []string{q2, q3}, []string{"q two", "q three"})
+
+	var sawRebase atomic.Bool
+	installFailFirstExecutor(t, h, func(args []string) bool {
+		if slices.Contains(args, "rebase") {
+			sawRebase.Store(true)
+			return false
+		}
+		return sawRebase.Load() && isStatusCommand(args)
+	}, errors.New("injected post-write status failure"))
+
+	if err := h.ui.Click("Drop 2 Commits"); err != nil {
+		t.Fatalf("click Drop 2 Commits: %v", err)
+	}
+	h.drain()
+
+	assertMultiRefusal(t, h, "cannot read the repository state after the rebase")
+	if !hasExactText(h.ui, "Drop 2 Commits?") {
+		t.Fatalf("drop dialog closed on post-write status failure; texts=%q", h.ui.Texts())
+	}
+	cancelMultiDialog(t, h)
 }
