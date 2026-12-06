@@ -524,6 +524,7 @@ func (a *app) changesFileContextMenu(m *ui.Menu, f git.FileChange) {
 	}
 	a.changesExternalDiffMenuItem(m, f)
 	m.Separator()
+	a.changesIgnoreSubmenu(m, f)
 	// Stashing a file needs a commit to reset it to, and git cannot write
 	// any stash while the index has unmerged entries or against an ignored
 	// file it never touches.

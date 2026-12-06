@@ -79,9 +79,10 @@ func reflogRowLabel(selector, action, subject string) string {
 	return selector + ", " + action + ", " + subject
 }
 
-// The Reflog… menu item sits in the Repository menu right before Git LFS…
-// in the group after Custom Commands, carries no shortcut, is disabled
-// without a repository and enabled with one, and its click opens the dialog.
+// The Reflog… menu item sits in the Repository menu of the group after
+// Custom Commands, right before Add .gitignore Template… and Git LFS…,
+// carries no shortcut, is disabled without a repository and enabled with
+// one, and its click opens the dialog.
 func TestReflogMenuItemPositionAndEnablement(t *testing.T) {
 	repo := newGitRepo(t, "reflog-menu")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -121,8 +122,11 @@ func TestReflogMenuItemPositionAndEnablement(t *testing.T) {
 	items := repoMenu.Submenu
 	for i, item := range items {
 		if item.ID == menuIDLFS {
-			if i == 0 || items[i-1].ID != menuIDReflog {
-				t.Errorf("the item before Git LFS… = %q, want Reflog…", items[i-1].ID)
+			if i == 0 || items[i-1].ID != menuIDGitignoreTemplate {
+				t.Errorf("the item before Git LFS… = %q, want Add .gitignore Template…", items[i-1].ID)
+			}
+			if i < 2 || items[i-2].ID != menuIDReflog {
+				t.Errorf("the item before Add .gitignore Template… = %q, want Reflog…", items[i-2].ID)
 			}
 		}
 	}
