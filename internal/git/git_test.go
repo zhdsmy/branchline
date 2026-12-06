@@ -867,7 +867,7 @@ func main() {
 }
 `
 	buildTestLFSHelper(t, bin, program)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", lfsTestPATH(bin))
 	t.Setenv("LFS_ARGS", filepath.Join(dir, "lfs-args"))
 	t.Setenv("LFS_ATTR", filepath.Join(dir, ".gitattributes"))
 	gitcmd := func(args ...string) {
@@ -886,7 +886,7 @@ func main() {
 	}
 	gitcmd("add", "a.txt")
 	gitcmd("commit", "-q", "-m", "base")
-	r := New(&LocalExecutor{Dir: dir})
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 	if err := r.LFSTrack(""); err == nil {
 		t.Fatal("an empty pattern was tracked")
 	}
@@ -929,7 +929,7 @@ func main() {
 }
 `
 	buildTestLFSHelper(t, bin, program)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", lfsTestPATH(bin))
 	argsFile := filepath.Join(dir, "lfs-args")
 	t.Setenv("LFS_ARGS", argsFile)
 	gitcmd := func(args ...string) {
@@ -948,7 +948,7 @@ func main() {
 	}
 	gitcmd("add", "a.txt")
 	gitcmd("commit", "-q", "-m", "base")
-	r := New(&LocalExecutor{Dir: dir})
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 	if err := r.LFSFetch("origin"); err != nil {
 		t.Fatal(err)
 	}
@@ -984,7 +984,7 @@ func main() {
 }
 `
 	buildTestLFSHelper(t, bin, program)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", lfsTestPATH(bin))
 	argsFile := filepath.Join(dir, "lfs-args")
 	t.Setenv("LFS_ARGS", argsFile)
 	gitcmd := func(args ...string) {
@@ -1003,7 +1003,7 @@ func main() {
 	}
 	gitcmd("add", "a.txt")
 	gitcmd("commit", "-q", "-m", "base")
-	r := New(&LocalExecutor{Dir: dir})
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 	if err := r.LFSPull("upstream"); err != nil {
 		t.Fatal(err)
 	}
@@ -1039,7 +1039,7 @@ func main() {
 }
 `
 	buildTestLFSHelper(t, bin, program)
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PATH", lfsTestPATH(bin))
 	argsFile := filepath.Join(dir, "lfs-args")
 	t.Setenv("LFS_ARGS", argsFile)
 	gitcmd := func(args ...string) {
@@ -1058,7 +1058,7 @@ func main() {
 	}
 	gitcmd("add", "a.txt")
 	gitcmd("commit", "-q", "-m", "base")
-	r := New(&LocalExecutor{Dir: dir})
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
 	if err := r.LFSLock("", false, false); err == nil {
 		t.Fatal("an empty path was locked")
 	}
