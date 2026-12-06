@@ -18,12 +18,12 @@ import (
 // that moves during the read re-triggers after it lands, so the list never
 // settles a commit behind.
 type commitBoxRecentsState struct {
-	repoGen   uint64
-	head      string
-	answered  bool
-	reading   bool
-	readHead  string
-	messages  []string
+	repoGen  uint64
+	head     string
+	answered bool
+	reading  bool
+	readHead string
+	messages []string
 }
 
 const commitBoxRecentsScope = "commit-box-recents"
