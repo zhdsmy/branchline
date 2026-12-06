@@ -62,6 +62,16 @@ type changesState struct {
 	signKeysNoGPG   bool
 	signKeysErr     string
 
+	// skipHooks is the one-shot Skip Hooks choice of the Options menu: it
+	// applies --no-verify to the next commit only, clearing itself when
+	// that commit succeeds and staying on when it fails so a retry keeps
+	// it. pendingPush marks a successful commit whose Push After Commit
+	// preference asks for the quick push behind it; the push must wait for
+	// the post-commit reload, because the snapshot a pre-flight reads in
+	// the completion callback still predates the commit.
+	skipHooks   bool
+	pendingPush bool
+
 	diff diffPanel
 
 	// filter is the raw text of the filter box above the file list. The
@@ -308,6 +318,8 @@ func (a *app) resetChangesForRepo() {
 	s.signKeys = nil
 	s.signKeysNoGPG = false
 	s.signKeysErr = ""
+	s.skipHooks = false
+	s.pendingPush = false
 	if a.store != nil {
 		if meta, ok := a.store.Get(a.session.Meta().ID); ok {
 			s.signKey = meta.Local.GPGKey
@@ -606,6 +618,7 @@ func (a *app) changesPage(c *ui.Context) {
 	s := &a.changesView
 	s.ensureDefaults()
 	a.syncChangesRepoState()
+	a.syncCommitBoxRecents()
 	if s.selected {
 		if st := a.session.Snapshot().Status; a.session.Loaded() && !a.session.Busy() {
 			cache := s.listCache.lookup(st)
@@ -1273,6 +1286,9 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 				}
 			}
 			ui.Spacer(c)
+			ui.MenuButton(c, "Options", func(m *ui.Menu) {
+				a.commitBoxOptionsMenu(m)
+			}).Label("Commit Options").FontSize(11).Padding(2, 6).Shrink(0).Disabled(a.session.Busy())
 			if ui.PrimaryButton(c.Key("commit-button"), "Commit").Label("Commit").Tooltip("⌘↩").Shrink(0).Disabled(!a.canCommitChanges()).Clicked() {
 				a.commitChanges()
 			}
