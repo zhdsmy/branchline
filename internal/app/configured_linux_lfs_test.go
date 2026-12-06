@@ -12,6 +12,8 @@ package app
 import (
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/git"
 )
 
 func TestConfiguredLinuxLFSDialog(t *testing.T) {
@@ -87,6 +89,74 @@ func TestConfiguredLinuxLFSDialog(t *testing.T) {
 	h.drain()
 	if !lfsAccessHas(h, "data.dat") {
 		t.Errorf("the preview does not list data.dat; texts=%q", h.ui.Texts())
+	}
+
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// The files section of the dialog against the server's real git-lfs: after
+// the setup and a track, a committed .bin file lists as Downloaded — the
+// object is local because the commit's clean filter wrote it — and the
+// lock server the container does not have degrades to the unavailable
+// note, whichever git-lfs 2.9 or 3.x the image carries. The commit runs
+// through the shell of the server, not RunGit, because the clean filter of
+// the track lives in the container's global configuration and RunGit
+// points GIT_CONFIG_GLOBAL at /dev/null. The cleanup restores the
+// uninitialized global state exactly as TestConfiguredLinuxLFSDialog does.
+func TestConfiguredLinuxLFSFiles(t *testing.T) {
+	repo, srv := configuredLinuxRepo(t)
+
+	srv.RunGit(t, repo.Path, "config", "--unset", "core.hooksPath")
+
+	srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	t.Cleanup(func() {
+		srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	})
+
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+
+	openLFSThroughMenu(t, h)
+	h.drain()
+
+	clickLFSButton(t, h, "Set Up Git LFS")
+	h.drain()
+	if !lfsStateOf(h).initialized {
+		t.Fatalf("the setup did not initialize the repository; texts=%q", h.ui.Texts())
+	}
+
+	typeInLFSField(t, h, "Pattern to Track", "*.bin")
+	clickLFSButton(t, h, "Track Pattern")
+	h.drain()
+
+	// The commit's clean filter turns data.bin into a pointer and stores
+	// the object in the repository's LFS cache, so the file lists as
+	// downloaded. The shell of the server reads the global configuration
+	// the setup wrote; RunGit's /dev/null global would bypass the filter.
+	srv.WriteFile(t, repo.Path, "data.bin", []byte("binary-data\n"))
+	srv.RunShell(t, "cd "+git.ShellQuote(repo.Path)+" && git add .gitattributes data.bin && git commit -q -m 'add lfs binary'")
+
+	clickLFSShowFiles(t, h)
+	h.drain()
+
+	if !lfsAccessHas(h, "data.bin, Downloaded") {
+		t.Errorf("the committed file does not list as downloaded; texts=%q", h.ui.Texts())
+	}
+	if lfsAccessHas(h, "data.bin, Pointer only") {
+		t.Error("the committed file lists as pointer only although its object is local")
+	}
+	unavailable := false
+	for _, txt := range h.ui.Texts() {
+		if strings.HasPrefix(txt, "Locks are unavailable:") {
+			unavailable = true
+		}
+	}
+	if !unavailable {
+		t.Errorf("the locks-unavailable note is missing for a server without lock support; texts=%q", h.ui.Texts())
 	}
 
 	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
