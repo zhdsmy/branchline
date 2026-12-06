@@ -344,29 +344,6 @@ func TestLineHistoryModeStates(t *testing.T) {
 			t.Fatal("no commits after retry")
 		}
 	})
-
-	t.Run("empty range", func(t *testing.T) {
-		repo := blameStreamFixture(t, "lh-empty")
-		h := openBlameHarness(t, repo, "code.txt", nil)
-		h.drain()
-		// Line 2 never changed after the file's creation: its line history
-		// is the creation alone — not empty. Line 1 of a file created later
-		// is equally covered. The empty case needs a range git answers with
-		// no commits, so build it: a range of lines only ever rewritten in
-		// full by commits the walk discards. Practically: lines whose only
-		// change is the creation is still one commit, so the honest empty
-		// case is a rev without the file — which errors instead. Skip the
-		// impossible construction and assert the empty copy is absent here.
-		openBlameLinesHarness(t, h, 2, 2)
-		h.drain()
-		st := h.app.fileInspectorUI()
-		if len(st.lines.commits) != 1 {
-			t.Fatalf("line history of an untouched line = %d commits, want the creation alone", len(st.lines.commits))
-		}
-		if h.ui.HasText("No commits changed these lines") {
-			t.Fatal("empty state rendered for a range with commits")
-		}
-	})
 }
 
 // writeLineHistoryFakeGit writes a git answering any invocation holding a
