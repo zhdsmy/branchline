@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/update"
@@ -40,6 +41,18 @@ type updateCheckState struct {
 	url     string
 	pre     bool
 	err     string
+
+	// The automatic prompt waiting for every other dialog to close: its
+	// version, pre-release flag and download page, captured at the check's
+	// completion. Empty means nothing waits.
+	pendingVersion   string
+	pendingURL       string
+	pendingPre       bool
+	pendingAvailable bool
+
+	// runOnMain hands the production timers' beats to the UI thread: nil in
+	// tests, which call updateCheckTick directly.
+	runOnMain func(func())
 }
 
 // updateCheckStateOf returns the app's update check state, creating it on
@@ -151,12 +164,97 @@ func (a *app) finishUpdateCheck(gen uint64, res *update.Release, err error) {
 	a.redraw()
 }
 
-// finishAutomaticCheck is the automatic check's share of one completion;
-// the manual dialog never asked for it. Item 4 starts no automatic checks,
-// so this is where the scheduling of the next step lands.
+// finishAutomaticCheck is the automatic check's share of one completion —
+// the manual dialog never asked for it. Failure and up-to-date are silent;
+// a newer version waits in pendingVersion for the frame to prompt with,
+// unless the prompt already announced exactly it: one version interrupts
+// the user at most once.
 func (a *app) finishAutomaticCheck(res *update.Release, err error) {
-	// Filled in with the automatic check: silence for errors and the
-	// up-to-date, the deferred prompt for a newer version not announced yet.
+	if err != nil || res == nil {
+		return
+	}
+	version := res.Version.String()
+	if a.store != nil {
+		if _, notified := a.store.UpdateCheck(); notified == version {
+			return
+		}
+	}
+	st := updateCheckStateOf(a)
+	st.pendingVersion = version
+	st.pendingURL = res.URL
+	st.pendingPre = res.Prerelease
+	st.pendingAvailable = true
+}
+
+// updateCheckDue is the scheduling rule of the automatic check, a pure
+// decision over exactly its three inputs: the moment, when the last check
+// completed — the zero time meaning never — and whether the user switched
+// the automatic check off. Disabled never checks; never-checked checks at
+// once; afterwards a check is due once twenty-four hours passed since the
+// last one, so a check by hand counts toward the same daily budget.
+func updateCheckDue(now, last time.Time, disabled bool) bool {
+	if disabled {
+		return false
+	}
+	if last.IsZero() {
+		return true
+	}
+	return !now.Before(last.Add(24 * time.Hour))
+}
+
+// updateCheckTick is one beat of the automatic check's schedule, run on the
+// UI thread: the production timers hand it one after startup and one a
+// minute, tests drive it directly. The setting is re-read every time, so
+// switching automatic checking off stops the next due check without
+// restarting anything. At most one check is ever in flight.
+func updateCheckTick(a *app) {
+	if a.store == nil {
+		return
+	}
+	checkedAt, _ := a.store.UpdateCheck()
+	if !updateCheckDue(a.updateNow(), checkedAt, a.store.Settings().DisableUpdateCheck) {
+		return
+	}
+	a.startUpdateCheck()
+}
+
+// startUpdateChecks wires the automatic check into a run of the
+// application: one beat about ten seconds after startup so the first check
+// does not race the window opening, then one a minute. Each beat only hands
+// updateCheckTick to the UI thread through the state's run-on-main handoff
+// and draws nothing — a beat that starts no check costs no frame. Tests
+// build their apps through newApp instead, where none of this starts, and
+// drive updateCheckTick directly.
+func startUpdateChecks(a *app) {
+	st := updateCheckStateOf(a)
+	st.runOnMain = mygo.RunOnMain
+	done := make(chan struct{})
+	mygo.App.OnQuit(func() { close(done) })
+	beat := func() {
+		if st.runOnMain != nil {
+			st.runOnMain(func() { updateCheckTick(a) })
+		}
+	}
+	go func() {
+		startup := time.NewTimer(10 * time.Second)
+		defer startup.Stop()
+		select {
+		case <-startup.C:
+			beat()
+		case <-done:
+			return
+		}
+		ticker := time.NewTicker(time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				beat()
+			}
+		}
+	}()
 }
 
 // checkForUpdatesManual is the menu item's action: the dialog opens in its
@@ -195,13 +293,35 @@ func (a *app) closeUpdateDialog() {
 }
 
 // updateCheckDialog mounts the Check for Updates dialog at the frame root,
-// beside the other frame-mounted dialogs. One dialog serves every state:
-// checking first, then the result in place. The buttons follow the state —
-// Cancel alone while checking, Later and Open Download Page for a newer
-// version, a single OK for the other outcomes.
+// last of the frame's dialogs. One dialog serves every state: checking
+// first, then the result in place. The buttons follow the state — Cancel
+// alone while checking, Later and Open Download Page for a newer version, a
+// single OK for the other outcomes.
+//
+// The frame is also where the automatic prompt appears: the completion only
+// records the version as pending, and the first frame that drew no dialog
+// before this point — no other dialog of the window, no dialog of the
+// update check itself — turns the pending version into the open dialog and
+// records it as announced in the same step, so one version interrupts at
+// most once even if the app quits with the prompt still showing.
 func (a *app) updateCheckDialog(c *ui.Context) {
 	p := a.pal
 	st := updateCheckStateOf(a)
+	if st.pendingAvailable && !st.open && framedDialogs == 0 && a.store != nil {
+		st.pendingAvailable = false
+		st.open = true
+		st.kind = updateDialogAvailable
+		st.version = st.pendingVersion
+		st.url = st.pendingURL
+		st.pre = st.pendingPre
+		st.err = ""
+		st.pendingVersion = ""
+		st.pendingURL = ""
+		st.pendingPre = false
+		if st.version != "" {
+			_ = a.store.SetUpdateNotified(st.version)
+		}
+	}
 	if !st.open {
 		return
 	}

@@ -387,6 +387,7 @@ func Run() error {
 		a.menubarAppFn = func() *app { return mainApp }
 		mygo.App.OnQuit(a.closeSyncUI)
 		a.loadGitHubToken()
+		startUpdateChecks(a)
 		startAutoRefresh(a)
 		a.openStartupRepo()
 		// Links that arrived before the app existed — the one it may have
