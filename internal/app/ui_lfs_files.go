@@ -211,16 +211,83 @@ func (a *app) lfsFileRowView(c *ui.Context, p palette, st *lfsUIState, row lfsFi
 
 // lfsFileRowButton is the lock button of one row: Lock while nothing holds
 // the path, Unlock while a lock does — Force Unlock once the plain unlock
-// of the row has failed. A write in flight disables every row's button.
+// of the row has failed, arming the in-dialog confirmation. A write in
+// flight disables every row's button.
 func (a *app) lfsFileRowButton(c *ui.Context, st *lfsUIState, row lfsFileRow, busy bool) {
 	switch {
 	case !row.locked:
-		ui.Button(c.Key("lfs-lock-"+row.path), "Lock").Label("Lock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy)
+		if ui.Button(c.Key("lfs-lock-"+row.path), "Lock").Label("Lock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy).Clicked() && !busy {
+			a.submitLFSLock(row.path, false)
+		}
 	case st.forceEligible[row.path]:
-		ui.Button(c.Key("lfs-force-"+row.path), "Force Unlock…").Label("Force Unlock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy)
+		if ui.Button(c.Key("lfs-force-"+row.path), "Force Unlock…").Label("Force Unlock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy).Clicked() && !busy {
+			st.forceConfirm = &lfsForceConfirm{path: row.path, owner: row.owner}
+		}
 	default:
-		ui.Button(c.Key("lfs-unlock-"+row.path), "Unlock").Label("Unlock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy)
+		if ui.Button(c.Key("lfs-unlock-"+row.path), "Unlock").Label("Unlock "+row.path).FontSize(11).Padding(2, 6).Disabled(busy).Clicked() && !busy {
+			a.submitLFSLock(row.path, true)
+		}
 	}
+}
+
+// submitLFSLock runs git lfs lock or unlock for the row's path through the
+// session's write path — the plain forms, never with --force — the toast
+// naming the finish and a re-read redrawing the rows. A refused unlock
+// arms the row's Force Unlock button instead: the lock is likely someone
+// else's, and only the confirmed force form removes it.
+func (a *app) submitLFSLock(path string, unlock bool) {
+	st := lfsUI(a)
+	if !st.open || a.session.Busy() {
+		return
+	}
+	label := "Lock Git LFS File"
+	if unlock {
+		label = "Unlock Git LFS File"
+	}
+	a.session.doThen(label, func(repo *git.Repo) error {
+		return repo.LFSLock(path, unlock, false)
+	}, func(err error) {
+		cur := lfsUI(a)
+		if err != nil {
+			// The failure shows as the ordinary write error; the arming is
+			// the unlock's alone, a failed lock having nothing to force.
+			if unlock && cur.open {
+				if cur.forceEligible == nil {
+					cur.forceEligible = map[string]bool{}
+				}
+				cur.forceEligible[path] = true
+			}
+			return
+		}
+		if unlock {
+			a.toast = "Unlocked " + path
+		} else {
+			a.toast = "Locked " + path
+		}
+		a.lfsFilesReReadAfterWrite()
+	})
+}
+
+// submitLFSForceUnlock runs the confirmed force unlock through the
+// session's write path: git lfs unlock --force, removing even a lock the
+// server holds for someone else. The toast names the finish and a re-read
+// redraws the rows.
+func (a *app) submitLFSForceUnlock() {
+	st := lfsUI(a)
+	if !st.open || st.forceConfirm == nil || a.session.Busy() {
+		return
+	}
+	path := st.forceConfirm.path
+	st.forceConfirm = nil
+	a.session.doThen("Force Unlock Git LFS File", func(repo *git.Repo) error {
+		return repo.LFSLock(path, true, true)
+	}, func(err error) {
+		if err != nil {
+			return
+		}
+		a.toast = "Unlocked " + path
+		a.lfsFilesReReadAfterWrite()
+	})
 }
 
 // lfsFilesReReadAfterWrite restarts the files read when the listing was

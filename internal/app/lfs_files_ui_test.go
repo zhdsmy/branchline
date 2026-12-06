@@ -613,3 +613,243 @@ func TestLFSFilesLoopbackSSH(t *testing.T) {
 		t.Errorf("the locked toast is missing; texts=%q", h.ui.Texts())
 	}
 }
+
+// A plain unlock the server refuses arms the row's Force Unlock button
+// instead of re-reading: the failure shows as the ordinary write error,
+// nothing of the listing reloads, and the next successful re-read — here
+// the one a finished pull starts — reverts the row to its plain Unlock.
+func TestLFSFilesUnlockFailureArmsForceUnlock(t *testing.T) {
+	h, log := lfsFilesHarness(t, "lfs-files-arm-force")
+	lfsFilesStateWrite(t, "lock.fail", "x")
+
+	clickLFSShowFiles(t, h)
+	h.drain()
+
+	clickLFSButton(t, h, "Unlock assets/downloaded.bin")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err == nil {
+		t.Error("the refused unlock left no write error")
+	}
+	if n := lfsInvocationCount(t, log, "ls-files"); n != 1 {
+		t.Errorf("ls-files ran %d times, want 1: a failed unlock re-reads nothing", n)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/downloaded.bin"); !ok {
+		t.Fatalf("the Force Unlock button is missing after the refusal; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); ok {
+		t.Error("the plain Unlock button survives its refusal")
+	}
+	// Only the failed row arms: the other locked rows — none here — and the
+	// unlocked rows keep their buttons.
+	if btn := lfsButton(t, h, "Lock assets/plain.bin"); btn.Disabled {
+		t.Error("an unrelated row's Lock button changed after the refusal")
+	}
+
+	// A finished pull re-reads the listing, and the re-read reverts the
+	// armed row to its plain Unlock.
+	clickLFSButton(t, h, "Pull Git LFS Objects")
+	h.drain()
+	if n := lfsInvocationCount(t, log, "ls-files"); n != 2 {
+		t.Fatalf("ls-files ran %d times, want 2 after the pull's re-read", n)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); !ok {
+		t.Error("the re-read did not restore the plain Unlock button")
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Force Unlock assets/downloaded.bin"); ok {
+		t.Error("the Force Unlock button survives the re-read")
+	}
+}
+
+// clickLFSForceUnlock clicks the armed row's Force Unlock button, requiring
+// the confirmation open with its warning.
+func clickLFSForceUnlock(t *testing.T, h *testHarness, label string) {
+	t.Helper()
+	clickLFSButton(t, h, label)
+	if lfsStateOf(h).forceConfirm == nil {
+		t.Fatalf("the force-unlock confirmation did not open; texts=%q", h.ui.Texts())
+	}
+}
+
+// The force-unlock confirmation mirrors the prune one: the body is the
+// warning alone, the destructive Confirm Force Unlock never holds focus and
+// paints the danger fill, focus sits on Cancel, Enter, Space and Escape
+// cancel back into the dialog without running — a second Escape closing
+// it — and only clicking Confirm Force Unlock runs git lfs unlock --force.
+func TestLFSFilesForceUnlockConfirmation(t *testing.T) {
+	h, log := lfsFilesHarness(t, "lfs-files-force")
+	lfsFilesStateWrite(t, "lock.fail", "x")
+
+	clickLFSShowFiles(t, h)
+	h.drain()
+	clickLFSButton(t, h, "Unlock assets/downloaded.bin")
+	h.drain()
+
+	warning := "Force unlocking removes Ada's lock on assets/downloaded.bin. If they are still editing the file, their changes may conflict with yours."
+	clickLFSForceUnlock(t, h, "Force Unlock assets/downloaded.bin")
+	if !h.ui.HasText(warning) {
+		t.Errorf("the force-unlock warning is missing; texts=%q", h.ui.Texts())
+	}
+	// While confirming, the body shows only the warning: the sections and
+	// the rows are gone.
+	for _, hidden := range []string{"Tracked Patterns", "Objects", "Files"} {
+		if h.ui.HasText(hidden) {
+			t.Errorf("%q still shows during the force-unlock confirmation; texts=%q", hidden, h.ui.Texts())
+		}
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); ok {
+		t.Error("a row button survives the confirmation swap")
+	}
+	base := lfsLogCount(t, log)
+	assertDestructiveFill(t, h.ui, "Confirm Force Unlock")
+	if btn := lfsButton(t, h, "Confirm Force Unlock"); btn.Focused {
+		t.Fatal("the destructive Confirm Force Unlock button holds focus at open")
+	}
+	requireCancelFocused(t, h)
+
+	// Enter is the focused Cancel: back to the dialog, nothing ran.
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	if lfsStateOf(h).forceConfirm != nil {
+		t.Fatal("Enter did not cancel the force-unlock confirmation")
+	}
+	if !lfsStateOf(h).open {
+		t.Fatal("canceling the confirmation closed the whole dialog")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Enter ran %d invocation(s)", got-base)
+	}
+	if h.ui.HasText(warning) {
+		t.Error("the warning survived canceling the confirmation")
+	}
+
+	// Space cancels the same way; the row is still armed.
+	clickLFSForceUnlock(t, h, "Force Unlock assets/downloaded.bin")
+	requireCancelFocused(t, h)
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	if lfsStateOf(h).forceConfirm != nil {
+		t.Fatal("Space did not cancel the force-unlock confirmation")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Space ran %d invocation(s)", got-base)
+	}
+
+	// Escape cancels the confirmation alone; a second Escape closes the
+	// dialog.
+	clickLFSForceUnlock(t, h, "Force Unlock assets/downloaded.bin")
+	requireCancelFocused(t, h)
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if lfsStateOf(h).forceConfirm != nil {
+		t.Fatal("Escape did not cancel the force-unlock confirmation")
+	}
+	if !lfsStateOf(h).open {
+		t.Fatal("Escape closed the whole dialog instead of returning to it")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Escape ran %d invocation(s)", got-base)
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+
+	// Reopen and re-arm: closing the dialog discarded everything.
+	openLFSThroughMenu(t, h)
+	h.drain()
+	clickLFSShowFiles(t, h)
+	h.drain()
+	clickLFSButton(t, h, "Unlock assets/downloaded.bin")
+	h.drain()
+
+	// The destructive confirm runs git lfs unlock --force -- <path>.
+	clickLFSForceUnlock(t, h, "Force Unlock assets/downloaded.bin")
+	assertDestructiveFill(t, h.ui, "Confirm Force Unlock")
+	requireCancelFocused(t, h)
+	readsBefore := lfsInvocationCount(t, log, "ls-files")
+	clickLFSButton(t, h, "Confirm Force Unlock")
+	h.drain()
+
+	forceSeen := false
+	for _, args := range lfsInvocations(t, log) {
+		if len(args) > 0 && args[0] == "unlock" {
+			if equalArgs(args, []string{"unlock", "--force", "--", "assets/downloaded.bin"}) {
+				forceSeen = true
+			}
+		}
+	}
+	if !forceSeen {
+		t.Fatalf("no [unlock --force -- assets/downloaded.bin] invocation recorded: %v", lfsInvocations(t, log))
+	}
+	if lfsStateOf(h).forceConfirm != nil {
+		t.Error("the confirmation survived the confirmed force unlock")
+	}
+	if !h.ui.HasText("Unlocked assets/downloaded.bin") {
+		t.Errorf("the unlocked toast is missing; texts=%q", h.ui.Texts())
+	}
+	if n := lfsInvocationCount(t, log, "ls-files"); n != readsBefore+1 {
+		t.Errorf("ls-files ran %d times, want %d: exactly one re-read after the force unlock", n, readsBefore+1)
+	}
+	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// A lock the server reports without an owner still locks the file: the row
+// says Locked without a name, the plain unlock offers and arms the same
+// way, and the confirmation's warning speaks of the lock instead of an
+// owner.
+func TestLFSFilesForceUnlockUnknownOwner(t *testing.T) {
+	repo := newGitRepo(t, "lfs-files-force-ownerless")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, _ := openLFSHarness(t, repo, true)
+	lfsFilesStateWrite(t, "ls-files.txt", "aaaa1111 * assets/downloaded.bin\n")
+	lfsFilesStateWrite(t, "locks.json", `[{"path":"assets/downloaded.bin","owner":{"name":""},"id":"42"}]`)
+	lfsFilesStateWrite(t, "lock.fail", "x")
+
+	clickLFSShowFiles(t, h)
+	h.drain()
+	if !lfsAccessHas(h, "assets/downloaded.bin, Downloaded, Locked") {
+		t.Fatalf("the ownerless locked row is missing; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); !ok {
+		t.Fatal("an ownerless lock offers no Unlock button")
+	}
+	clickLFSButton(t, h, "Unlock assets/downloaded.bin")
+	h.drain()
+	clickLFSForceUnlock(t, h, "Force Unlock assets/downloaded.bin")
+	warning := "Force unlocking removes the lock on assets/downloaded.bin. If they are still editing the file, their changes may conflict with yours."
+	if !h.ui.HasText(warning) {
+		t.Errorf("the ownerless warning is missing; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("removes 's lock") {
+		t.Error("an empty owner name leaked into the warning")
+	}
+}
+
+// Switching repositories while the files read is in flight cancels it,
+// closes the dialog, and drops the late completion.
+func TestLFSFilesRepoSwitchCancelsRead(t *testing.T) {
+	repoB := newGitRepo(t, "lfs-files-switch-b")
+	repoB.CommitFile("b.txt", "b\n", "repo b initial")
+	h, _ := lfsFilesHarness(t, "lfs-files-switch-a")
+	stale := installLFSStaleFilesExecutor(t, h)
+
+	clickLFSShowFiles(t, h)
+	select {
+	case <-stale.entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the files read never reached ls-files")
+	}
+
+	h.openRepo(repoB.StoreRepo())
+	select {
+	case <-stale.canceled:
+	case <-time.After(10 * time.Second):
+		t.Fatal("switching repositories did not cancel the files read in flight")
+	}
+	h.drain()
+	if lfsStateOf(h).open {
+		t.Fatal("the dialog remained open after switching repositories")
+	}
+	if len(lfsStateOf(h).files) != 0 {
+		t.Error("the late completion of the old repository landed in the new one's state")
+	}
+}

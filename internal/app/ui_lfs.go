@@ -331,6 +331,9 @@ func (a *app) submitLFSPull() {
 	}, func(err error) {
 		if err == nil {
 			a.toast = "Git LFS pull finished"
+			// A pull downloads the objects of the checkout: the rows of the
+			// files listing can turn downloaded, so it re-reads.
+			a.lfsFilesReReadAfterWrite()
 		}
 	})
 }
@@ -366,14 +369,22 @@ func (a *app) lfsDialog(c *ui.Context) {
 	}
 	busy := a.session.Busy()
 
-	// The footer has the single Close button, except while the prune
-	// confirmation shows: then Cancel and the destructive Confirm Prune,
-	// the cancel autofocused and Enter never arming the prune.
+	// The footer has the single Close button, except while one of the two
+	// confirmations shows: then Cancel and the destructive confirm, the
+	// cancel autofocused and Enter never arming the operation. The prune
+	// and the force unlock never confirm at once — arming either needs the
+	// ordinary body showing.
 	cancel := dialogAction{key: "lfs-close", text: "Close", label: "Close"}
 	primary := dialogAction{}
+	confirming := false
 	if st.pruneConfirming {
+		confirming = true
 		cancel = dialogAction{key: "lfs-prune-cancel", text: "Cancel", label: "Cancel"}
 		primary = dialogAction{key: "lfs-prune-confirm", text: "Prune", label: "Confirm Prune", destructive: true, disabled: busy}
+	} else if st.forceConfirm != nil {
+		confirming = true
+		cancel = dialogAction{key: "lfs-force-cancel", text: "Cancel", label: "Cancel"}
+		primary = dialogAction{key: "lfs-force-confirm", text: "Force Unlock", label: "Confirm Force Unlock", destructive: true, disabled: busy}
 	}
 
 	enterClose := false
@@ -385,30 +396,44 @@ func (a *app) lfsDialog(c *ui.Context) {
 			ui.Text(c, "Prune deletes local copies of Git LFS objects that recent commits no longer need. Git LFS keeps objects that have not been pushed.").FontSize(12).FontWeight(600).TextColor(p.text).MaxWidth(444)
 			return
 		}
+		if st.forceConfirm != nil {
+			// The force-unlock confirmation is the same shape: the warning
+			// alone for a body, naming whose lock the force removes.
+			ui.Text(c, lfsUnlockForceWarning(st.forceConfirm.path, st.forceConfirm.owner)).FontSize(12).FontWeight(600).TextColor(p.text).MaxWidth(444)
+			return
+		}
 		if c.Shortcut(0, ui.KeyEnter) {
 			// Enter closes: the dialog has one button, so the frame
 			// registers no shortcut of its own — except the inputs take
-			// Enter first. The prune confirmation registers none either:
-			// its primary is destructive.
+			// Enter first. The confirmations register none either:
+			// their primary is destructive.
 			enterClose = true
 		}
 		a.lfsDialogBody(c, p, st, busy)
 	}, cancel, primary)
 	if confirmed {
-		a.submitLFSPrune()
+		if st.forceConfirm != nil {
+			a.submitLFSForceUnlock()
+		} else {
+			a.submitLFSPrune()
+		}
 	} else if cancelled {
-		if st.pruneConfirming {
+		switch {
+		case st.pruneConfirming:
 			// Cancel answers the confirmation alone: back to the dialog,
 			// nothing ran.
 			st.pruneConfirming = false
-		} else {
+		case st.forceConfirm != nil:
+			st.forceConfirm = nil
+		default:
 			a.closeLFSDialog()
 		}
-	} else if dismissed && st.pruneConfirming {
-		// Escape or clicking outside answers the prune confirmation alone,
+	} else if dismissed && confirming {
+		// Escape or clicking outside answers the confirmation alone,
 		// matching Cancel and keeping the dialog and its draft open; a
 		// second Escape closes the dialog.
 		st.pruneConfirming = false
+		st.forceConfirm = nil
 		st.open = true
 	} else if enterClose || !st.open {
 		a.closeLFSDialog()
