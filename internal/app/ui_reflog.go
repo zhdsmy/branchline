@@ -227,7 +227,10 @@ func (a *app) reflogList(c *ui.Context, p palette, st *reflogUIState) {
 // with, the short hash of the commit HEAD moved to, the entry's action and
 // time, and the commit's subject. Text colors follow the row's emphasis,
 // exactly as the history rows' do: white on the accent fill of a chosen
-// row in the focused list, the ordinary colors otherwise.
+// row in the focused list, the ordinary colors otherwise. The right-click
+// menu acts on the entry the row names — captured here by value, never
+// read back from the selection — because a right-click does not choose
+// the row.
 func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
 	c := row.Context
 	metaColor := p.muted
@@ -248,5 +251,37 @@ func (a *app) reflogEntryRow(row ui.ListRow, p palette, e git.ReflogEntry) {
 			ui.Text(c, e.Action).FontSize(12).TextColor(textColor).SingleLine().Ellipsis("…").Width(196).Shrink(0)
 			ui.Text(c, historyRelDate(e.Time)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(84).Shrink(0)
 			ui.Text(c, e.Commit.Subject).FontSize(12).TextColor(textColor).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+		}).
+		ContextMenu(func(m *ui.Menu) {
+			a.reflogEntryMenu(m, e)
 		})
+}
+
+// reflogEntryMenu is the context menu of one entry's row: the recovery
+// actions of the entry's commit, then the copy items every commit menu
+// carries. New Branch… and Checkout Commit… end the dialog before opening
+// theirs: both are modals of the same window, and the Reflog dialog must
+// not stay beneath the dialog the choice opens.
+//
+// New Branch… starts at the entry's full commit hash — the source
+// reference the write re-reads is the hash itself, so the branch lands on
+// the commit even as the reflog moves; the selector HEAD@{n} shifts with
+// every new entry and is never it. Checkout Commit… carries the disabled
+// rules of the commit context menu's item exactly: no checkout while a
+// write or an operation is in flight, and none to the commit HEAD already
+// is detached at.
+func (a *app) reflogEntryMenu(m *ui.Menu, e git.ReflogEntry) {
+	snap := a.session.Snapshot()
+	branchDisabled := a.session.Busy() || e.Commit.Hash == ""
+	if m.Item("New Branch…").Disabled(branchDisabled).Chosen() {
+		a.closeReflogDialog()
+		a.openBranchCreateDialog(e.Commit.Hash, e.Commit.Short(), e.Commit.Hash)
+	}
+	detachedThere := snap.Status.Branch == "" && snap.Status.Head == e.Commit.Hash
+	checkoutDisabled := a.session.Busy() || snap.Status.State != "" || detachedThere
+	if m.Item("Checkout Commit…").Disabled(checkoutDisabled).Chosen() {
+		a.closeReflogDialog()
+		a.openCheckoutModal(e.Commit)
+	}
+	a.copyCommitMenuItems(m, e.Commit)
 }
