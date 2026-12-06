@@ -582,7 +582,7 @@ func (a *app) commitChanges() {
 	// commit the user clicked for honors what the button said then, whatever
 	// the menu does while git runs.
 	pushAfter := a.store != nil && a.store.Settings().PushAfterCommit
-	options := git.CommitOptions{SignedOff: signedOff}
+	options := git.CommitOptions{SignedOff: signedOff, NoVerify: s.skipHooks}
 	switch {
 	case s.signCommit:
 		options.Sign = git.CommitSignYes
@@ -610,9 +610,11 @@ func (a *app) commitChanges() {
 			s.templateFilled = ""
 		}
 		// The commit is made: the signing choice returns to the repository's
-		// configuration, and the box seeds from the template again.
+		// configuration, the one-shot hook skip is spent, and the box seeds
+		// from the template again.
 		s.signTouched = false
 		s.signCommit = s.signConfig
+		s.skipHooks = false
 		if pushAfter {
 			// The push cannot start here: syncPush's pre-flight reads the
 			// snapshot, which still predates this commit — on the first
@@ -1326,6 +1328,12 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 				a.commitChanges()
 			}
 		})
+
+		// The one-shot hook skip says what the next commit will do without
+		// blocking anything; a plain commit keeps the row away entirely.
+		if s.skipHooks {
+			ui.Text(c, "Hooks will not run for this commit.").FontSize(11).TextColor(p.muted).MaxWidth(520)
+		}
 
 		// The commit message rules warn without blocking: an empty draft or one
 		// inside every limit renders nothing at all, so the box keeps exactly
