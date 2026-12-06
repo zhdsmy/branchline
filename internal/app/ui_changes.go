@@ -1280,7 +1280,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 		}
 
 		amendAllowed, amendReason := a.amendCheckboxGate(st)
-		ui.Row(c.Key("commit-actions")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("commit-actions")).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 			// Checkboxes and buttons do not shrink in a row (ButtonBase is
 			// Shrink(0)), and the HEAD hash keeps its width too: the key
 			// button is the one control whose content has no natural limit,
@@ -1290,7 +1290,11 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 				a.amendToggled()
 			}
 			if s.amend && s.amendHead != "" {
-				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
+				// The hash asks to shrink with the key button when the row
+				// fills: the Commit button's width is never negotiable, so
+				// the labels that can afford truncation are the ones that
+				// give room up.
+				ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			}
 			signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
 			if signBox.Changed() {
@@ -1319,7 +1323,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 			ui.Spacer(c)
 			ui.MenuButton(c, "Options", func(m *ui.Menu) {
 				a.commitBoxOptionsMenu(m)
-			}).Label("Commit Options").FontSize(11).Padding(2, 6).Shrink(0).Disabled(a.session.Busy())
+			}).Label("Commit Options").FontSize(11).Padding(2, 4).Shrink(0).Disabled(a.session.Busy())
 			commitText := "Commit"
 			if a.store != nil && a.store.Settings().PushAfterCommit {
 				commitText = "Commit and Push"

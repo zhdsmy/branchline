@@ -183,6 +183,7 @@ func screenshotStates() []screenshotState {
 		{name: "lfs-dialog", setup: setupScreenshotLFSDialog, crop: screenshotCropRegion, region: image.Rect(336, 184, 864, 616)},
 		{name: "lfs-not-installed", setup: setupScreenshotLFSNotInstalled, crop: screenshotCropRegion, region: image.Rect(336, 306, 864, 494)},
 		{name: "update-available", setup: setupScreenshotUpdateAvailable, crop: screenshotCropRegion, region: image.Rect(369, 307, 831, 493)},
+		{name: "commit-box-options", setup: setupScreenshotCommitBoxOptions, crop: screenshotCropRegion, region: image.Rect(232, 415, 604, 580)},
 	}
 }
 
