@@ -185,6 +185,7 @@ func screenshotStates() []screenshotState {
 		{name: "lfs-not-installed", setup: setupScreenshotLFSNotInstalled, crop: screenshotCropRegion, region: image.Rect(336, 306, 864, 494)},
 		{name: "update-available", setup: setupScreenshotUpdateAvailable, crop: screenshotCropRegion, region: image.Rect(369, 307, 831, 493)},
 		{name: "branch-track", setup: setupScreenshotBranchTrack, crop: screenshotCropRegion, region: image.Rect(0, 166, 232, 443)},
+	{name: "sidebar-pin-hide", setup: setupScreenshotSidebarPinHide, crop: screenshotCropRegion, region: image.Rect(0, 170, 232, 352)},
 	}
 }
 
