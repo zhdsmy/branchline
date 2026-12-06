@@ -93,13 +93,15 @@ type settingsState struct {
 	// interval keeps both its saved text and the last text validated, so a
 	// draft that fails validation survives for further editing instead of
 	// reverting on the first keystroke. The automatic fetch controls follow
-	// the same triple.
+	// the same triple, as does the update check's checkbox: checked means
+	// the reverse-spelled setting is off.
 	refreshAuto, refreshAutoApplied         bool
 	refreshInterval, refreshIntervalApplied string
 	refreshIntervalChecked                  string
 	fetchAuto, fetchAutoApplied             bool
 	fetchInterval, fetchIntervalApplied     string
 	fetchIntervalChecked                    string
+	updateAuto, updateAutoApplied           bool
 
 	fontSize, fontSizeApplied       float64
 	tabWidth, tabWidthApplied       int
@@ -314,6 +316,7 @@ func (a *app) syncGeneralSettings() {
 		s.fetchIntervalApplied = live
 		s.fetchIntervalChecked = live
 	}
+	syncSettingsChoice(&s.updateAuto, &s.updateAutoApplied, !prefs.DisableUpdateCheck)
 }
 
 // refreshIntervalText is the interval input's text for a saved value: the
@@ -392,6 +395,11 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		// reacts to the switch.
 		a.redraw()
 		return nil
+	})
+	saveSettingsChoice(s, "updateAuto", &s.updateAuto, &s.updateAutoApplied, func(on bool) error {
+		cur := a.store.Settings()
+		cur.DisableUpdateCheck = !on
+		return a.store.SetSettings(cur)
 	})
 	saveSettingsChoice(s, "terminal", &s.terminal, &s.terminalApplied, func(choice string) error {
 		cur := a.store.Settings()
@@ -481,6 +489,9 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		ui.Field(c, "Automatic Refresh", func() {
 			ui.Checkbox(c, &s.refreshAuto, "Refresh repository status automatically").Label("Refresh repository status automatically")
 		}).Error(s.errs["refreshAuto"])
+		ui.Field(c, "Updates", func() {
+			ui.Checkbox(c, &s.updateAuto, "Check for updates automatically").Label("Check for updates automatically")
+		}).Error(s.errs["updateAuto"])
 		ui.Field(c, "Refresh Interval", func() {
 			ui.TextInput(c.Key("refresh-interval"), &s.refreshInterval).Width(72).Label("Refresh interval (seconds)").Disabled(!s.refreshAuto)
 		}).Error(s.errs["refreshInterval"])
