@@ -75,6 +75,20 @@ type refsState struct {
 	sidebarClosedRev    uint64
 	sidebarClosedLoaded bool
 
+	// sidebarPinned and sidebarHidden are the pinned and hidden references
+	// of the open repository, keyed by their full reference name, loaded
+	// from its settings with the collapsed folders and written back at
+	// every toggle. sidebarPinsRev steps at every mutation of either set
+	// and of the transient Show Hidden choices, so the cached sidebar row
+	// list rebuilds exactly when the pin or hide state changed. The Show
+	// Hidden choices are this opening's only: they are never written to
+	// the settings, and everything resets with the repository generation.
+	sidebarPinned      map[string]bool
+	sidebarHidden      map[string]bool
+	sidebarPinsRev     uint64
+	showHiddenBranches bool
+	showHiddenTags     bool
+
 	// sidebarFilter is the raw text of the sidebar's filter box, and
 	// sidebarFilterNorm the normalized form the selection pruning last
 	// ran against. Both reset with the repository generation: a filter
@@ -225,8 +239,21 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 		if fullName {
 			text = br.Name
 		}
-		ui.Text(c, text).FontSize(12.5).FontWeight(weight).TextColor(p.text).SingleLine().Shrink(1).MinWidth(0)
+		textColor := p.text
+		if entry.hidden && !br.Current {
+			// A hidden row the Show Hidden choice reveals reads faint, as
+			// does its marker; the checked-out branch never does, because
+			// hiding it only ever leaves the marker on a live row.
+			textColor = p.faint
+		}
+		ui.Text(c, text).FontSize(12.5).FontWeight(weight).TextColor(textColor).SingleLine().Shrink(1).MinWidth(0)
 		ui.Spacer(c)
+		if entry.pinned {
+			sidebarMarkerIcon(c, "pin.fill", fallbackPin, "Pinned", p.faint)
+		}
+		if entry.hidden {
+			sidebarMarkerIcon(c, "eye.slash", fallbackEyeSlash, "Hidden", p.faint)
+		}
 		// The upstream marker — the count or the gone-upstream icon — is
 		// the strings the row table computed; drawing never formats them.
 		// Neither shrinks: the name ahead of them gives way first.

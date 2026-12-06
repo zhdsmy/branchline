@@ -106,6 +106,14 @@ type sidebarRowEntry struct {
 	trackTip  string
 	trackGone bool
 
+	// The pin and hide marks of a reference row, computed when the row
+	// table is built so drawing only reads them: pinned rows stand at the
+	// head of their section with the pin marker, hidden rows — the ones
+	// the Show Hidden choice reveals, or the checked-out branch, the only
+	// hidden rows that reach the table at all — carry the hidden marker.
+	pinned bool
+	hidden bool
+
 	// Worktree rows: the checkout itself and whether it is the main one —
 	// the first of the list git reports — which its Remove Worktree… menu
 	// item needs.
@@ -156,6 +164,7 @@ type sidebarRowCache struct {
 	pickVersion    uint64
 	pickLen        int
 	stashSelKey    string
+	pinsRev        uint64
 	filter         string
 	rows           []sidebarRowEntry
 	localVisible   []git.Branch
@@ -182,7 +191,7 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 	localSorted, remoteSorted []git.Branch, tagSorted []git.Tag,
 	remotes []string, stashes []git.Stash, worktrees []git.Worktree, submodules []string, subStateRev uint64,
 	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl, submodulesColl bool, closedRev uint64, hasRepo bool,
-	pickVersion uint64, pickLen int, stashSelKey string, filter string,
+	pickVersion uint64, pickLen int, stashSelKey string, pinsRev uint64, filter string,
 ) bool {
 	return rc.valid &&
 		sameBackingSlice(rc.localSorted, localSorted) &&
@@ -204,6 +213,7 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 		rc.pickVersion == pickVersion &&
 		rc.pickLen == pickLen &&
 		rc.stashSelKey == stashSelKey &&
+		rc.pinsRev == pinsRev &&
 		rc.filter == filter
 }
 
@@ -250,7 +260,7 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes, wtList, smList, smState.stateRev,
 		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed, worktrees.collapsed, smState.collapsed,
 		a.refsView.sidebarClosedRev, a.session.HasRepo(),
-		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, filter) {
+		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, a.refsView.sidebarPinsRev, filter) {
 		return rc.rows
 	}
 	a.rebuildSidebarRows(rc, refs, stashes, localSorted, remoteSorted, tagSorted, stash)
@@ -327,22 +337,42 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
 	filtering := filter != ""
 
-	// The grouping of every section flattens the sorted references into the
-	// folder and leaf rows in display order; the visible slices are the
-	// leaves of the open folders, the list range selections and the
-	// multi-select counts read. Under a filter the sections flatten: no
-	// folder rows, every matching reference at the section's top depth in
-	// the same sorted order, and the visible slices are the matches.
+	// The pin and hide choices shape every section before anything groups:
+	// a hidden reference leaves the sidebar unless the section reveals its
+	// hidden rows or it is the checked-out branch, and a pinned reference
+	// leaves the folder tree to stand at the section's head in its place.
+	// The pinned and unpinned partitions keep the order the sorted slice
+	// gives them, so the pinned rows of the head sort exactly as the rows
+	// of the section do.
+	st := &a.refsView
+	pinned := st.sidebarPinned
+	hidden := st.sidebarHidden
+	showHiddenBranches := st.showHiddenBranches
+	var localPinned []git.Branch
+	var localUnpinned []git.Branch
+	var localShown []git.Branch
+	for _, br := range localSorted {
+		if !sidebarRefShown(hidden[br.FullName], br.Current, showHiddenBranches) {
+			continue
+		}
+		localShown = append(localShown, br)
+		if pinned[br.FullName] {
+			localPinned = append(localPinned, br)
+		} else {
+			localUnpinned = append(localUnpinned, br)
+		}
+	}
 	var localItems []sidebarFolderItem[git.Branch]
 	var localVisible []git.Branch
 	if filtering {
-		localVisible = sidebarFilterRefs(localSorted, func(br git.Branch) string { return br.Name }, filter)
+		localVisible = sidebarFilterRefs(localShown, func(br git.Branch) string { return br.Name }, filter)
 	} else {
 		var localVisibleIdx []int
-		localItems, localVisibleIdx = sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", closed)
-		localVisible = make([]git.Branch, 0, len(localVisibleIdx))
+		localItems, localVisibleIdx = sidebarGroupRefs(localUnpinned, func(br git.Branch) string { return br.Name }, "branches:", closed)
+		localVisible = make([]git.Branch, 0, len(localPinned)+len(localVisibleIdx))
+		localVisible = append(localVisible, localPinned...)
 		for _, i := range localVisibleIdx {
-			localVisible = append(localVisible, localSorted[i])
+			localVisible = append(localVisible, localUnpinned[i])
 		}
 	}
 
@@ -389,16 +419,31 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	var tagPinned []git.Tag
+	var tagUnpinned []git.Tag
+	var tagShown []git.Tag
+	for _, tag := range tagSorted {
+		if !sidebarRefShown(hidden["refs/tags/"+tag.Name], false, st.showHiddenTags) {
+			continue
+		}
+		tagShown = append(tagShown, tag)
+		if pinned["refs/tags/"+tag.Name] {
+			tagPinned = append(tagPinned, tag)
+		} else {
+			tagUnpinned = append(tagUnpinned, tag)
+		}
+	}
 	var tagItems []sidebarFolderItem[git.Tag]
 	var tagVisible []git.Tag
 	if filtering {
-		tagVisible = sidebarFilterRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, filter)
+		tagVisible = sidebarFilterRefs(tagShown, func(tag git.Tag) string { return tag.Name }, filter)
 	} else {
 		var tagVisibleIdx []int
-		tagItems, tagVisibleIdx = sidebarGroupRefs(tagSorted, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
-		tagVisible = make([]git.Tag, 0, len(tagVisibleIdx))
+		tagItems, tagVisibleIdx = sidebarGroupRefs(tagUnpinned, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
+		tagVisible = make([]git.Tag, 0, len(tagPinned)+len(tagVisibleIdx))
+		tagVisible = append(tagVisible, tagPinned...)
 		for _, i := range tagVisibleIdx {
-			tagVisible = append(tagVisible, tagSorted[i])
+			tagVisible = append(tagVisible, tagUnpinned[i])
 		}
 	}
 
@@ -476,11 +521,17 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				rows = append(rows, sidebarBranchLeafRow(br, "br-"+br.FullName, 0, 10, true))
 			}
 		default:
+			// The pinned rows stand at the section's head, ahead of the
+			// folders and the unpinned rows, showing their whole names: the
+			// folders they left no longer shorten them.
+			for _, br := range localPinned {
+				rows = append(rows, sidebarBranchLeafRow(br, "br-"+br.FullName, 0, 10, true))
+			}
 			for _, item := range localItems {
 				if item.folder {
 					rows = append(rows, sidebarBranchFolderRow(item, "branches:", "", closed, 10))
 				} else {
-					rows = append(rows, sidebarBranchLeafRow(localSorted[item.leaf], "br-"+localSorted[item.leaf].FullName, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false))
+					rows = append(rows, sidebarBranchLeafRow(localUnpinned[item.leaf], "br-"+localUnpinned[item.leaf].FullName, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false))
 				}
 			}
 		}
@@ -572,18 +623,26 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				}
 			}
 		default:
+			tagRow := func(tag git.Tag, depth int, padLeft float32, fullName bool) {
+				rows = append(rows, sidebarRowEntry{
+					kind: sidebarRowTag, key: "tag-" + tag.Name,
+					tag: tag, depth: depth, padLeft: padLeft, fullName: fullName,
+				})
+				if tag.Name == expandedTag {
+					rows = append(rows, sidebarRowEntry{kind: sidebarRowTagActions, key: "tagrow-actions-" + tag.Name, tag: tag})
+				}
+			}
+			// The pinned tags stand at the section's head, as the pinned
+			// branches do, ahead of the folders and the unpinned rows.
+			for _, tag := range tagPinned {
+				tagRow(tag, 0, 10, true)
+			}
 			for _, item := range tagItems {
 				if item.folder {
 					rows = append(rows, sidebarTagFolderRow(item, "tags:", closed, 10))
 				} else {
-					tag := tagSorted[item.leaf]
-					rows = append(rows, sidebarRowEntry{
-						kind: sidebarRowTag, key: "tag-" + tag.Name,
-						tag: tag, depth: item.depth, padLeft: 10 + float32(item.depth)*sidebarFolderIndent,
-					})
-					if tag.Name == expandedTag {
-						rows = append(rows, sidebarRowEntry{kind: sidebarRowTagActions, key: "tagrow-actions-" + tag.Name, tag: tag})
-					}
+					tag := tagUnpinned[item.leaf]
+					tagRow(tag, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false)
 				}
 			}
 		}
@@ -707,6 +766,21 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	// The reference rows read their pin and hide marks out of the table,
+	// never the sets: drawing one frame of an unchanged repository looks
+	// nothing up. The marks are of the reference the row is, no matter
+	// whether it reached the table pinned, grouped or filtered.
+	for i := range rows {
+		switch rows[i].kind {
+		case sidebarRowBranch:
+			rows[i].pinned = pinned[rows[i].branch.FullName]
+			rows[i].hidden = hidden[rows[i].branch.FullName]
+		case sidebarRowTag:
+			rows[i].pinned = pinned["refs/tags/"+rows[i].tag.Name]
+			rows[i].hidden = hidden["refs/tags/"+rows[i].tag.Name]
+		}
+	}
+
 	*rc = sidebarRowCache{
 		valid:          true,
 		localSorted:    localSorted,
@@ -728,6 +802,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		pickVersion:    a.refsView.pickVersion,
 		pickLen:        len(pick),
 		stashSelKey:    stash.selectedKey,
+		pinsRev:        a.refsView.sidebarPinsRev,
 		filter:         filter,
 		rows:           rows,
 		localVisible:   localVisible,
@@ -774,7 +849,7 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 	case sidebarRowPushAllTags:
 		a.pushAllTagsSidebarEntry(c)
 	case sidebarRowTag:
-		a.tagRow(c, entry.tag, rc.tagVisible, rc.tagPicks, entry.padLeft, entry.fullName)
+		a.tagRow(c, entry.tag, rc.tagVisible, rc.tagPicks, entry.padLeft, entry.fullName, entry.pinned, entry.hidden)
 	case sidebarRowTagActions:
 		a.tagRowActions(c, entry.tag)
 	case sidebarRowSaveStash:

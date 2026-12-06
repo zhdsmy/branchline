@@ -65,11 +65,11 @@ func TestBranchRenameThroughContextMenu(t *testing.T) {
 		t.Fatalf("right-click branch row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	menu := h.ui.Menu()
-	if len(menu) < 5 {
+	if len(menu) < 7 {
 		t.Fatalf("branch menu %q too short for the management tail", menu)
 	}
-	tail := menu[len(menu)-5:]
-	want := []string{"-", "Rename…", "Delete…", "-", "Copy Branch Name"}
+	tail := menu[len(menu)-7:]
+	want := []string{"-", "Pin", "Hide", "Rename…", "Delete…", "-", "Copy Branch Name"}
 	for i, w := range want {
 		if tail[i] != w {
 			t.Fatalf("menu %q tail = %q, want %q", menu, tail, want)
