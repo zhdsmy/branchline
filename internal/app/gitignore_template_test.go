@@ -313,10 +313,8 @@ func TestGitignoreTemplateUnbornRepository(t *testing.T) {
 type gitignoreStatusExecutor struct {
 	real git.Executor
 
-	mu        sync.Mutex
-	armed     bool
-	blocked   int
-	completed int
+	mu    sync.Mutex
+	armed bool
 
 	entered  chan struct{}
 	canceled chan struct{}
@@ -340,9 +338,6 @@ func (e *gitignoreStatusExecutor) Run(ctx context.Context, stdin []byte, args ..
 		armed := e.armed
 		if armed {
 			e.armed = false
-			e.blocked++
-		} else {
-			e.completed++
 		}
 		e.mu.Unlock()
 		if armed {
@@ -363,12 +358,6 @@ func (e *gitignoreStatusExecutor) Run(ctx context.Context, stdin []byte, args ..
 }
 
 func (e *gitignoreStatusExecutor) Describe() string { return e.real.Describe() }
-
-func (e *gitignoreStatusExecutor) counts() (blocked, completed int) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.blocked, e.completed
-}
 
 // installGitignoreStatusExecutor wraps the open repository's executor so
 // the next status invocation — the first count read — blocks until the
