@@ -182,6 +182,7 @@ var menuBarSpec = []struct {
 		{menuIDOpenInEditor, "Open in Editor", ""},
 		{menuIDCustomCommands, "Custom Commands", ""},
 		{menuIDReflog, "Reflog…", ""},
+		{menuIDGitignoreTemplate, "Add .gitignore Template…", ""},
 		{menuIDLFS, "Git LFS…", ""},
 		{menuIDStatistics, "Statistics…", ""},
 		{menuIDRepoSettings, "Repository Settings…", ""},
