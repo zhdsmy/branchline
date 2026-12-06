@@ -1095,9 +1095,9 @@ func TestLFSAndBisectParsers(t *testing.T) {
 	if len(files) != 2 || !files[0].Present || files[0].Path != "image.png" || files[1].Present || files[1].ID != "123456" {
 		t.Fatalf("files %+v", files)
 	}
-	files = applyLFSLocks(files, []byte(`[{"path":"image.png","owner":{"name":"Ada"}},{"path":"other.dat","owner":{"name":"Bea"}}]`))
-	if files[0].Owner != "Ada" || len(files) != 3 || files[2].Path != "other.dat" || files[2].Owner != "Bea" {
-		t.Fatalf("locks %+v", files)
+	locks := parseLFSLockOwners([]byte(`[{"path":"image.png","owner":{"name":"Ada"},"id":"42"},{"path":"flat.dat","ownername":"Bea","id":"7"}]`))
+	if len(locks) != 2 || locks[0].Path != "image.png" || locks[0].Owner != "Ada" || locks[0].ID != "42" || locks[1].Path != "flat.dat" || locks[1].Owner != "Bea" || locks[1].ID != "7" {
+		t.Fatalf("locks %+v", locks)
 	}
 	progress := ParseBisectVars([]byte("bisect_rev='abc'\nbisect_nr=2\nbisect_good=3\nbisect_bad=1\nbisect_steps=1\n"))
 	if progress.Left != 2 || progress.Good != 3 || progress.Bad != 1 || progress.Steps != 1 {
