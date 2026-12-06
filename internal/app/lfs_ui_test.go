@@ -10,9 +10,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -389,8 +391,19 @@ func (e *lfsFailExecutor) Describe() string { return e.real.Describe() }
 
 // Set Up Git LFS runs git lfs install — without --local, so the filters
 // land in the global configuration — and the dialog re-reads into the
-// initialized state.
+// initialized state without touching the user's real ~/.gitconfig.
 func TestLFSSetupRunsInstallWithoutLocal(t *testing.T) {
+	realHome, homeErr := os.UserHomeDir()
+	realConfig := filepath.Join(realHome, ".gitconfig")
+	var before []byte
+	beforeExisted := false
+	if homeErr == nil {
+		if raw, err := os.ReadFile(realConfig); err == nil {
+			before = raw
+			beforeExisted = true
+		}
+	}
+
 	repo := newGitRepo(t, "lfs-setup")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
 	h, log := openLFSHarness(t, repo, true)
@@ -416,6 +429,22 @@ func TestLFSSetupRunsInstallWithoutLocal(t *testing.T) {
 	}
 	if !installSeen {
 		t.Fatalf("no install invocation recorded: %v", lfsInvocations(t, log))
+	}
+	if globalRaw, err := os.ReadFile(os.Getenv("GIT_CONFIG_GLOBAL")); err != nil || !strings.Contains(string(globalRaw), "filter") || !strings.Contains(string(globalRaw), "lfs") {
+		t.Fatalf("isolated global config = %q, %v, want lfs filter", globalRaw, err)
+	}
+	if homeErr == nil {
+		if beforeExisted {
+			after, err := os.ReadFile(realConfig)
+			if err != nil {
+				t.Fatalf("real ~/.gitconfig unreadable after setup: %v", err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("real ~/.gitconfig changed during Set Up Git LFS")
+			}
+		} else if _, err := os.Stat(realConfig); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("Set Up Git LFS created real ~/.gitconfig (stat err=%v)", err)
+		}
 	}
 	if !lfsStateOf(h).initialized {
 		t.Error("the dialog did not re-read into the initialized state")
@@ -594,36 +623,68 @@ func TestLFSRepoSwitchCancelsRead(t *testing.T) {
 // While a write is in flight the objects buttons, the setup button and the
 // track buttons are disabled.
 func TestLFSButtonsDisabledWhileBusy(t *testing.T) {
-	repo := newGitRepo(t, "lfs-busy")
-	repo.CommitFile("a.txt", "one\n", "initial commit")
-	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
-	h, _ := openLFSHarness(t, repo, true)
-	h.drain()
+	t.Run("initialized", func(t *testing.T) {
+		repo := newGitRepo(t, "lfs-busy")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+		h, _ := openLFSHarness(t, repo, true)
+		h.drain()
 
-	h.queue.PauseWorkers()
-	started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
-	if !started {
-		t.Fatal("could not start the write")
-	}
-	w := h.queue.WaitWorker(t)
-	h.ui.Frame()
-	if !h.app.session.Busy() {
-		t.Fatal("the session is not busy")
-	}
+		typeInLFSField(t, h, "Pattern to Track", "*.bin")
 
-	for _, label := range []string{"Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"} {
-		if btn := lfsButton(t, h, label); !btn.Disabled {
-			t.Errorf("%q is enabled while a write is busy", label)
+		h.queue.PauseWorkers()
+		started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+		if !started {
+			t.Fatal("could not start the write")
 		}
-	}
-	h.queue.ReleaseWorker(w)
-	h.queue.ResumeWorkers()
-	h.drain()
-	for _, label := range []string{"Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"} {
-		if btn := lfsButton(t, h, label); btn.Disabled {
-			t.Errorf("%q is still disabled after the write finished", label)
+		w := h.queue.WaitWorker(t)
+		h.ui.Frame()
+		if !h.app.session.Busy() {
+			t.Fatal("the session is not busy")
 		}
-	}
+
+		labels := []string{"Preview Matches", "Track Pattern", "Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"}
+		for _, label := range labels {
+			if btn := lfsButton(t, h, label); !btn.Disabled {
+				t.Errorf("%q is enabled while a write is busy", label)
+			}
+		}
+		h.queue.ReleaseWorker(w)
+		h.queue.ResumeWorkers()
+		h.drain()
+		for _, label := range labels {
+			if btn := lfsButton(t, h, label); btn.Disabled {
+				t.Errorf("%q is still disabled after the write finished", label)
+			}
+		}
+	})
+
+	t.Run("not set up", func(t *testing.T) {
+		repo := newGitRepo(t, "lfs-busy-setup")
+		repo.CommitFile("a.txt", "one\n", "initial commit")
+		h, _ := openLFSHarness(t, repo, true)
+		h.drain()
+
+		h.queue.PauseWorkers()
+		started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+		if !started {
+			t.Fatal("could not start the write")
+		}
+		w := h.queue.WaitWorker(t)
+		h.ui.Frame()
+		if !h.app.session.Busy() {
+			t.Fatal("the session is not busy")
+		}
+		if btn := lfsButton(t, h, "Set Up Git LFS"); !btn.Disabled {
+			t.Error("Set Up Git LFS is enabled while a write is busy")
+		}
+		h.queue.ReleaseWorker(w)
+		h.queue.ResumeWorkers()
+		h.drain()
+		if btn := lfsButton(t, h, "Set Up Git LFS"); btn.Disabled {
+			t.Error("Set Up Git LFS is still disabled after the write finished")
+		}
+	})
 }
 
 // Quick Launch lists the Git LFS… command of the Repository menu, and
@@ -849,9 +910,12 @@ func TestLFSObjectsFetchAndPull(t *testing.T) {
 	}
 }
 
-// Prune arms nothing without the confirmation: clicking it swaps the dialog
-// body for the warning, the focus sits on Cancel, Enter and Space cancel
-// back without running, and only the destructive confirm runs the prune.
+// Prune arms nothing without the confirmation: clicking it replaces the
+// dialog body with the warning alone (hiding Tracked Patterns and Objects),
+// Confirm Prune carries the destructive danger fill and never holds focus,
+// focus sits on Cancel, Enter, Space and Escape cancel back into the dialog
+// without running (preserving any draft) while a second Escape closes the
+// dialog, and only clicking Confirm Prune runs git lfs prune.
 func TestLFSPruneConfirmation(t *testing.T) {
 	repo := newGitRepo(t, "lfs-prune")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -861,6 +925,10 @@ func TestLFSPruneConfirmation(t *testing.T) {
 
 	base := lfsLogCount(t, log)
 
+	// Seed a draft so Escape canceling the prune confirmation proves the
+	// dialog stays open with its draft intact.
+	typeInLFSField(t, h, "Pattern to Track", "*.keep")
+
 	clickLFSButton(t, h, "Prune Git LFS Objects")
 	if !lfsStateOf(h).pruneConfirming {
 		t.Fatalf("the dialog did not enter the prune confirmation; texts=%q", h.ui.Texts())
@@ -869,16 +937,24 @@ func TestLFSPruneConfirmation(t *testing.T) {
 	if !h.ui.HasText(warning) {
 		t.Errorf("the prune warning is missing; texts=%q", h.ui.Texts())
 	}
-	// The body stays under the warning — the confirmation lives inside the
-	// dialog — with its write buttons disabled.
-	if !h.ui.HasText("Tracked Patterns") {
-		t.Errorf("the dialog body is gone under the confirmation; texts=%q", h.ui.Texts())
+	// While confirming, the body shows only the warning: Tracked Patterns
+	// and Objects do not show.
+	for _, hidden := range []string{"Tracked Patterns", "Objects"} {
+		if h.ui.HasText(hidden) {
+			t.Errorf("%q still shows during the prune confirmation; texts=%q", hidden, h.ui.Texts())
+		}
 	}
-	if btn := lfsButton(t, h, "Fetch Git LFS Objects"); !btn.Disabled {
-		t.Error("Fetch is enabled under the prune confirmation")
+	for _, hiddenBtn := range []string{"Fetch Git LFS Objects", "Pull Git LFS Objects", "Prune Git LFS Objects"} {
+		if _, ok := h.ui.AccessByRole(ui.RoleButton, hiddenBtn); ok {
+			t.Errorf("button %q still shows during the prune confirmation", hiddenBtn)
+		}
 	}
 	if got := lfsLogCount(t, log); got != base {
 		t.Fatalf("the prune click alone ran %d invocation(s)", got-base)
+	}
+	assertDestructiveFill(t, h.ui, "Confirm Prune")
+	if btn := lfsButton(t, h, "Confirm Prune"); btn.Focused {
+		t.Fatal("the destructive Confirm Prune button holds focus at open")
 	}
 	requireCancelFocused(t, h)
 
@@ -907,12 +983,36 @@ func TestLFSPruneConfirmation(t *testing.T) {
 	if lfsStateOf(h).pruneConfirming {
 		t.Fatal("Space did not cancel the prune confirmation")
 	}
+	if !lfsStateOf(h).open {
+		t.Fatal("Space closed the whole dialog instead of returning to it")
+	}
 	if got := lfsLogCount(t, log); got != base {
 		t.Fatalf("Space ran %d invocation(s)", got-base)
 	}
 
+	// Escape during confirmation cancels back into the Git LFS dialog
+	// (preserving the draft), matching Cancel; a second Escape closes the
+	// dialog.
+	clickLFSButton(t, h, "Prune Git LFS Objects")
+	requireCancelFocused(t, h)
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if lfsStateOf(h).pruneConfirming {
+		t.Fatal("Escape did not cancel the prune confirmation")
+	}
+	if !lfsStateOf(h).open {
+		t.Fatal("Escape closed the whole dialog instead of returning to it")
+	}
+	if got := lfsStateOf(h).trackDraft; got != "*.keep" {
+		t.Errorf("draft after Escape from prune confirmation = %q, want %q", got, "*.keep")
+	}
+	if got := lfsLogCount(t, log); got != base {
+		t.Fatalf("Escape ran %d invocation(s)", got-base)
+	}
+
 	// The destructive confirm runs the prune.
 	clickLFSButton(t, h, "Prune Git LFS Objects")
+	assertDestructiveFill(t, h.ui, "Confirm Prune")
 	requireCancelFocused(t, h)
 	clickLFSButton(t, h, "Confirm Prune")
 	h.drain()
@@ -926,6 +1026,155 @@ func TestLFSPruneConfirmation(t *testing.T) {
 		t.Errorf("the prune toast is missing; texts=%q", h.ui.Texts())
 	}
 	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// lfsStaleReadExecutor holds the first .gitattributes read after it is
+// installed so a test can finish a second Track while the first Track's
+// status re-read is still in flight, observe the first read's cancellation,
+// let the second re-read finish first, and then release the superseded
+// read's stale output to prove late completions are discarded.
+type lfsStaleReadExecutor struct {
+	real         git.Executor
+	mu           sync.Mutex
+	reads        int
+	firstEntered chan struct{}
+	firstCancel  chan struct{}
+	secondDone   chan struct{}
+	release      chan struct{}
+	releaseOnce  sync.Once
+}
+
+func (e *lfsStaleReadExecutor) releaseFirst() {
+	e.releaseOnce.Do(func() { close(e.release) })
+}
+
+func (e *lfsStaleReadExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	isAttrRead := false
+	for _, a := range args {
+		if strings.Contains(a, ".gitattributes") && strings.Contains(a, "branchlinescript") {
+			isAttrRead = true
+			break
+		}
+	}
+	if !isAttrRead {
+		return e.real.Run(ctx, stdin, args...)
+	}
+
+	e.mu.Lock()
+	e.reads++
+	n := e.reads
+	e.mu.Unlock()
+
+	if n == 1 {
+		// Capture the stale .gitattributes (before the second track writes)
+		// and pause in flight until superseded and explicitly released.
+		out, err := e.real.Run(ctx, stdin, args...)
+		close(e.firstEntered)
+		select {
+		case <-ctx.Done():
+			close(e.firstCancel)
+		case <-e.release:
+			return out, err
+		}
+		<-e.release
+		return out, err
+	}
+
+	out, err := e.real.Run(ctx, stdin, args...)
+	if n == 2 {
+		close(e.secondDone)
+	}
+	return out, err
+}
+
+func (e *lfsStaleReadExecutor) Describe() string { return e.real.Describe() }
+
+// Tracking a second pattern while the first track's status re-read is still
+// in flight unconditionally restarts the status read (canceling the first),
+// refreshes the list with both patterns, and discards the superseded read's
+// stale completion when it arrives late.
+func TestLFSTrackSupersedesInFlightStatusRead(t *testing.T) {
+	repo := newGitRepo(t, "lfs-track-supersede")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
+	h, _ := openLFSHarness(t, repo, true)
+	h.drain()
+
+	repoGit := h.app.session.Repo()
+	stale := &lfsStaleReadExecutor{
+		real:         repoGit.Exec,
+		firstEntered: make(chan struct{}),
+		firstCancel:  make(chan struct{}),
+		secondDone:   make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+	repoGit.Exec = stale
+	t.Cleanup(func() {
+		stale.releaseFirst()
+		if repoGit.Exec == stale {
+			repoGit.Exec = stale.real
+		}
+	})
+
+	// First track finishes its write; its post-track status re-read pauses
+	// with only *.one captured.
+	typeInLFSField(t, h, "Pattern to Track", "*.one")
+	clickLFSButton(t, h, "Track Pattern")
+	for h.app.session.Busy() {
+		h.queue.RunNext(t)
+	}
+	select {
+	case <-stale.firstEntered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("first post-track status re-read never entered .gitattributes read")
+	}
+	h.ui.Frame()
+	if !lfsStateOf(h).reading {
+		t.Fatal("status re-read is not in flight after first track")
+	}
+
+	// Second track runs and finishes while the first re-read is still in
+	// flight. It must supersede the first read and start a fresh one.
+	typeInLFSField(t, h, "Pattern to Track", "*.two")
+	clickLFSButton(t, h, "Track Pattern")
+	for h.app.session.Busy() {
+		h.queue.RunNext(t)
+	}
+
+	select {
+	case <-stale.firstCancel:
+	case <-time.After(5 * time.Second):
+		stale.releaseFirst()
+		h.drain()
+		t.Fatalf("second track did not supersede the in-flight status read; patterns=%q", lfsStateOf(h).patterns)
+	}
+	select {
+	case <-stale.secondDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("second post-track status re-read never completed")
+	}
+	for lfsStateOf(h).reading {
+		h.queue.RunNext(t)
+	}
+	h.ui.Frame()
+
+	want := []string{"*.one", "*.two"}
+	if got := lfsStateOf(h).patterns; !reflect.DeepEqual(got, want) {
+		t.Fatalf("patterns after second track = %q, want %q", got, want)
+	}
+
+	// Now let the superseded first read finish late with its stale ["*.one"]
+	// output; sessionRead must discard it so the list stays ["*.one", "*.two"].
+	stale.releaseFirst()
+	h.drain()
+	if got := lfsStateOf(h).patterns; !reflect.DeepEqual(got, want) {
+		t.Fatalf("late superseded status read overwrote patterns = %q, want %q", got, want)
+	}
+	for _, pat := range want {
+		if !h.ui.HasText(pat) {
+			t.Errorf("pattern %q missing on screen after consecutive tracks; texts=%q", pat, h.ui.Texts())
+		}
+	}
 }
 
 // The dialog of a loopback SSH repository whose server PATH holds no

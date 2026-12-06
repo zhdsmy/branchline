@@ -25,8 +25,12 @@ func TestConfiguredLinuxLFSDialog(t *testing.T) {
 	// Whichever state the container's global configuration is in from
 	// earlier runs, the dialog starts uninitialized: the reset removes
 	// exactly the lfs filter section and leaves the rest of the server's
-	// configuration alone.
+	// configuration alone. The cleanup restores that same uninitialized
+	// state when the test finishes.
 	srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	t.Cleanup(func() {
+		srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	})
 
 	// A file the preview matches later.
 	srv.WriteFile(t, repo.Path, "data.dat", []byte("data\n"))

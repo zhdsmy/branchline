@@ -170,9 +170,11 @@ func TestLFSInstall(t *testing.T) {
 	realHome, homeErr := os.UserHomeDir()
 	realConfig := filepath.Join(realHome, ".gitconfig")
 	var before []byte
+	beforeExisted := false
 	if homeErr == nil {
 		if raw, err := os.ReadFile(realConfig); err == nil {
 			before = raw
+			beforeExisted = true
 		}
 	}
 	t.Setenv("PATH", lfsTestPATH(bin))
@@ -195,13 +197,17 @@ func TestLFSInstall(t *testing.T) {
 	if !strings.Contains(string(raw), "filter") || !strings.Contains(string(raw), "lfs") {
 		t.Fatalf("the isolated global configuration = %q, want the lfs filters", raw)
 	}
-	if before != nil {
-		after, err := os.ReadFile(realConfig)
-		if err != nil {
-			t.Fatalf("the real ~/.gitconfig is unreadable after the install: %v", err)
-		}
-		if string(after) != string(before) {
-			t.Fatal("the real ~/.gitconfig changed during the install")
+	if homeErr == nil {
+		if beforeExisted {
+			after, err := os.ReadFile(realConfig)
+			if err != nil {
+				t.Fatalf("the real ~/.gitconfig is unreadable after the install: %v", err)
+			}
+			if string(after) != string(before) {
+				t.Fatal("the real ~/.gitconfig changed during the install")
+			}
+		} else if _, err := os.Stat(realConfig); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the install created the real ~/.gitconfig (stat err=%v)", err)
 		}
 	}
 }
@@ -314,6 +320,8 @@ func TestParseLFSTrackedPatterns(t *testing.T) {
 		{"quoted without filter", `"x y.bin" diff=lfs` + "\n", nil},
 		{"last assignment wins up", "a.bin filter=other filter=lfs\n", []string{"a.bin"}},
 		{"last assignment wins down", "a.bin filter=lfs -filter\n", nil},
+		{"last assignment unspecified", "a.bin filter=lfs !filter\n", nil},
+		{"last assignment dash filter equals lfs", "a.bin filter=lfs -filter=lfs\n", nil},
 		{"order kept", "*.a filter=lfs\n*.b filter=lfs\n", []string{"*.a", "*.b"}},
 		{"duplicate kept", "*.a filter=lfs\n*.a filter=lfs\n", []string{"*.a", "*.a"}},
 		{"no newline at end", "*.psd filter=lfs", []string{"*.psd"}},
@@ -324,4 +332,91 @@ func TestParseLFSTrackedPatterns(t *testing.T) {
 			t.Errorf("%s: ParseLFSTrackedPatterns = %q, want %q", tc.name, got, tc.want)
 		}
 	}
+}
+
+// The Git LFS probes and install work across repository boundary states: an
+// empty repository with an unborn HEAD, a detached HEAD, a repository path
+// carrying spaces and non-ASCII characters, and a repository with a merge
+// conflict in progress.
+func TestLFSBoundaries(t *testing.T) {
+	bin := t.TempDir()
+	writeFakeGitLFS(t, bin)
+	t.Setenv("PATH", lfsTestPATH(bin))
+
+	checkRepo := func(t *testing.T, dir string) {
+		t.Helper()
+		isolateLFSGitConfig(t)
+		r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
+
+		version, err := r.LFSVersion()
+		if err != nil || version != "git-lfs/3.6.1" {
+			t.Fatalf("LFSVersion = %q, %v; want git-lfs/3.6.1", version, err)
+		}
+		if init, err := r.LFSInitialized(); err != nil || init {
+			t.Fatalf("LFSInitialized before install = %v, %v; want false", init, err)
+		}
+		if err := r.LFSInstall(); err != nil {
+			t.Fatalf("LFSInstall: %v", err)
+		}
+		if init, err := r.LFSInitialized(); err != nil || !init {
+			t.Fatalf("LFSInitialized after install = %v, %v; want true", init, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("\"dir name/文件.bin\" filter=lfs\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		patterns, err := r.LFSTrackedPatterns()
+		if err != nil {
+			t.Fatalf("LFSTrackedPatterns: %v", err)
+		}
+		want := []string{"dir name/文件.bin"}
+		if !reflect.DeepEqual(patterns, want) {
+			t.Fatalf("LFSTrackedPatterns = %q, want %q", patterns, want)
+		}
+	}
+
+	t.Run("empty unborn HEAD", func(t *testing.T) {
+		dir := t.TempDir()
+		gitIn(t, dir, "init", "-q", "-b", "main")
+		checkRepo(t, dir)
+	})
+
+	t.Run("detached HEAD", func(t *testing.T) {
+		dir := testRepo(t)
+		head := strings.TrimSpace(gitIn(t, dir, "rev-parse", "HEAD"))
+		gitIn(t, dir, "checkout", "-q", "--detach", head)
+		checkRepo(t, dir)
+	})
+
+	t.Run("spaces and non-ASCII path", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "repo with 空格 日本語")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "init", "-q", "-b", "main")
+		gitIn(t, dir, "config", "user.name", "Ada")
+		gitIn(t, dir, "config", "user.email", "ada@example.com")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("one\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "add", "a.txt")
+		gitIn(t, dir, "commit", "-q", "-m", "initial")
+		checkRepo(t, dir)
+	})
+
+	t.Run("conflict in progress", func(t *testing.T) {
+		dir := testRepo(t)
+		gitIn(t, dir, "checkout", "-q", "-b", "side")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("side\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "commit", "-q", "-am", "side")
+		gitIn(t, dir, "checkout", "-q", "main")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, dir, "commit", "-q", "-am", "main")
+		// Merge fails with conflict; leave the conflict in progress.
+		_, _ = New(&LocalExecutor{Dir: dir, Path: PathProcess}).run(quick, "merge", "side")
+		checkRepo(t, dir)
+	})
 }

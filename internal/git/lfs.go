@@ -152,12 +152,12 @@ func parseLFSAttributesLine(line string) (string, bool) {
 	}
 
 	// state tracks the filter attribute as the line's assignments apply in
-	// order: 0 unset or never set, 1 set to a value, 2 the bare attribute.
+	// order: 0 unset/unspecified or never set, 1 set to a value, 2 the bare attribute.
 	state := 0
 	value := ""
 	for _, tok := range strings.Fields(line) {
 		switch {
-		case tok == "-filter":
+		case tok == "-filter" || tok == "!filter" || strings.HasPrefix(tok, "-filter="):
 			state, value = 0, ""
 		case tok == "filter":
 			state, value = 2, ""

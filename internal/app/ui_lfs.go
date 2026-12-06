@@ -259,9 +259,11 @@ func (a *app) submitLFSTrack() {
 		cur := lfsUI(a)
 		if cur.open {
 			cur.trackDraft = ""
+			cur.previewing = false
 			cur.previewFor = ""
 			cur.previewFiles = nil
 			cur.previewErr = ""
+			a.session.cancelRead(lfsPreviewScope)
 			// The re-read restarts even when one is already in flight —
 			// a read the session supersedes answers nothing — so a second
 			// track finishing while the first one's re-read still runs,
@@ -356,16 +358,15 @@ func (a *app) lfsDialog(c *ui.Context) {
 	}
 
 	enterClose := false
-	_, cancelled, confirmed := dialogFrame(c, p, "lfs-modal", &st.open, "Git LFS", 480, func() {
+	dismissed, cancelled, confirmed := dialogFrame(c, p, "lfs-modal", &st.open, "Git LFS", 480, func() {
 		if st.pruneConfirming {
-			// The confirmation shows inside the dialog itself: the warning
-			// over the body it asks about. The body's own write buttons are
-			// disabled for it, but its input and drop-down stay interactive
-			// controls — exactly what the destructive footer's autofocus on
-			// Cancel guards against: left on one of them, Enter would be
-			// the control's own before the key ever cancelled.
+			// The confirmation replaces the dialog body with the warning
+			// alone, leaving only Cancel and the destructive Confirm Prune
+			// in the footer.
 			ui.Text(c, "Prune deletes local copies of Git LFS objects that recent commits no longer need. Git LFS keeps objects that have not been pushed.").FontSize(12).FontWeight(600).TextColor(p.text).MaxWidth(444)
-		} else if c.Shortcut(0, ui.KeyEnter) {
+			return
+		}
+		if c.Shortcut(0, ui.KeyEnter) {
 			// Enter closes: the dialog has one button, so the frame
 			// registers no shortcut of its own — except the inputs take
 			// Enter first. The prune confirmation registers none either:
@@ -384,6 +385,12 @@ func (a *app) lfsDialog(c *ui.Context) {
 		} else {
 			a.closeLFSDialog()
 		}
+	} else if dismissed && st.pruneConfirming {
+		// Escape or clicking outside answers the prune confirmation alone,
+		// matching Cancel and keeping the dialog and its draft open; a
+		// second Escape closes the dialog.
+		st.pruneConfirming = false
+		st.open = true
 	} else if enterClose || !st.open {
 		a.closeLFSDialog()
 	}
@@ -426,7 +433,7 @@ func (a *app) lfsDialogBody(c *ui.Context, p palette, st *lfsUIState, busy bool)
 		}
 		ui.Text(c, "Adds the Git LFS filters to "+scope+" and the Git LFS hooks to this repository.").FontSize(11.5).TextColor(p.muted).MaxWidth(444)
 		ui.Row(c.Key("lfs-setup-row")).FillWidth().Justify(ui.Start).Children(func() {
-			if ui.Button(c.Key("lfs-setup"), "Set Up Git LFS").Label("Set Up Git LFS").Disabled(busy || st.pruneConfirming).Clicked() && !busy && !st.pruneConfirming {
+			if ui.Button(c.Key("lfs-setup"), "Set Up Git LFS").Label("Set Up Git LFS").Disabled(busy).Clicked() && !busy {
 				a.submitLFSSetup()
 			}
 		})
@@ -455,13 +462,12 @@ func (a *app) lfsTrackedSection(c *ui.Context, p palette, st *lfsUIState, busy b
 	ui.Text(c, "Only the top-level .gitattributes is listed; patterns of subfolders are not.").FontSize(11).TextColor(p.faint).MaxWidth(444)
 
 	pattern := st.lfsTrackPattern()
-	inputsOff := busy
 	ui.Row(c.Key("lfs-track-row")).Gap(6).AlignItems(ui.Center).FillWidth().Children(func() {
-		ui.TextInput(c.Key("lfs-track-input"), &st.trackDraft).Grow(1).MinWidth(0).Placeholder("*.psd").Label("Pattern to Track").Disabled(inputsOff)
-		if ui.Button(c.Key("lfs-preview"), "Preview").Label("Preview Matches").Disabled(busy || st.pruneConfirming || pattern == "" || st.previewing).Clicked() && pattern != "" && !busy && !st.pruneConfirming {
+		ui.TextInput(c.Key("lfs-track-input"), &st.trackDraft).Grow(1).MinWidth(0).Placeholder("*.psd").Label("Pattern to Track").Disabled(busy)
+		if ui.Button(c.Key("lfs-preview"), "Preview").Label("Preview Matches").Disabled(busy || pattern == "" || st.previewing).Clicked() && pattern != "" && !busy {
 			a.startLFSPreview()
 		}
-		if ui.Button(c.Key("lfs-track"), "Track").Label("Track Pattern").Disabled(busy || st.pruneConfirming || pattern == "").Clicked() && pattern != "" && !busy && !st.pruneConfirming {
+		if ui.Button(c.Key("lfs-track"), "Track").Label("Track Pattern").Disabled(busy || pattern == "").Clicked() && pattern != "" && !busy {
 			a.submitLFSTrack()
 		}
 	})
@@ -506,13 +512,13 @@ func (a *app) lfsObjectsSection(c *ui.Context, p palette, st *lfsUIState, busy b
 			options = append(options, st.remote)
 		}
 		ui.Select(c.Key("lfs-remote"), &st.remote, options).Label("LFS Remote").Disabled(busy)
-		if ui.Button(c.Key("lfs-fetch"), "Fetch").Label("Fetch Git LFS Objects").Disabled(busy || st.pruneConfirming).Clicked() && !busy && !st.pruneConfirming {
+		if ui.Button(c.Key("lfs-fetch"), "Fetch").Label("Fetch Git LFS Objects").Disabled(busy).Clicked() && !busy {
 			a.submitLFSFetch()
 		}
-		if ui.Button(c.Key("lfs-pull"), "Pull").Label("Pull Git LFS Objects").Disabled(busy || st.pruneConfirming).Clicked() && !busy && !st.pruneConfirming {
+		if ui.Button(c.Key("lfs-pull"), "Pull").Label("Pull Git LFS Objects").Disabled(busy).Clicked() && !busy {
 			a.submitLFSPull()
 		}
-		if ui.Button(c.Key("lfs-prune"), "Prune").Label("Prune Git LFS Objects").Disabled(busy || st.pruneConfirming).Clicked() && !busy && !st.pruneConfirming {
+		if ui.Button(c.Key("lfs-prune"), "Prune").Label("Prune Git LFS Objects").Disabled(busy).Clicked() && !busy {
 			st.pruneConfirming = true
 		}
 	})
