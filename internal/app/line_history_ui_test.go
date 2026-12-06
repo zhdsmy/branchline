@@ -716,3 +716,50 @@ func TestLineHistoryRepoSwitchClosesAndCancels(t *testing.T) {
 		t.Fatalf("session after switch = %q (loaded=%v), want lh-swap-b loaded", h.app.session.Meta().Path, h.app.session.Loaded())
 	}
 }
+
+// setupScreenshotLineHistory captures the Line History mode of the file
+// inspector: the bar naming the range and revision, the commit of the
+// range chosen, and the head of its patch below. Every pixel-moving input
+// is pinned — fixed authors, fixed timestamps — and the fixture's texts
+// are short: glyphs dominate the baseline's size, so the capture stays
+// within its budget only while the rows carry little of them.
+func setupScreenshotLineHistory(t *testing.T) *testHarness {
+	t.Helper()
+	repo := newDetGitRepo(t, "line-history-fixture")
+	repo.Git("config", "user.name", "A")
+	repo.Git("config", "user.email", "a@x.io")
+	base := screenshotFixtureTime
+	detCommitFile(t, repo, base, "f", "a\nb\nc\n", "write f")
+	detCommitFile(t, repo, base.Add(time.Hour), "f", "a\nb2\nc\n", "edit b")
+	repo.WriteFile("f", "a\nb2\nc\nx\n")
+
+	h := newSnapshotApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	chooseFileMenuItem(t, h, "Unstaged f", "Blame…")
+	h.drain()
+	openBlameLinesHarness(t, h, 2, 2)
+	h.drain()
+
+	// The capture keeps the bar, the list and the head of the patch: the
+	// split moves up so the diff joins them without a band of empty list in
+	// between. It is the user's own control, dragged here as a user would.
+	st0 := h.app.fileInspectorUI()
+	st0.splitSize = 60
+	// The unified layout is the user's own choice: the patch's lines render
+	// once instead of side by side, and the capture of them costs less.
+	st0.diff.SetLayout(1) // editor.DiffUnified
+	h.ui.Frame()
+
+	st := h.app.fileInspectorUI()
+	if st.mode != inspectorModeLines {
+		t.Fatalf("line-history state mode = %d (open=%v), want lines", st.mode, st.open)
+	}
+	if len(st.lines.commits) == 0 {
+		t.Fatal("line-history state has no commits")
+	}
+	if !h.ui.HasText("Line 2 at ") {
+		t.Fatalf("line-history state missing the range badge; texts=%q", h.ui.Texts())
+	}
+	return h
+}
