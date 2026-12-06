@@ -238,6 +238,11 @@ var appCommands = []appCommand{
 			a.openReflogDialog()
 		}
 	}},
+	{ID: menuIDGitignoreTemplate, Title: "Add .gitignore Template…", Menu: "Repository", Enable: cmdEnableHasRepo, Run: func(a *app) {
+		if a.session.HasRepo() {
+			a.openGitignoreTemplateDialog()
+		}
+	}},
 	{ID: menuIDLFS, Title: "Git LFS…", Menu: "Repository", Enable: cmdEnableHasRepo, Run: func(a *app) {
 		if a.session.HasRepo() {
 			a.openLFSDialog()
