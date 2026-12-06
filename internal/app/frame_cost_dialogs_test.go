@@ -198,26 +198,23 @@ func TestFrameCostInteractiveRebaseRows(t *testing.T) {
 // The hunk blocks of the merge editor: frames over 500 conflict blocks must
 // cost no more per frame than over 5, and no frame may run a Git command.
 //
-// The measurement separates the list from the header's progress scan: the
-// scan parses the whole draft text for its count in every frame, so in the
-// as-loaded state — every block still marked — the frame's cost grows with
-// the file however the list draws. The pair measured for the report logs
-// that state; the guard runs over the editor with every block's ours side
-// chosen, a real editing state where the draft carries no markers and the
-// scan leaves early, isolating the list the virtualization covers.
+// The measurement is the as-loaded state, every block still marked: the
+// draft scan parses the file once per draft, not per frame, so steady
+// frames isolate the card list the virtualization covers. A resolved state
+// cannot stand in for it — a resolved block leaves the card list, so no
+// resolution of the draft renders 500 cards.
 func TestFrameCostConflictHunks(t *testing.T) {
-	asLoadedSmall, asLoadedLarge := frameCostPair(t, "ConflictHunksAsLoaded", driveConflictHunks)
-	frameCostReport(t, "ConflictHunksAsLoaded", asLoadedSmall, asLoadedLarge)
-	resolvedSmall, resolvedLarge := frameCostPair(t, "ConflictHunks", func(t *testing.T, scale string) *testHarness {
+	small, large := frameCostPair(t, "ConflictHunks", func(t *testing.T, scale string) *testHarness {
 		h := driveConflictHunks(t, scale)
-		mustClick(t, h, "All Ours")
-		h.ui.Frame()
-		if git.HasConflictMarkers(conflictEditor(h.app).draft) {
-			t.Fatal("fixture: draft still marked after All Ours")
+		if !hasExactText(h.ui, "Conflict 1") {
+			t.Fatalf("fixture: the card list renders no blocks; texts=%q", lastTexts(h.ui, 30))
+		}
+		if !git.HasConflictMarkers(conflictEditor(h.app).draft) {
+			t.Fatal("fixture: the as-loaded draft carries no markers")
 		}
 		return h
 	})
-	frameCostAssert(t, "ConflictHunks", resolvedSmall, resolvedLarge)
+	frameCostAssert(t, "ConflictHunks", small, large)
 }
 
 // The two side previews of the overview, measured only: they render the

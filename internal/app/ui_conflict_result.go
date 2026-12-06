@@ -28,7 +28,7 @@ func (st *conflictEditorState) resultEditorState() *editor.State {
 }
 
 // writeResultDraft replaces the editor's content with a draft the app itself
-// composed — the load, a recompute or a reset. Reset keeps the line endings
+// composed — the load or a reset. Reset keeps the line endings
 // of the text byte for byte and forgets the undo history: the replacement is
 // not the user's edit, and undoing it would resurrect a draft the app
 // dropped.
@@ -109,6 +109,21 @@ func conflictResultHunkEdits(hk git.ConflictHunk, side string, startOf func(line
 	return out
 }
 
+// resultHunkStartOf snapshots the result buffer and returns the byte offset
+// mapping of its lines: the position of each line's first byte, the end of
+// the text past the last line.
+func resultHunkStartOf(buf *editor.Buffer) (func(line int) int, editor.Snapshot) {
+	snap := buf.Snapshot()
+	count := snap.LineCount()
+	startOf := func(line int) int {
+		if line >= count {
+			return snap.Len()
+		}
+		return snap.LineStart(line)
+	}
+	return startOf, snap
+}
+
 // applyConflictResolution replaces the index-th conflict block of the
 // current draft with side through the buffer, one undoable step. The block
 // is parsed out of the draft as it is now — manual edits renumber the blocks
@@ -125,16 +140,8 @@ func (a *app) applyConflictResolution(st *conflictEditorState, index int, side s
 	if index < 0 || index >= len(hunks) {
 		return
 	}
-	hk := hunks[index]
-	snap := buf.Snapshot()
-	count := snap.LineCount()
-	startOf := func(line int) int {
-		if line >= count {
-			return snap.Len()
-		}
-		return snap.LineStart(line)
-	}
-	edits := conflictResultHunkEdits(hk, side, startOf)
+	startOf, _ := resultHunkStartOf(buf)
+	edits := conflictResultHunkEdits(hunks[index], side, startOf)
 	if len(edits) == 0 {
 		return
 	}
@@ -143,11 +150,41 @@ func (a *app) applyConflictResolution(st *conflictEditorState, index int, side s
 	st.userEditSynced()
 }
 
-// resultDecorations recomputes the line washes and the action bars of the
+// applyAllConflictResolutions resolves every complete conflict block of the
+// current draft to side as a single undoable step. The per-block deletions
+// are computed one block at a time — the same edits a click of that block's
+// own resolution applies — and applied together, in the offsets of the text
+// as it is now: the resolution of the whole strip undoes at once, not block
+// by block.
+func (a *app) applyAllConflictResolutions(st *conflictEditorState, side string) {
+	st.syncResultDraft()
+	buf := st.resultEditor.Buffer
+	if buf == nil {
+		return
+	}
+	hunks := git.ParseConflictHunks(st.draft)
+	if len(hunks) == 0 {
+		return
+	}
+	startOf, _ := resultHunkStartOf(buf)
+	var edits []editor.Edit
+	for _, hk := range hunks {
+		edits = append(edits, conflictResultHunkEdits(hk, side, startOf)...)
+	}
+	if len(edits) == 0 {
+		return
+	}
+	buf.Edit(edits...)
+	st.syncResultDraft()
+	st.userEditSynced()
+}
+
+// resultDecorations rebuilds the line washes and the action bars of the
 // draft's conflict blocks when the buffer's version — or the theme's
 // polarity, which picks their colors — changed since they were computed.
-// The parse is the draft's own: manual edits move, split and drop the blocks
-// exactly as it reads.
+// The parse is the draft scan's own, shared with the cards and the count:
+// manual edits move, split and drop the blocks exactly as it reads, and a
+// recomputation parses nothing the frame already parsed.
 func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	buf := st.resultEditor.Buffer
 	if buf == nil {
@@ -161,7 +198,7 @@ func (a *app) resultDecorations(st *conflictEditorState, p palette) {
 	st.resultDecorVer = version
 	st.resultDecorDark = p.dark
 
-	hunks := git.ParseConflictHunks(st.draft)
+	hunks := st.draftScan().blocks
 	backgrounds := st.resultBackgrounds[:0]
 	for _, hk := range hunks {
 		oursEnd := hk.Mid

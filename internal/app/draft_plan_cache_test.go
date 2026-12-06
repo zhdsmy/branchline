@@ -243,7 +243,7 @@ func TestDraftPlanCacheConflictEditorDraftEdits(t *testing.T) {
 
 	// Resetting the draft clears the cached scan so stale markers cannot remain.
 	st.resetDraft()
-	if st.scan != (conflictScan{}) {
+	if st.scan.draft != "" || st.scan.markers || st.scan.hunks != 0 || len(st.scan.blocks) != 0 {
 		t.Fatalf("resetDraft left cached scan populated: %+v", st.scan)
 	}
 }
