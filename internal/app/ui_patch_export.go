@@ -101,21 +101,28 @@ func (a *app) startPatchExport(cm git.Commit) {
 }
 
 // exportPatch reads the mailbox patch of hash in the background and writes
-// it to path on this Mac, toasting the outcome. The read runs through
+// it to path on this Mac, through the generic patch export of
+// exportPatchReader.
+func (a *app) exportPatch(hash, path string) {
+	a.exportPatchReader(path, func(repo *git.Repo) (string, error) {
+		return repo.FormatPatch(hash)
+	})
+}
+
+// exportPatchReader reads a patch text through read in the background and
+// writes it to path on this Mac, toasting the outcome. The read runs through
 // sessionRead without touching disk, so a canceled, superseded or
 // repo-switched read never writes anything. Once the read succeeds on the UI
 // thread, the local write runs serialized against other exports and checks
 // the target path's sequence before creating the temporary file and before
 // renaming, so an older export never overwrites a newer one to the same path
 // and every completed write or failure reports its toast.
-func (a *app) exportPatch(hash, path string) {
+func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error)) {
 	st := patchExportUI(a)
 	key := filepath.Clean(path)
 	seq := st.nextSeq(key)
 	scope := "patch-export:" + key
-	sessionRead(a.session, scope, func(repo *git.Repo) (string, error) {
-		return repo.FormatPatch(hash)
-	}, func(patch string, err error) {
+	sessionRead(a.session, scope, read, func(patch string, err error) {
 		if err != nil {
 			a.toast = "Cannot save patch: " + strings.TrimSpace(git.RedactText(err.Error()))
 			return

@@ -365,6 +365,9 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 		if m.Item("Rename…").Disabled(busy).Chosen() {
 			a.openRenameStashDialog(s)
 		}
+		if m.Item("Save as Patch…").Disabled(busy || !a.session.Loaded()).Chosen() {
+			a.startStashPatchExport(s)
+		}
 		m.Separator()
 		if m.Item("Drop…").Disabled(busy).Chosen() {
 			a.openDropStashDialog(s)

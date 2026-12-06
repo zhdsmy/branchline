@@ -4,6 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
@@ -103,5 +104,39 @@ func (a *app) submitRenameStash() {
 	a.closeRenameStashDialog()
 	a.session.do("Rename "+target.name, func(r *git.Repo) error {
 		return r.StashRenameEntry(target.selection, message, target.groupCount)
+	})
+}
+
+// startStashPatchExport runs the stash entry's Save as Patch flow: ask
+// where to save with the system save panel, then read the entry's patch by
+// its commit hash — a hash names content, never a position, so an entry
+// pushed on top while the panel waits cannot redirect the export — and
+// write it to the chosen path. Everything the workers need is captured here
+// on the UI thread, as the commit's export does; a cancel or an error of
+// the panel ends the flow silently.
+func (a *app) startStashPatchExport(s git.Stash) {
+	win := a.win
+	pick := savePatchPathFn
+	repoGen := a.session.Generation()
+	hash := s.Hash
+	opts := mygo.SaveDialogOptions{
+		Parent:      win,
+		Title:       "Save Stash as Patch",
+		DefaultPath: git.StashPatchFileName(s.Message),
+		Filters:     []mygo.FileFilter{{Name: "Patches", Extensions: []string{"patch"}}},
+	}
+	a.spawn(func() {
+		path, err := pick(opts)
+		if err != nil || path == "" {
+			return
+		}
+		a.post(func() {
+			if a.session.Generation() != repoGen {
+				return
+			}
+			a.exportPatchReader(path, func(repo *git.Repo) (string, error) {
+				return repo.StashPatch(hash)
+			})
+		})
 	})
 }

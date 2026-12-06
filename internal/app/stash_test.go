@@ -615,7 +615,7 @@ func TestStashApplyDialogAndDirectPop(t *testing.T) {
 		if err := h.ui.RightClick("Stash stash@{0}"); err != nil {
 			t.Fatalf("right-click stash row: %v", err)
 		}
-		if got, want := h.ui.Menu(), []string{"Apply…", "Pop", "-", "Rename…", "-", "Drop…"}; strings.Join(got, "|") != strings.Join(want, "|") {
+		if got, want := h.ui.Menu(), []string{"Apply…", "Pop", "-", "Rename…", "Save as Patch…", "-", "Drop…"}; strings.Join(got, "|") != strings.Join(want, "|") {
 			t.Fatalf("context menu = %v, want %v", got, want)
 		}
 		if err := h.ui.ChooseMenuItem("Apply…"); err != nil {
