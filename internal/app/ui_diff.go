@@ -22,6 +22,17 @@ const defaultMaxDiffBytes = 2 << 20
 // diffKind identifies which Git diff source a diffRequest loads.
 type diffKind uint8
 
+// diffNavEditorBindings takes the change navigation's keys away from the
+// editors of every diff the panels show: a binding to editor.NoCommand
+// makes the editor leave the key rather than running its own command for
+// it — moving the caret to the start or the end of the document — so the
+// navigation's window shortcuts answer it. The one slice serves every diff
+// state: the editors read bindings, never write them.
+var diffNavEditorBindings = []editor.Binding{
+	{Mods: ui.Cmd, Key: ui.KeyUp, Command: editor.NoCommand},
+	{Mods: ui.Cmd, Key: ui.KeyDown, Command: editor.NoCommand},
+}
+
 const (
 	diffNone diffKind = iota
 	// diffCommitFile compares one file in a commit against its first parent
@@ -266,6 +277,13 @@ type diffPanel struct {
 	// from the frame's palette and initializes the closure once per panel.
 	historyActionText   ui.Color
 	historyActionRender func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions)
+	// diffNavPrevKey and diffNavNextKey are the window shortcut handlers of
+	// the change navigation, built once per panel so the registration in
+	// diffNavGroup allocates nothing per frame. They read the diff state
+	// fresh when a key fires (diffNavJump), so they never capture a frame's
+	// navigation position.
+	diffNavPrevKey func()
+	diffNavNextKey func()
 }
 
 func (d *diffPanel) limit() int {
@@ -931,6 +949,15 @@ func (d *diffPanel) body(c *ui.Context, s *repoSession, scope string, p palette)
 		d.emptyPlaceholder(c, p)
 	case d.state != nil:
 		d.state.Layout = d.layout
+		// The editors of the diff's sides let go of the change navigation's
+		// keys: with the focus inside the diff ⌘↑ and ⌘↓ walk the changes as
+		// everywhere else, rather than moving the caret to the start or the
+		// end of the document. The editors keep everything else of theirs,
+		// ⇧⌘↑ and ⇧⌘↓ selecting to the ends included. The bindings are set
+		// where the state renders rather than once at its creation: the state
+		// is built outside this file, and an app or a future framework path
+		// replacing the bindings must not silently drop the navigation's.
+		d.state.Bindings = diffNavEditorBindings
 		if s != nil {
 			applyDiffDisplayPrefs(d.state, s.Settings(), s.DiffTabWidth(), s.DiffWrap())
 		}
