@@ -417,6 +417,17 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 				}
 			}
 		}
+		// The repository items of the Open Recent submenu join the table
+		// enabled: switching the repository is never the busy side of an
+		// operation, exactly as the Dock menu answers the same choices at
+		// any time, so the dialog gate alone greys them.
+		if parent := a.menubar.ItemByID(menuIDOpenRecent); parent != nil {
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					states[it.ID] = true
+				}
+			}
+		}
 	}
 	if a.dialogOpen {
 		for id := range states {
@@ -477,6 +488,23 @@ func (a *app) syncMenuBarEnabled() {
 		}
 		if got, ok := a.menubarEnabled[menuIDCustomCommands]; !ok || got != want {
 			a.menubarEnabled[menuIDCustomCommands] = want
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					apply(it, want)
+				}
+			}
+		}
+	}
+
+	// The repository items of the Open Recent submenu share their enabled
+	// state the same way: nothing but the dialog gate greys them, so one
+	// memory keyed by the parent item's constant ID applies a change to
+	// every item — and quiet frames, or a list change under an unchanged
+	// gate, apply nothing.
+	if parent := a.menubar.ItemByID(menuIDOpenRecent); parent != nil {
+		want := !a.dialogOpen
+		if got, ok := a.menubarEnabled[menuIDOpenRecent]; !ok || got != want {
+			a.menubarEnabled[menuIDOpenRecent] = want
 			for _, it := range parent.Submenu {
 				if it.Click != nil {
 					apply(it, want)

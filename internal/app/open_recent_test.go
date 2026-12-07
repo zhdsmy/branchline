@@ -336,6 +336,101 @@ func TestOpenRecentClickMissingRepoToasts(t *testing.T) {
 	}
 }
 
+// Every repository item of the submenu joins the enabled-state table the
+// dialog gate reads, with the enabled state true before the gate: a test
+// building the bar against a seeded store finds each item's ID in
+// menuBarEnabledStates, so a frame drawing a dialog can grey it.
+func TestOpenRecentItemsJoinManagedSet(t *testing.T) {
+	h := newTestApp(t)
+	alpha := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "mg-alpha"), Name: "mg-alpha"})
+	beta := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "mg-beta"), Name: "mg-beta"})
+	installMenuBar(h)
+
+	states := h.app.menuBarEnabledStates()
+	for _, r := range []store.Repo{alpha, beta} {
+		id := menuIDOpenRecentPrefix + r.ID
+		if state, ok := states[id]; !ok {
+			t.Errorf("item %q is no entry of menuBarEnabledStates; a dialog cannot gate it", id)
+		} else if !state {
+			t.Errorf("item %q state = false in menuBarEnabledStates, want true before the dialog gate", id)
+		}
+	}
+	// The placeholder item carries no ID and no Click, so nothing about it
+	// enters the table; with items present the table covers them alone.
+	for id := range states {
+		if strings.HasPrefix(id, menuIDOpenRecentPrefix) && id != menuIDOpenRecentPrefix+alpha.ID && id != menuIDOpenRecentPrefix+beta.ID {
+			t.Errorf("menuBarEnabledStates holds the unknown open-recent item %q", id)
+		}
+	}
+}
+
+// A dialog of the main window disables every repository item of the
+// submenu, closing the dialog enables them again, and each transition
+// applies exactly one SetEnabled per item — quiet frames apply nothing.
+func TestOpenRecentEnabledFollowsDialogGate(t *testing.T) {
+	alpha := newGitRepo(t, "or-gate-alpha")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+
+	h := newTestApp(t)
+	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+	beta := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "or-gate-beta"), Name: "or-gate-beta"})
+	rig := installMenuBar(h)
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+
+	ids := []string{menuIDOpenRecentPrefix + beta.ID, menuIDOpenRecentPrefix + alphaSaved.ID}
+	for _, id := range ids {
+		if state, applied := rig.states[id]; !applied {
+			t.Fatalf("item %q was never synced to the menu; the test proves nothing", id)
+		} else if !state {
+			t.Fatalf("item %q not enabled without a dialog; the cycle counts would not flip it", id)
+		}
+	}
+
+	// Open the not-a-git notice of a dropped folder: a dialog the window
+	// itself opens.
+	rig.resetCounters()
+	if !h.ui.DropFiles(dropCenterX, dropCenterY, t.TempDir()) {
+		t.Fatal("setup: the window did not take the non-git folder")
+	}
+	h.drain()
+	if !h.ui.HasText("Not a Git Repository") {
+		t.Fatalf("setup: the not-a-git notice did not open; texts=%q", h.ui.Texts())
+	}
+	for _, id := range ids {
+		if rig.states[id] {
+			t.Errorf("item %q enabled with a dialog open", id)
+		}
+		if rig.applied[id] != 1 {
+			t.Errorf("opening the dialog applied item %q %d time(s), want exactly 1", id, rig.applied[id])
+		}
+	}
+
+	rig.resetCounters()
+	h.ui.Frame()
+	if n := rig.totalApplications(); n != 0 {
+		t.Fatalf("a quiet frame with the dialog open applied the enabled state %d time(s), want 0", n)
+	}
+
+	rig.resetCounters()
+	mustClick(t, h, "Close")
+	h.ui.Frame()
+	for _, id := range ids {
+		if !rig.states[id] {
+			t.Errorf("item %q not enabled again after the dialog closed", id)
+		}
+		if rig.applied[id] != 1 {
+			t.Errorf("closing the dialog applied item %q %d time(s), want exactly 1", id, rig.applied[id])
+		}
+	}
+
+	rig.resetCounters()
+	h.ui.Frame()
+	if n := rig.totalApplications(); n != 0 {
+		t.Fatalf("a quiet frame after the dialog closed applied the enabled state %d time(s), want 0", n)
+	}
+}
+
 // A click resolving to no app — the getter answers nil before startup
 // assigns it — does nothing.
 func TestOpenRecentClickNilAppIsNoOp(t *testing.T) {
