@@ -26,6 +26,7 @@ type lineHistoryCountExec struct {
 
 	mu     sync.Mutex
 	lruns  int
+	largs  [][]string
 	totalc int
 }
 
@@ -39,6 +40,7 @@ func (e *lineHistoryCountExec) Run(ctx context.Context, stdin []byte, args ...st
 	for _, a := range args {
 		if strings.HasPrefix(a, "-L") {
 			e.lruns++
+			e.largs = append(e.largs, append([]string(nil), args...))
 			break
 		}
 	}
@@ -50,6 +52,21 @@ func (e *lineHistoryCountExec) lcount() int {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.lruns
+}
+
+func (e *lineHistoryCountExec) totalCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.totalc
+}
+
+func (e *lineHistoryCountExec) lastLArgs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.largs) == 0 {
+		return nil
+	}
+	return append([]string(nil), e.largs[len(e.largs)-1]...)
 }
 
 // lineHistoryBlockerExecutor blocks the first git invocation carrying a -L
@@ -393,11 +410,10 @@ func TestLineHistoryModeEmptyAndLimitCopy(t *testing.T) {
 		}
 	})
 
-	t.Run("limit notice", func(t *testing.T) {
-		repo := blameStreamFixture(t, "lh-limit")
-		// 200 canned records, each a well-formed commit with an empty patch:
-		// the parsing must accept them and the notice must render. Real
-		// subjects are irrelevant — the count is what matters.
+	t.Run("exact limit hides notice", func(t *testing.T) {
+		repo := blameStreamFixture(t, "lh-limit-exact")
+		// Exactly 200 commits: nothing was truncated, so the cap notice must
+		// not appear even though the list holds the full 200 commits.
 		var b strings.Builder
 		for i := 1; i <= 200; i++ {
 			hash := fmt.Sprintf("%040x", i)
@@ -413,8 +429,93 @@ func TestLineHistoryModeEmptyAndLimitCopy(t *testing.T) {
 		if len(st.lines.commits) != 200 {
 			t.Fatalf("commits = %d, want the 200 canned records", len(st.lines.commits))
 		}
+		if h.ui.HasText("Showing the latest 200 commits") {
+			t.Fatalf("limit notice rendered when commit count exactly equals limit; texts=%q", h.ui.Texts())
+		}
+	})
+
+	t.Run("over limit truncates and shows notice", func(t *testing.T) {
+		repo := blameStreamFixture(t, "lh-limit-over")
+		// 201 records (limit+1): more commits exist past the cap, so the list
+		// keeps only the newest 200 and renders the cap notice underneath.
+		var b strings.Builder
+		for i := 1; i <= 201; i++ {
+			hash := fmt.Sprintf("%040x", i)
+			fmt.Fprintf(&b, "\x1e%s\x1f\x1fAda\x1fada@x.io\x1f1700000000\x1f\x1fchange %d\n\n", hash, i)
+		}
+		fake := writeLineHistoryFakeGit(t, b.String())
+		ex := &git.LocalExecutor{Dir: repo.Path(), Git: fake}
+		h := openBlameHarness(t, repo, "code.txt", ex)
+		h.drain()
+		openBlameLinesHarness(t, h, 3, 5)
+		h.drain()
+		st := h.app.fileInspectorUI()
+		if len(st.lines.commits) != 200 {
+			t.Fatalf("commits = %d, want 200 (truncated from 201)", len(st.lines.commits))
+		}
 		if !h.ui.HasText("Showing the latest 200 commits") {
 			t.Fatalf("missing the limit notice; texts=%q", h.ui.Texts())
+		}
+	})
+
+	t.Run("real git requests limit+1 and distinguishes exact from truncated", func(t *testing.T) {
+		origLimit := lineHistoryUILimit
+		lineHistoryUILimit = 3
+		t.Cleanup(func() { lineHistoryUILimit = origLimit })
+
+		repo := newGitRepo(t, "lh-limit-real")
+		repo.CommitFile("f.txt", "a\nv1\nc\n", "c1")
+		repo.CommitFile("f.txt", "a\nv2\nc\n", "c2")
+		repo.CommitFile("f.txt", "a\nv3\nc\n", "c3")
+		repo.WriteFile("f.txt", "a\nv3\nc\ndirty\n")
+
+		ex := &lineHistoryCountExec{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+		h := openBlameHarness(t, repo, "f.txt", ex)
+		h.drain()
+		openBlameLinesHarness(t, h, 2, 2)
+		h.drain()
+
+		// Exactly 3 commits with limit 3: git was asked for -n 4 (limit+1),
+		// all 3 commits render, and no truncation notice appears.
+		args := ex.lastLArgs()
+		hasN4 := false
+		for i := 0; i+1 < len(args); i++ {
+			if args[i] == "-n" && args[i+1] == "4" {
+				hasN4 = true
+				break
+			}
+		}
+		if !hasN4 {
+			t.Fatalf("git log -L args = %q, want -n 4 (limit+1)", args)
+		}
+		st := h.app.fileInspectorUI()
+		if len(st.lines.commits) != 3 {
+			t.Fatalf("exact-limit commits = %d, want 3", len(st.lines.commits))
+		}
+		if h.ui.HasText("Showing the latest 3 commits") {
+			t.Fatalf("limit notice rendered for exact 3-commit history; texts=%q", h.ui.Texts())
+		}
+
+		// Adding a 4th commit to line 2 pushes past the cap: the UI keeps
+		// only the newest 3 commits and shows the truncation notice.
+		closeInspector(t, h)
+		repo.CommitFile("f.txt", "a\nv4\nc\n", "c4")
+		repo.WriteFile("f.txt", "a\nv4\nc\ndirty\n")
+		h.app.session.Reload()
+		h.drain()
+		chooseFileMenuItem(t, h, "Unstaged f.txt", "Blame…")
+		h.drain()
+		openBlameLinesHarness(t, h, 2, 2)
+		h.drain()
+
+		if len(st.lines.commits) != 3 {
+			t.Fatalf("truncated commits = %d, want 3", len(st.lines.commits))
+		}
+		if st.lines.commits[0].Subject != "c4" || st.lines.commits[2].Subject != "c2" {
+			t.Fatalf("truncated list = [%s..%s], want [c4..c2]", st.lines.commits[0].Subject, st.lines.commits[2].Subject)
+		}
+		if !h.ui.HasText("Showing the latest 3 commits") {
+			t.Fatalf("missing truncation notice for 4-commit history with limit 3; texts=%q", h.ui.Texts())
 		}
 	})
 }

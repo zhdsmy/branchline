@@ -22,11 +22,13 @@ type lineHistoryState struct {
 	start  int
 	end    int
 
-	commits []git.LineHistoryCommit
-	loading bool
-	err     error
-	sel     int
-	list    ui.ListState
+	commits   []git.LineHistoryCommit
+	limit     int
+	truncated bool
+	loading   bool
+	err       error
+	sel       int
+	list      ui.ListState
 }
 
 // blameSelectionRange is the line range the blame row's context menu offers
@@ -81,6 +83,8 @@ func (a *app) openLineHistory(start, end int) {
 		lines.start = start
 		lines.end = end
 		lines.commits = nil
+		lines.limit = 0
+		lines.truncated = false
 		lines.err = nil
 		lines.loading = false
 		lines.sel = -1
@@ -91,14 +95,21 @@ func (a *app) openLineHistory(start, end int) {
 	a.fileInspectorModeEntered()
 }
 
-// lineHistoryUILimit caps the line history walk: the newest commits of the
-// range, with no pagination.
-const lineHistoryUILimit = 200
+// defaultLineHistoryUILimit is the default cap for the line history walk:
+// the newest commits of the range, with no pagination. lineHistoryUILimit
+// is a variable so tests can inject a small cap on the UI thread (captured
+// before starting the background read) without creating 200+ real commits.
+const defaultLineHistoryUILimit = 200
+
+var lineHistoryUILimit = defaultLineHistoryUILimit
 
 // startLineHistoryLoad begins the asynchronous read of the commits that
 // changed the inspector's line range. Two reads of the scope supersede each
 // other — a new range cancels the old read's git — and a completion arriving
-// after the range, file or revision moved on is dropped.
+// after the range, file or revision moved on is dropped. The UI asks git
+// for limit+1 commits so an exact-limit history does not display the
+// truncation notice; when more than limit commits arrive, only the newest
+// limit are kept and truncated is set.
 func (a *app) startLineHistoryLoad() {
 	st := a.fileInspectorUI()
 	if !st.open || !a.session.HasRepo() {
@@ -106,9 +117,15 @@ func (a *app) startLineHistoryLoad() {
 	}
 	lines := &st.lines
 	path, rev, start, end := st.path, lines.rev, lines.start, lines.end
+	limit := lineHistoryUILimit
+	if limit <= 0 {
+		limit = defaultLineHistoryUILimit
+	}
+	lines.limit = limit
+	lines.truncated = false
 	lines.loading = true
 	started := sessionRead(a.session, lineHistoryScope, func(repo *git.Repo) ([]git.LineHistoryCommit, error) {
-		return repo.LineHistory(path, start, end, rev, lineHistoryUILimit)
+		return repo.LineHistory(path, start, end, rev, limit+1)
 	}, func(commits []git.LineHistoryCommit, err error) {
 		if !st.open || st.path != path || st.lines.rev != rev || st.lines.start != start || st.lines.end != end {
 			// The freshest read no longer matches what the inspector shows.
@@ -119,13 +136,19 @@ func (a *app) startLineHistoryLoad() {
 		if err != nil {
 			st.lines.err = err
 			st.lines.commits = nil
+			st.lines.truncated = false
 			return
 		}
 		st.lines.err = nil
+		truncated := len(commits) > limit
+		if truncated {
+			commits = commits[:limit]
+		}
 		if commits == nil {
 			commits = []git.LineHistoryCommit{}
 		}
 		st.lines.commits = commits
+		st.lines.truncated = truncated
 		if len(commits) == 0 {
 			st.lines.sel = -1
 			st.diff.Clear(a.session, fileHistoryDiffScope)
@@ -164,6 +187,7 @@ func (a *app) retryLineHistoryLoad() {
 	st := a.fileInspectorUI()
 	st.lines.err = nil
 	st.lines.commits = nil
+	st.lines.truncated = false
 	a.startLineHistoryLoad()
 }
 
@@ -230,10 +254,14 @@ func (a *app) lineHistoryList(c *ui.Context, p palette) {
 					a.loadLineHistoryDiff(st.lines.commits[st.lines.sel])
 				}
 			})
-		if len(st.lines.commits) >= lineHistoryUILimit {
+		if st.lines.truncated {
+			limit := st.lines.limit
+			if limit <= 0 {
+				limit = defaultLineHistoryUILimit
+			}
 			ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 			ui.Row(c.Key("line-history-limit-row")).FillWidth().Padding(6, 14).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "Showing the latest "+strconv.Itoa(lineHistoryUILimit)+" commits").FontSize(12).TextColor(p.muted).SingleLine()
+				ui.Text(c, "Showing the latest "+strconv.Itoa(limit)+" commits").FontSize(12).TextColor(p.muted).SingleLine()
 			})
 		}
 	})
