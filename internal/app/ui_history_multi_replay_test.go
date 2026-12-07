@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
 // The pure feasibility rules of the multi-commit replay menu items: both
@@ -1302,6 +1303,151 @@ func TestMultiReplayRevertConflictAbortRestoresHead(t *testing.T) {
 	}
 	if got := h.app.session.Snapshot().Status.State; got != "" {
 		t.Fatalf("state after revert abort = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// --- SSH loopback ---
+
+// remoteMultiPickSide builds the divergent side-branch fixture on the
+// server: side adds s1.txt, rewrites f.txt and adds s3.txt, main adds
+// tip.txt on its own. Returns the side commits oldest first.
+func remoteMultiPickSide(t *testing.T, srv *sshtest.Target, dir string) []string {
+	t.Helper()
+	srv.WriteFile(t, dir, "f.txt", []byte("line\n"))
+	srv.RunGit(t, dir, "add", "--", "f.txt")
+	srv.RunGit(t, dir, "commit", "-q", "-m", "base commit")
+	srv.RunGit(t, dir, "checkout", "-q", "-b", "side")
+	s1 := remoteCommitFile(t, srv, dir, "s1.txt", "side one\n", "s1 add file")
+	srv.WriteFile(t, dir, "f.txt", []byte("side line\n"))
+	srv.RunGit(t, dir, "add", "--", "f.txt")
+	srv.RunGit(t, dir, "commit", "-q", "-m", "s2 rewrite f")
+	s2 := strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "HEAD"))
+	s3 := remoteCommitFile(t, srv, dir, "s3.txt", "side three\n", "s3 add file")
+	srv.RunGit(t, dir, "checkout", "-q", "main")
+	remoteCommitFile(t, srv, dir, "tip.txt", "tip\n", "add tip file")
+	return []string{s1, s2, s3}
+}
+
+// remoteMultiPickConflict builds the conflict fixture on the server: the
+// same side branch, but main rewrites f.txt its own way so the middle pick
+// conflicts. Returns the side commits oldest first and main's tip.
+func remoteMultiPickConflict(t *testing.T, srv *sshtest.Target, dir string) ([]string, string) {
+	t.Helper()
+	srv.WriteFile(t, dir, "f.txt", []byte("line\n"))
+	srv.RunGit(t, dir, "add", "--", "f.txt")
+	srv.RunGit(t, dir, "commit", "-q", "-m", "base commit")
+	srv.RunGit(t, dir, "checkout", "-q", "-b", "side")
+	s1 := remoteCommitFile(t, srv, dir, "s1.txt", "side one\n", "s1 add file")
+	srv.WriteFile(t, dir, "f.txt", []byte("picked\n"))
+	srv.RunGit(t, dir, "add", "--", "f.txt")
+	srv.RunGit(t, dir, "commit", "-q", "-m", "s2 rewrite f")
+	s2 := strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "HEAD"))
+	s3 := remoteCommitFile(t, srv, dir, "s3.txt", "side three\n", "s3 add file")
+	srv.RunGit(t, dir, "checkout", "-q", "main")
+	srv.WriteFile(t, dir, "f.txt", []byte("diverged\n"))
+	srv.RunGit(t, dir, "add", "--", "f.txt")
+	srv.RunGit(t, dir, "commit", "-q", "-m", "main diverges")
+	tip := strings.TrimSpace(srv.RunGit(t, dir, "rev-parse", "HEAD"))
+	return []string{s1, s2, s3}, tip
+}
+
+// Over a real SSH connection the multi-commit cherry-pick applies the three
+// selected commits oldest first on the server: the log reads back in reverse
+// order, every file lands byte-exact, and no operation state survives —
+// every assertion read back off the server through a second SSH channel.
+func TestMultiReplayCherryPickLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	side := remoteMultiPickSide(t, srv, repo.Path)
+
+	h := newTestApp(t, repo)
+	openSSHHistoryPage(t, h, repo)
+	openMultiReplay(t, h, side, []string{"s1 add file", "s2 rewrite f", "s3 add file"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("SSH multi cherry-pick failed: %v", err)
+	}
+	subjects := quickRemoteSubjects(t, srv, repo.Path)
+	want := []string{"s3 add file", "s2 rewrite f", "s1 add file", "add tip file", "base commit", "initial commit"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("remote log after multi cherry-pick = %v, want %v", subjects, want)
+	}
+	for rel, content := range map[string]string{"s1.txt": "side one\n", "s3.txt": "side three\n", "f.txt": "side line\n"} {
+		if got := srv.ReadFile(t, repo.Path, rel); string(got) != content {
+			t.Fatalf("remote %s after pick = %q, want %q", rel, string(got), content)
+		}
+	}
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "status", "--porcelain")); out != "" {
+		t.Fatalf("remote working tree dirty after pick: %q", out)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after clean multi cherry-pick = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// Over SSH the conflicted middle pick stops the sequence with the first
+// commit already applied, and aborting through the banner returns the
+// server's repository to exactly the pre-pick state.
+func TestMultiReplayConflictAbortLoopbackSSH(t *testing.T) {
+	repo, srv := loopbackSSHRepo(t)
+	side, tip := remoteMultiPickConflict(t, srv, repo.Path)
+
+	h := newTestApp(t, repo)
+	openSSHHistoryPage(t, h, repo)
+	openMultiReplay(t, h, side, []string{"s1 add file", "s2 rewrite f", "s3 add file"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	st := h.app.session.Snapshot().Status
+	if st.State != "cherry-pick" {
+		t.Fatalf("state after conflicting multi cherry-pick = %q, want cherry-pick", st.State)
+	}
+	if !st.Conflicted() {
+		t.Fatalf("fixture: the middle pick did not conflict: %+v", st)
+	}
+	if st.Operation != side[1] {
+		t.Fatalf("operation target = %q, want the middle commit %q", st.Operation, side[1])
+	}
+	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "s1 add file" {
+		t.Fatalf("first pick missing before the conflict: subject %q", subject)
+	}
+	if !hasExactText(h.ui, "Cherry-pick in progress. Resolve conflicts and stage the files to continue, or abort.") {
+		t.Fatalf("conflict banner copy missing; texts=%q", h.ui.Texts())
+	}
+
+	if err := h.ui.Click("Abort Operation"); err != nil {
+		t.Fatalf("click Abort Operation: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm Abort"); err != nil {
+		t.Fatalf("click Confirm Abort: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("SSH abort of the multi cherry-pick failed: %v", err)
+	}
+	if head := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD")); head != tip {
+		t.Fatalf("remote HEAD after abort = %q, want pre-pick %q", head, tip)
+	}
+	if got := srv.ReadFile(t, repo.Path, "f.txt"); string(got) != "diverged\n" {
+		t.Fatalf("remote f.txt after abort = %q, want diverged", string(got))
+	}
+	if out := srv.RunShell(t, "ls "+git.ShellQuote(repo.Path)+"/s1.txt 2>/dev/null && echo present || echo absent"); strings.TrimSpace(out) != "absent" {
+		t.Fatalf("the first pick survived the abort on the server: %q", out)
+	}
+	if out := strings.TrimSpace(srv.RunGit(t, repo.Path, "status", "--porcelain")); out != "" {
+		t.Fatalf("remote working tree dirty after abort: %q", out)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after abort = %q, want empty", got)
 	}
 	bannerGone(t, h)
 }
