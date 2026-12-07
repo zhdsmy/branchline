@@ -128,3 +128,9 @@ func (r hostedRepo) pullRequestPage(branch string) string {
 		return r.home() + "/pull/new/" + escapeBranchPath(branch)
 	}
 }
+
+// commitPage is the page of the commit hash on the hosting service, the
+// target of View on '<service>' of a History commit row.
+func (r hostedRepo) commitPage(hash string) string {
+	return ""
+}

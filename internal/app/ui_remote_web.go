@@ -139,6 +139,21 @@ func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
 	return out
 }
 
+// preferredHostedRemote is the hosted remote a web entry targets by
+// default: origin when origin itself is hosted, the first hosted remote of
+// the snapshot's order otherwise, and false when no remote is hosted.
+func preferredHostedRemote(remotes []pushPRRemote) (pushPRRemote, bool) {
+	if len(remotes) == 0 {
+		return pushPRRemote{}, false
+	}
+	for _, r := range remotes {
+		if r.name == "origin" {
+			return r, true
+		}
+	}
+	return remotes[0], true
+}
+
 // upstreamRemote splits the branch's upstream into its remote and the branch
 // name there by the longest remote prefix, as remote names can contain
 // slashes themselves. known is false when no remote of the snapshot names it.
@@ -244,13 +259,8 @@ func (a *app) openPushPRDialog(br git.Branch) {
 	st.pushBranch = br.Name
 	st.pushExpectHash = br.Hash
 	st.pushRemotes = remotes
-	st.pushSelText = pushPRRemoteDisplay(remotes[0])
-	for _, r := range remotes {
-		if r.name == "origin" {
-			st.pushSelText = pushPRRemoteDisplay(r)
-			break
-		}
-	}
+	preferred, _ := preferredHostedRemote(remotes)
+	st.pushSelText = pushPRRemoteDisplay(preferred)
 }
 
 // pushPRSelected is the remote the dialog's choice currently names, false
