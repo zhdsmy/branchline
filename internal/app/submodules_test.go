@@ -1127,14 +1127,17 @@ func TestMenuBarUpdateSubmodulesPositionAndEnabled(t *testing.T) {
 		t.Fatal("Update Submodules disabled in a repository with submodules")
 	}
 
-	// The item stands right behind Apply Patch…, inside its group: Add
-	// Submodule…, then the separator and Show in Finder follow it.
+	// The item stands inside the Apply Patch… group, behind Apply Patch…
+	// and Apply Patch from Clipboard: Add Submodule…, then the separator
+	// and Show in Finder follow it.
 	items := repositoryMenuItems(t, rig)
-	applyIdx, updateIdx, addIdx, finderIdx := -1, -1, -1, -1
+	applyIdx, clipIdx, updateIdx, addIdx, finderIdx := -1, -1, -1, -1, -1
 	for i, entry := range items {
 		switch entry {
 		case "Apply Patch…":
 			applyIdx = i
+		case "Apply Patch from Clipboard":
+			clipIdx = i
 		case "Update Submodules":
 			updateIdx = i
 		case "Add Submodule…":
@@ -1143,11 +1146,11 @@ func TestMenuBarUpdateSubmodulesPositionAndEnabled(t *testing.T) {
 			finderIdx = i
 		}
 	}
-	if applyIdx < 0 || updateIdx < 0 || addIdx < 0 || finderIdx < 0 {
-		t.Fatalf("Repository menu items %q miss one of Apply Patch…, Update Submodules, Add Submodule…, Show in Finder", items)
+	if applyIdx < 0 || clipIdx < 0 || updateIdx < 0 || addIdx < 0 || finderIdx < 0 {
+		t.Fatalf("Repository menu items %q miss one of Apply Patch…, Apply Patch from Clipboard, Update Submodules, Add Submodule…, Show in Finder", items)
 	}
-	if updateIdx != applyIdx+1 {
-		t.Fatalf("Update Submodules at position %d, want right behind Apply Patch… at %d; items %q", updateIdx, applyIdx, items)
+	if clipIdx != applyIdx+1 || updateIdx != clipIdx+1 {
+		t.Fatalf("Apply Patch from Clipboard at %d and Update Submodules at %d, want the two directly behind Apply Patch… at %d; items %q", clipIdx, updateIdx, applyIdx, items)
 	}
 	if addIdx != updateIdx+1 || items[addIdx+1] != "-" || finderIdx != addIdx+2 {
 		t.Fatalf("Update Submodules is not inside the Apply Patch… group ahead of Add Submodule…; items %q", items)
