@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/egoist/mygo"
@@ -93,6 +94,14 @@ const (
 // start enabled, and the per-frame syncMenuBarEnabled applies the real
 // state once the menu is attached.
 func appMenuBar(getApp func() *app) *mygo.Menu {
+	var recent []recentRepoEntry
+	if a := getApp(); a != nil && a.store != nil {
+		recent = recentRepoEntries(a.store.Repos())
+	}
+	return buildMenuBar(getApp, recent)
+}
+
+func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 	click := func(entry *appCommand) func(*mygo.MenuItem, *mygo.Window) {
 		return func(_ *mygo.MenuItem, _ *mygo.Window) {
 			a := getApp()
@@ -137,7 +146,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			cmd(menuIDClone),
 			cmd(menuIDAddLocalRepository),
 			cmd(menuIDAddSSHRepository),
-			openRecentMenuItem(getApp),
+			openRecentMenuItem(getApp, recent),
 			cmd(menuIDScanRepositories),
 			cmd(menuIDQuickLaunch),
 			mygo.Separator(),
@@ -199,11 +208,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 // the list reaches the menu bar through the same rebuild the settings
 // drive; every item remembers the repository it stands for because the
 // click re-checks the list rather than trust the frame it was built in.
-func openRecentMenuItem(getApp func() *app) *mygo.MenuItem {
-	var entries []recentRepoEntry
-	if a := getApp(); a != nil && a.store != nil {
-		entries = recentRepoEntries(a.store.Repos())
-	}
+func openRecentMenuItem(getApp func() *app, entries []recentRepoEntry) *mygo.MenuItem {
 	items := make([]*mygo.MenuItem, 0, len(entries)+1)
 	if len(entries) == 0 {
 		items = append(items, &mygo.MenuItem{Label: "No Recent Repositories", Disabled: true})
@@ -282,31 +287,47 @@ func (a *app) menuCustomCommandChosen(name string) {
 	a.redraw()
 }
 
-// syncMenuBarRebuild rebuilds the menu bar when either revision it reads
-// moved past the one the installed one was built at: the settings for the
-// Custom Commands submenu, the repository list for Open Recent. mygo menus
-// mutate only at their own layer — a submenu's items cannot be swapped in
-// place — so the whole bar is built again, as the Dock menu's revision sync
-// reinstalls the Dock menu. The comparison reads the revisions alone, never
-// the settings or the list: the clone of them happens exactly once per
-// rebuild, in appMenuBar. The rebuilt items start enabled by template, so
-// the enabled-state memory is cleared and the frame's syncMenuBarEnabled
-// applies every state again. menubarRev and menubarReposRev are the
-// revisions the installed bar was built at, each advanced by one so the
-// zero value can never match — the first frame with a sink always rebuilds,
-// replacing the startup bar the app was not yet part of.
+// syncMenuBarRebuild rebuilds the menu bar when the settings moved past the
+// revision the installed bar was built at (for Custom Commands), or when a
+// repository-list save changed the Open Recent entries (ID or label). mygo
+// menus mutate only at their own layer — a submenu's items cannot be swapped
+// in place — so the whole bar is built again, as the Dock menu's revision
+// sync reinstalls the Dock menu. Quiet frames compare the two revisions
+// alone and allocate nothing. Because store saves unrelated to Open Recent
+// (appearance, tab sessions, update-check timestamps) also advance
+// ReposRev, a ReposRev change without a settings change computes the recent
+// list once and skips the rebuild whenever the entries still match the
+// installed bar, advancing menubarReposRev so subsequent frames stay quiet.
+// The rebuilt items start enabled by template, so the enabled-state memory
+// is cleared and the frame's syncMenuBarEnabled applies every state again.
+// menubarRev and menubarReposRev are each advanced by one so the zero value
+// can never match — the first frame with a sink always rebuilds, replacing
+// the startup bar the app was not yet part of.
 func (a *app) syncMenuBarRebuild() {
 	if a.menubarSink == nil || a.store == nil || a.menubarAppFn == nil {
 		return
 	}
 	settingsRev := a.store.SettingsRev()
 	reposRev := a.store.ReposRev()
-	if settingsRev+1 == a.menubarRev && reposRev+1 == a.menubarReposRev {
+	settingsChanged := settingsRev+1 != a.menubarRev
+	reposChanged := reposRev+1 != a.menubarReposRev
+	if !settingsChanged && !reposChanged {
 		return
+	}
+	recent := a.menubarRecentRepos
+	if reposChanged {
+		var repos []store.Repo
+		repos, reposRev = a.store.ReposWithRev()
+		recent = recentRepoEntries(repos)
+		if !settingsChanged && slices.Equal(recent, a.menubarRecentRepos) {
+			a.menubarReposRev = reposRev + 1
+			return
+		}
 	}
 	a.menubarRev = settingsRev + 1
 	a.menubarReposRev = reposRev + 1
-	bar := appMenuBar(a.menubarAppFn)
+	a.menubarRecentRepos = recent
+	bar := buildMenuBar(a.menubarAppFn, recent)
 	a.menubar = bar
 	a.menubarEnabled = nil
 	a.menubarSink(bar)

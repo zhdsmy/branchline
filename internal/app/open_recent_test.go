@@ -442,6 +442,23 @@ func TestOpenRecentEnabledFollowsDialogGate(t *testing.T) {
 	if n := rig.totalApplications(); n != 0 {
 		t.Fatalf("a quiet frame after the dialog closed applied the enabled state %d time(s), want 0", n)
 	}
+
+	// Turning the session busy leaves Open Recent enabled and applies nothing
+	// to its items: only the dialog gate greys them.
+	rig.resetCounters()
+	h.app.session.busy = true
+	h.app.session.busyLabel = "Busy for test"
+	h.ui.Frame()
+	for _, id := range ids {
+		if !rig.states[id] {
+			t.Errorf("item %q disabled while the session is busy", id)
+		}
+		if rig.applied[id] != 0 {
+			t.Errorf("busy transition applied item %q %d time(s), want 0", id, rig.applied[id])
+		}
+	}
+	h.app.session.busy = false
+	h.app.session.busyLabel = ""
 }
 
 // A click resolving to no app — the getter answers nil before startup
@@ -570,5 +587,86 @@ func TestOpenRecentSkipsNeverOpened(t *testing.T) {
 		if l == "skip-scan" {
 			t.Fatalf("the never-opened scanned repository is in the Open Recent submenu: %v", labels)
 		}
+	}
+}
+
+// Store saves that advance ReposRev without changing the Open Recent list —
+// appearance writes and scanning in never-opened repositories — do not
+// rebuild the menu bar and still advance the recorded revision so the next
+// frame stays allocation-free. Renaming a listed repository changes its label
+// and rebuilds the menu bar exactly once with the updated text (including
+// location disambiguation when two names collide).
+func TestOpenRecentMenuRebuildsOnRenameAndSkipsUnchangedWrites(t *testing.T) {
+	h := newTestApp(t)
+	pathAlpha := filepath.Join(t.TempDir(), "or-ren-alpha")
+	pathBeta := filepath.Join(t.TempDir(), "or-ren-beta")
+	alpha := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: pathAlpha, Name: "or-ren-alpha"})
+	beta := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: pathBeta, Name: "or-ren-beta"})
+	installMenuBar(h)
+	rec := installMenuBarRecorder(h)
+	if rec.calls != 1 {
+		t.Fatalf("the first frame installed the menu bar %d time(s), want exactly 1", rec.calls)
+	}
+
+	// An appearance write advances ReposRev without changing Open Recent:
+	// no rebuild happens, and subsequent frames allocate nothing.
+	revBefore := h.store.ReposRev()
+	if err := h.store.SetAppearance("dark"); err != nil {
+		t.Fatalf("set appearance: %v", err)
+	}
+	if h.store.ReposRev() == revBefore {
+		t.Fatal("SetAppearance did not advance ReposRev; the negative control proves nothing")
+	}
+	h.ui.Frame()
+	if rec.calls != 1 {
+		t.Fatalf("appearance write rebuilt the menu bar: sink calls = %d, want unchanged 1", rec.calls)
+	}
+	if allocs := testing.AllocsPerRun(50, h.app.syncMenuBarRebuild); allocs != 0 {
+		t.Fatalf("syncMenuBarRebuild after an unchanged ReposRev write allocates %.2f, want 0", allocs)
+	}
+
+	// Scanning in a never-opened repository also leaves Open Recent
+	// unchanged, so the menu bar does not rebuild.
+	if _, err := h.store.AddRepos([]store.Repo{{Kind: store.Local, Path: filepath.Join(t.TempDir(), "or-ren-scan"), Name: "or-ren-scan"}}); err != nil {
+		t.Fatalf("seed scanned repository: %v", err)
+	}
+	h.ui.Frame()
+	if rec.calls != 1 {
+		t.Fatalf("adding a never-opened repository rebuilt the menu bar: sink calls = %d, want unchanged 1", rec.calls)
+	}
+
+	// Renaming a listed repository changes its label and rebuilds once.
+	if err := h.store.Rename(beta.ID, "or-ren-renamed"); err != nil {
+		t.Fatalf("rename beta: %v", err)
+	}
+	h.ui.Frame()
+	if rec.calls != 2 {
+		t.Fatalf("renaming a listed repository rebuilt the menu bar %d time(s), want exactly 2 in total", rec.calls)
+	}
+	wantLabels := []string{"or-ren-renamed", "or-ren-alpha"}
+	if got := openRecentLabels(t, h.app.menubar); !equalStrings(got, wantLabels) {
+		t.Fatalf("Open Recent labels after rename = %v, want %v", got, wantLabels)
+	}
+
+	// Quiet frames after the rename rebuild nothing.
+	for i := 0; i < 3; i++ {
+		h.ui.Frame()
+	}
+	if rec.calls != 2 {
+		t.Fatalf("quiet frames after rename rebuilt the menu bar: sink calls = %d, want unchanged 2", rec.calls)
+	}
+
+	// Renaming alpha to match beta triggers disambiguation on both entries
+	// and rebuilds once with both locations shown.
+	if err := h.store.Rename(alpha.ID, "or-ren-renamed"); err != nil {
+		t.Fatalf("rename alpha to collide: %v", err)
+	}
+	h.ui.Frame()
+	if rec.calls != 3 {
+		t.Fatalf("colliding rename rebuilt the menu bar %d time(s), want exactly 3 in total", rec.calls)
+	}
+	wantCollided := []string{"or-ren-renamed — " + pathBeta, "or-ren-renamed — " + pathAlpha}
+	if got := openRecentLabels(t, h.app.menubar); !equalStrings(got, wantCollided) {
+		t.Fatalf("Open Recent labels after colliding rename = %v, want %v", got, wantCollided)
 	}
 }

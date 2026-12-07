@@ -337,12 +337,13 @@ func TestCustomCommandRepositoryMenuShapeAndOrder(t *testing.T) {
 
 // The Custom Commands submenu updates with the settings: adding, renaming and
 // deleting a command through the store each rebuild the menu bar exactly once
-// per frame with the new content, and quiet frames never rebuild. Opening the
-// repository rebuilds the bar too — the repository list's revision moves, and
-// the menu bar follows it for the Open Recent submenu — so the counts here
-// step over that rebuild as well. After a rebuild the enabled state of the
-// menu items is applied again — the rebuilt items start enabled by template
-// and must not stay so with no repository open.
+// per frame with the new content, quiet frames never rebuild, and a store
+// write outside the settings that leaves Open Recent unchanged — such as the
+// appearance — leaves the menu bar alone. Opening the repository adds it to
+// the Open Recent submenu and rebuilds the bar once, so the counts step over
+// that rebuild as well. After a rebuild the enabled state of the menu items
+// is applied again — the rebuilt items start enabled by template and must not
+// stay so with no repository open.
 func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	repo := newGitRepo(t, "cc-menu-updates")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -418,6 +419,16 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 			labels = append(labels, it.Label)
 		}
 		t.Fatalf("submenu after the second add = %q, want [Sweep renamed Sweep two]", labels)
+	}
+
+	// A store write outside the settings that leaves the Open Recent list
+	// unchanged — the appearance — rebuilds nothing.
+	if err := h.store.SetAppearance("dark"); err != nil {
+		t.Fatal(err)
+	}
+	h.ui.Frame()
+	if rec.calls != 5 {
+		t.Fatalf("an appearance write rebuilt the menu bar: sink calls = %d, want unchanged 5", rec.calls)
 	}
 
 	// Deleting the commands rebuilds once and the placeholder returns.
@@ -763,7 +774,7 @@ func TestCustomCommandRepositoryClickTimeRepoPath(t *testing.T) {
 	h.ui.Frame()
 
 	// Capture the menu item built while alpha was open, then switch to beta:
-	// the repository list's revision moves, so the menu bar rebuilds and the
+	// beta moves to the top of Open Recent, so the menu bar rebuilds and the
 	// captured item leaves the menu — exactly the staleness of a menu the
 	// user kept open across the rebuild. Its click must still read beta's
 	// path, never the alpha it was built against.
