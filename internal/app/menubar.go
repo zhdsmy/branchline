@@ -282,26 +282,30 @@ func (a *app) menuCustomCommandChosen(name string) {
 	a.redraw()
 }
 
-// syncCustomCommandsMenuBar rebuilds the menu bar when the settings moved
-// past the revision the installed one was built at. mygo menus mutate only
-// at their own layer — a submenu's items cannot be swapped in place — so the
-// whole bar is built again, as the Dock menu's revision sync reinstalls the
-// Dock menu. The comparison reads the revision alone, never the settings:
-// the clone of them happens exactly once per rebuild, in appMenuBar. The
-// rebuilt items start enabled by template, so the enabled-state memory is
-// cleared and the frame's syncMenuBarEnabled applies every state again.
-// menubarRev is the revision the installed bar was built at, advanced by
-// one so the zero value can never match — the first frame with a sink
-// always rebuilds, replacing the startup bar the app was not yet part of.
-func (a *app) syncCustomCommandsMenuBar() {
+// syncMenuBarRebuild rebuilds the menu bar when either revision it reads
+// moved past the one the installed one was built at: the settings for the
+// Custom Commands submenu, the repository list for Open Recent. mygo menus
+// mutate only at their own layer — a submenu's items cannot be swapped in
+// place — so the whole bar is built again, as the Dock menu's revision sync
+// reinstalls the Dock menu. The comparison reads the revisions alone, never
+// the settings or the list: the clone of them happens exactly once per
+// rebuild, in appMenuBar. The rebuilt items start enabled by template, so
+// the enabled-state memory is cleared and the frame's syncMenuBarEnabled
+// applies every state again. menubarRev and menubarReposRev are the
+// revisions the installed bar was built at, each advanced by one so the
+// zero value can never match — the first frame with a sink always rebuilds,
+// replacing the startup bar the app was not yet part of.
+func (a *app) syncMenuBarRebuild() {
 	if a.menubarSink == nil || a.store == nil || a.menubarAppFn == nil {
 		return
 	}
-	rev := a.store.SettingsRev()
-	if rev+1 == a.menubarRev {
+	settingsRev := a.store.SettingsRev()
+	reposRev := a.store.ReposRev()
+	if settingsRev+1 == a.menubarRev && reposRev+1 == a.menubarReposRev {
 		return
 	}
-	a.menubarRev = rev + 1
+	a.menubarRev = settingsRev + 1
+	a.menubarReposRev = reposRev + 1
 	bar := appMenuBar(a.menubarAppFn)
 	a.menubar = bar
 	a.menubarEnabled = nil

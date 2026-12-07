@@ -331,7 +331,7 @@ func (a *app) saveCommandForm() {
 	// Settings lives in its own window, so a save does not paint a main-window
 	// frame: sync the menu bar now and invalidate the main window so the
 	// Repository menu and an open Quick Launch palette update immediately.
-	a.syncCustomCommandsMenuBar()
+	a.syncMenuBarRebuild()
 	a.syncMenuBarEnabled()
 	a.redraw()
 }
@@ -358,7 +358,7 @@ func (a *app) deleteCustomCommand(cmd store.CustomCommand) {
 		return
 	}
 	st.listErr = ""
-	a.syncCustomCommandsMenuBar()
+	a.syncMenuBarRebuild()
 	a.syncMenuBarEnabled()
 	a.redraw()
 }

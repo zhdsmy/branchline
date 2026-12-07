@@ -462,3 +462,77 @@ func TestOpenRecentClickNilAppIsNoOp(t *testing.T) {
 		t.Fatalf("the session generation moved to %d on the nil-app click, want unchanged %d", got, gen)
 	}
 }
+
+// The menu bar rebuilds when the repository list's revision moves: opening
+// another repository rebuilds it exactly once with the newly opened
+// repository first in Open Recent, quiet frames rebuild nothing, and a
+// settings write rebuilds it exactly as before.
+func TestOpenRecentMenuRebuildsOnRepoRev(t *testing.T) {
+	alpha := newGitRepo(t, "or-rebuild-alpha")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+	beta := newGitRepo(t, "or-rebuild-beta")
+	beta.CommitFile("b.txt", "two\n", "beta commit")
+
+	h := newTestApp(t)
+	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+	betaSaved := seedDockRepo(t, h, beta.StoreRepo())
+	installMenuBar(h)
+	rec := installMenuBarRecorder(h)
+	if rec.calls != 1 {
+		t.Fatalf("the first frame installed the menu bar %d time(s), want exactly 1", rec.calls)
+	}
+	if got := openRecentLabels(t, h.app.menubar); len(got) == 0 || got[0] != "or-rebuild-beta" {
+		t.Fatalf("initial Open Recent labels = %v, want or-rebuild-beta first", got)
+	}
+	openRecentItem(t, h.app.menubar, menuIDOpenRecentPrefix+betaSaved.ID)
+
+	// Quiet frames rebuild nothing.
+	for i := 0; i < 5; i++ {
+		h.ui.Frame()
+	}
+	if rec.calls != 1 {
+		t.Fatalf("five quiet frames rebuilt the menu bar: sink calls = %d, want unchanged 1", rec.calls)
+	}
+
+	// Opening the older repository moves it first in the store and rebuilds
+	// the menu bar exactly once: the rebuilt submenu shows it first.
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+	if rec.calls != 2 {
+		t.Fatalf("opening another repository rebuilt the menu bar %d time(s), want exactly 2 in total", rec.calls)
+	}
+	if got := openRecentLabels(t, h.app.menubar); len(got) == 0 || got[0] != "or-rebuild-alpha" {
+		t.Fatalf("after opening or-rebuild-alpha the Open Recent labels = %v, want or-rebuild-alpha first", got)
+	}
+	if it := openRecentItem(t, h.app.menubar, menuIDOpenRecentPrefix+alphaSaved.ID); it.Click == nil {
+		t.Fatal("the rebuilt item of the newly opened repository has no Click handler")
+	}
+
+	// More quiet frames rebuild nothing.
+	for i := 0; i < 3; i++ {
+		h.ui.Frame()
+	}
+	if rec.calls != 2 {
+		t.Fatalf("quiet frames after the switch rebuilt the menu bar: sink calls = %d, want unchanged 2", rec.calls)
+	}
+
+	// A settings write rebuilds exactly as before the Open Recent submenu
+	// existed, once per frame the revision moved in.
+	prefs := h.store.Settings()
+	prefs.CompactLabels = false
+	if err := h.store.SetSettings(prefs); err != nil {
+		t.Fatalf("write settings: %v", err)
+	}
+	h.ui.Frame()
+	if rec.calls != 3 {
+		t.Fatalf("a settings write rebuilt the menu bar %d time(s), want exactly 3 in total", rec.calls)
+	}
+
+	// Quiet frames again rebuild nothing.
+	for i := 0; i < 3; i++ {
+		h.ui.Frame()
+	}
+	if rec.calls != 3 {
+		t.Fatalf("quiet frames after the settings write rebuilt the menu bar: sink calls = %d, want unchanged 3", rec.calls)
+	}
+}
