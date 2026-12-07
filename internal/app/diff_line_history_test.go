@@ -318,23 +318,6 @@ func TestDiffLineHistoryEntryPureDeletion(t *testing.T) {
 	assertLineHistoryState(t, h, repo, "demo.txt", fx.c1, 20, 22)
 }
 
-// clickDiffGutterOn clicks the line number of one diff line on the side
-// newOnly picks: the gutter of the new side when set, of either side's
-// first node otherwise. shift extends the selection from the line clicked
-// before, as clickDiffLineGutter documents.
-func clickDiffGutterOn(t *testing.T, h *testHarness, role ui.Role, text string, newOnly, shift bool) {
-	t.Helper()
-	node := diffAccessNode(t, h, role, text, newOnly)
-	x := node.Bounds.X - 3
-	y := node.Bounds.Y + node.Bounds.H/2
-	if shift {
-		h.ui.ClickAtWith(ui.Shift, x, y)
-	} else {
-		h.ui.ClickAt(x, y)
-	}
-	h.ui.Frame()
-}
-
 // With lines selected, the button acts on the selection rather than the
 // change under the pointer: the selection's own range in the lines of its
 // side, new or old.
