@@ -48,6 +48,27 @@ func TestConfiguredLinuxLineHistory(t *testing.T) {
 	write("moved.txt", "l1\nl2\nl3 edited\nline4 changed\nl7\nl8\nl9\nl10\nout\ntail\n")
 	newest := commit("edit inside after rename")
 
+	parseOracle := func(out string) []string {
+		var oracle []string
+		for _, line := range strings.Split(out, "\n") {
+			line = strings.TrimSpace(line)
+			if len(line) != 40 && len(line) != 64 {
+				continue
+			}
+			hexOnly := true
+			for _, c := range line {
+				if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+					hexOnly = false
+					break
+				}
+			}
+			if hexOnly {
+				oracle = append(oracle, line)
+			}
+		}
+		return oracle
+	}
+
 	assertLineHistory := func(t *testing.T, note string) []git.LineHistoryCommit {
 		t.Helper()
 		got, err := repo.LineHistory("moved.txt", 3, 6, "HEAD", 0)
@@ -55,12 +76,7 @@ func TestConfiguredLinuxLineHistory(t *testing.T) {
 			t.Fatalf("%s: LineHistory: %v", note, err)
 		}
 		oracleOut := srv.RunGit(t, workDir, "log", "-L3,6:moved.txt", "--format=%H", "HEAD")
-		var oracle []string
-		for _, line := range strings.Split(strings.TrimSpace(oracleOut), "\n") {
-			if strings.TrimSpace(line) != "" {
-				oracle = append(oracle, strings.TrimSpace(line))
-			}
-		}
+		oracle := parseOracle(oracleOut)
 		if len(oracle) == 0 {
 			t.Fatalf("%s: the server's git log -L lists no commits", note)
 		}
@@ -96,17 +112,49 @@ func TestConfiguredLinuxLineHistory(t *testing.T) {
 	}
 
 	// The repository's own configuration must not change the parse: prefixes
-	// replaced or dropped, signatures shown, color forced. Each is set in
-	// the test repository's own config and removed after.
+	// replaced or dropped, signatures shown, color forced, full decorations.
+	// Each is set in the test repository's own config and removed after.
 	for _, cfg := range [][2]string{
 		{"log.showSignature", "true"},
 		{"diff.noprefix", "true"},
+		{"diff.mnemonicPrefix", "true"},
 		{"color.ui", "always"},
 		{"diff.srcPrefix", "SRC/"},
 		{"diff.dstPrefix", "DST/"},
+		{"log.decorate", "full"},
 	} {
 		srv.RunGit(t, workDir, "config", cfg[0], cfg[1])
-		assertLineHistory(t, cfg[0]+"="+cfg[1])
+		gotCfg := assertLineHistory(t, cfg[0]+"="+cfg[1])
+		for i := range got {
+			if gotCfg[i].Patch != got[i].Patch {
+				t.Errorf("%s=%s: commit %d patch differs from baseline", cfg[0], cfg[1], i)
+			}
+			if gotCfg[i].Path != got[i].Path {
+				t.Errorf("%s=%s: commit %d path = %q, want %q", cfg[0], cfg[1], i, gotCfg[i].Path, got[i].Path)
+			}
+		}
 		srv.RunGit(t, workDir, "config", "--unset", cfg[0])
 	}
+
+	// A dash-prefixed revision must be guarded by --end-of-options on every
+	// supported server git version (git >= 2.24) and rejected as an unknown
+	// revision rather than parsed as an option.
+	if _, err := repo.LineHistory("moved.txt", 3, 6, "--format=%H", 0); err == nil {
+		t.Fatal("dash revision --format=%H succeeded on remote git, want error")
+	} else if strings.Contains(err.Error(), "end-of-options") {
+		t.Fatalf("remote git rejected --end-of-options: %v", err)
+	}
+
+	// A merge commit whose resolution modifies the tracked lines must match
+	// the server's own git log -L walk (tolerating empty patch when emitted).
+	srv.RunGit(t, workDir, "checkout", "-q", "-b", "merge-side")
+	write("moved.txt", "l1\nl2\nl3 side\nline4 changed\nl7\nl8\nl9\nl10\nout\ntail\n")
+	commit("side edit line 3")
+	srv.RunGit(t, workDir, "checkout", "-q", "main")
+	write("moved.txt", "l1\nl2\nl3 edited\nline4 changed\nl7\nl8\nl9\nl10\nout\ntail\nmain-extra\n")
+	commit("main extra outside")
+	srv.RunGit(t, workDir, "merge", "--no-ff", "--no-commit", "merge-side")
+	write("moved.txt", "l1\nl2\nl3 merged\nline4 changed\nl7\nl8\nl9\nl10\nout\ntail\nmain-extra\n")
+	commit("merge resolves line 3")
+	assertLineHistory(t, "after-merge")
 }
