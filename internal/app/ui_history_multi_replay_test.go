@@ -1050,3 +1050,258 @@ func TestMultiReplayGuardTargetMissing(t *testing.T) {
 		t.Fatalf("HEAD moved by the refused revert: %q, want %q", head, tip)
 	}
 }
+
+// --- conflicts ---
+
+// multiPickConflictFixture builds the conflict history: base seeds f.txt on
+// main, the side branch adds s1.txt, rewrites f.txt and adds s3.txt, and
+// main rewrites f.txt its own way — the middle pick always conflicts, the
+// other two apply cleanly. Returns the side commits oldest first and main's
+// tip.
+func multiPickConflictFixture(t *testing.T, repo *gitRepoFixture) (side []string, tip string) {
+	t.Helper()
+	repo.CommitFile("f.txt", "line\n", "base commit")
+	repo.CreateBranch("side")
+	repo.Checkout("side")
+	s1 := repo.CommitFile("s1.txt", "side one\n", "s1 add file")
+	repo.WriteFile("f.txt", "picked\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "s2 rewrite f")
+	s2 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	s3 := repo.CommitFile("s3.txt", "side three\n", "s3 add file")
+	repo.Checkout("main")
+	repo.WriteFile("f.txt", "diverged\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "main diverges")
+	tip = strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	return []string{s1, s2, s3}, tip
+}
+
+// triggerMultiPickConflict cherry-picks the three side commits through the
+// real UI entry: the first applies, the second conflicts in f.txt, and the
+// banner takes over with Continue disabled and the third commit still
+// waiting in the sequence.
+func triggerMultiPickConflict(t *testing.T, h *testHarness, repo *gitRepoFixture, side []string) {
+	t.Helper()
+	openMultiReplay(t, h, side, []string{"s1 add file", "s2 rewrite f", "s3 add file"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+	st := h.app.session.Snapshot().Status
+	if st.State != "cherry-pick" {
+		t.Fatalf("state after conflicting multi cherry-pick = %q, want cherry-pick", st.State)
+	}
+	if !st.Conflicted() {
+		t.Fatalf("fixture: the middle pick did not conflict: %+v", st)
+	}
+	if st.Operation != side[1] {
+		t.Fatalf("operation target = %q, want the middle commit %q", st.Operation, side[1])
+	}
+	if !hasExactText(h.ui, "Cherry-pick in progress. Resolve conflicts and stage the files to continue, or abort.") {
+		t.Fatalf("conflict banner copy missing; texts=%q", h.ui.Texts())
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Continue Operation"); !ok || !btn.Disabled {
+		t.Fatalf("Continue Operation = %+v found=%v, want present and disabled during conflict", btn, ok)
+	}
+	// The first pick already committed before the conflict stopped the rest.
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "s1 add file" {
+		t.Fatalf("first pick missing before the conflict: subject %q", subject)
+	}
+}
+
+// Resolving the conflict and continuing finishes the whole sequence: the
+// middle commit lands with its own message and the resolution bytes, and the
+// third commit applies on top — the sequencer never needed another click.
+func TestMultiReplayConflictContinueFinishesRest(t *testing.T) {
+	repo := newGitRepo(t, "hmr-conflict-continue")
+	side, _ := multiPickConflictFixture(t, repo)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	triggerMultiPickConflict(t, h, repo, side)
+
+	repo.WriteFile("f.txt", "resolved\n")
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Mark Resolved f.txt"); err != nil {
+		t.Fatalf("click Mark Resolved f.txt: %v", err)
+	}
+	h.drain()
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Continue Operation"); !ok || btn.Disabled {
+		t.Fatalf("Continue Operation after staging = %+v found=%v, want enabled", btn, ok)
+	}
+	if err := h.ui.Click("Continue Operation"); err != nil {
+		t.Fatalf("click Continue Operation: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("continue of the multi cherry-pick failed: %v", err)
+	}
+	subjects := irLogSubjects(t, repo.Path(), "main")
+	want := []string{"s3 add file", "s2 rewrite f", "s1 add file", "main diverges", "base commit"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("log after continue = %v, want %v", subjects, want)
+	}
+	assertFileBytes(t, repo, "f.txt", "resolved\n")
+	assertFileBytes(t, repo, "s3.txt", "side three\n")
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after continue = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// Skipping the conflicted commit drops it alone: the sequence goes on, the
+// third commit still applies, and no trace of the middle one's diff
+// survives — the file keeps main's own bytes.
+func TestMultiReplayConflictSkipContinuesRest(t *testing.T) {
+	repo := newGitRepo(t, "hmr-conflict-skip")
+	side, _ := multiPickConflictFixture(t, repo)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	triggerMultiPickConflict(t, h, repo, side)
+
+	if err := h.ui.Click("Skip Commit"); err != nil {
+		t.Fatalf("click Skip Commit: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("skip of the conflicted pick failed: %v", err)
+	}
+	subjects := irLogSubjects(t, repo.Path(), "main")
+	want := []string{"s3 add file", "s1 add file", "main diverges", "base commit"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("log after skip = %v, want %v", subjects, want)
+	}
+	assertFileBytes(t, repo, "f.txt", "diverged\n")
+	assertFileBytes(t, repo, "s1.txt", "side one\n")
+	assertFileBytes(t, repo, "s3.txt", "side three\n")
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after skip = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// Aborting the conflicted sequence returns the repository to exactly the
+// pre-pick state: the first commit's pick is undone with the rest, HEAD sits
+// where it did before the dialog ran, and the working tree is clean.
+func TestMultiReplayConflictAbortRestoresHead(t *testing.T) {
+	repo := newGitRepo(t, "hmr-conflict-abort")
+	side, tip := multiPickConflictFixture(t, repo)
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	triggerMultiPickConflict(t, h, repo, side)
+
+	if err := h.ui.Click("Abort Operation"); err != nil {
+		t.Fatalf("click Abort Operation: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm Abort"); err != nil {
+		t.Fatalf("click Confirm Abort: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("abort of the multi cherry-pick failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD after abort = %q, want pre-pick %q", head, tip)
+	}
+	assertFileBytes(t, repo, "f.txt", "diverged\n")
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s1.txt")); err == nil {
+		t.Fatal("the first pick survived the abort")
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s3.txt")); err == nil {
+		t.Fatal("the third pick survived the abort")
+	}
+	if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+		t.Fatalf("working tree dirty after abort: %q", out)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after abort = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// A multi-commit revert hits its conflict the same way: reverting two
+// non-consecutive edits of the same line reverses the newer one cleanly and
+// then conflicts inside the older one, because its base content no longer
+// matches. Aborting returns the repository to before the whole sequence —
+// the first reversal is undone with it.
+func TestMultiReplayRevertConflictAbortRestoresHead(t *testing.T) {
+	repo := newGitRepo(t, "hmr-revert-conflict")
+	repo.CommitFile("f.txt", "v0\n", "c0 v0")
+	repo.WriteFile("f.txt", "v1\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c1 v1")
+	c1 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	repo.WriteFile("f.txt", "v2\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c2 v2")
+	repo.WriteFile("f.txt", "v3\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c3 v3")
+	c3 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	tip := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	// Non-consecutive selection c3 + c1: the c3 reversal applies cleanly and
+	// the c1 reversal then conflicts, its base v1 no longer matching.
+	openMultiReplay(t, h, []string{c3, c1}, []string{"c3 v3", "c1 v1"}, "revert")
+	if err := h.ui.Click("Confirm Revert"); err != nil {
+		t.Fatalf("click Confirm Revert: %v", err)
+	}
+	h.drain()
+
+	st := h.app.session.Snapshot().Status
+	if st.State != "revert" {
+		t.Fatalf("state after conflicting multi revert = %q, want revert", st.State)
+	}
+	if !st.Conflicted() {
+		t.Fatalf("fixture: the c1 reversal did not conflict: %+v", st)
+	}
+	if st.Operation != c1 {
+		t.Fatalf("operation target = %q, want %q", st.Operation, c1)
+	}
+	if !hasExactText(h.ui, "Revert in progress. Resolve conflicts and stage the files to continue, or abort.") {
+		t.Fatalf("revert conflict banner copy missing; texts=%q", h.ui.Texts())
+	}
+	// The c3 reversal already committed before the conflict stopped the rest.
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != `Revert "c3 v3"` {
+		t.Fatalf("first reversal missing before the conflict: subject %q", subject)
+	}
+
+	if err := h.ui.Click("Abort Operation"); err != nil {
+		t.Fatalf("click Abort Operation: %v", err)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "Abort revert?") {
+		t.Fatalf("revert abort title missing; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Confirm Abort"); err != nil {
+		t.Fatalf("click Confirm Abort: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("abort of the multi revert failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD after revert abort = %q, want pre-revert %q", head, tip)
+	}
+	assertFileBytes(t, repo, "f.txt", "v3\n")
+	if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+		t.Fatalf("working tree dirty after revert abort: %q", out)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after revert abort = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
