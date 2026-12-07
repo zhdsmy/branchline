@@ -266,6 +266,13 @@ type diffPanel struct {
 	// from the frame's palette and initializes the closure once per panel.
 	historyActionText   ui.Color
 	historyActionRender func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions)
+	// diffNavPrevKey and diffNavNextKey are the window shortcut handlers of
+	// the change navigation, built once per panel so the registration in
+	// diffNavGroup allocates nothing per frame. They read the diff state
+	// fresh when a key fires (diffNavJump), so they never capture a frame's
+	// navigation position.
+	diffNavPrevKey func()
+	diffNavNextKey func()
 }
 
 func (d *diffPanel) limit() int {

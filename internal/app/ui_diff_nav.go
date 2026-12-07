@@ -96,13 +96,30 @@ func diffNavGroupWidth(c *ui.Context, total int) float32 {
 // ⌘F8 bindings and the arrow keys act on the diff. Neither button wraps
 // around: at the first or the last change the matching button disables and
 // its tooltip says why.
+//
+// ⌘↑ and ⌘↓ are the buttons' keys wherever the focus is — the window's
+// shortcuts the group registers while it renders. A key press jumps like
+// the click, except it never moves the keyboard focus: it only goes to the
+// change, so the focus stays in the commit list, the file list, or the diff
+// it was in, and the arrow keys keep acting there. At the first or the last
+// change the key does nothing, as the disabled button does when clicked.
+// The keys are registered even at the ends, where no target exists: leaving
+// them free there would hand ⌘↑ and ⌘↓ to the scroll containers under the
+// focus — on macOS they page to the top or the bottom — far from the
+// nothing the disabled buttons promise.
 func (d *diffPanel) diffNavGroup(c *ui.Context, p palette, pos diffNavPosition) {
+	if d.diffNavPrevKey == nil {
+		d.diffNavPrevKey = func() { d.diffNavJump(false) }
+		d.diffNavNextKey = func() { d.diffNavJump(true) }
+	}
+	c.OnWindowShortcut(ui.Cmd, ui.KeyUp, d.diffNavPrevKey)
+	c.OnWindowShortcut(ui.Cmd, ui.KeyDown, d.diffNavNextKey)
 	ui.Row(c.Key("diff-nav")).
 		Gap(diffToolbarGroupGap).
 		AlignItems(ui.Center).
 		Shrink(0).
 		Children(func() {
-			prevTip := "Go to the previous change (⇧⌘F8)"
+			prevTip := "Go to the previous change (⌘↑)"
 			if pos.prevTarget < 0 {
 				prevTip = "No previous change"
 			}
@@ -126,7 +143,7 @@ func (d *diffPanel) diffNavGroup(c *ui.Context, p palette, pos diffNavPosition) 
 						Value(diffNavCounterText(pos))
 				})
 
-			nextTip := "Go to the next change (⌘F8)"
+			nextTip := "Go to the next change (⌘↓)"
 			if pos.nextTarget < 0 {
 				nextTip = "No next change"
 			}
@@ -136,4 +153,27 @@ func (d *diffPanel) diffNavGroup(c *ui.Context, p palette, pos diffNavPosition) 
 				d.state.Focus()
 			}
 		})
+}
+
+// diffNavJump is the navigation's answer to its window shortcuts ⌘↑ (next
+// false) and ⌘↓: the jump of the matching button — to the target of the
+// change the diff reads at this moment — without the button's focus hand
+// over, so the keyboard stays where the user left it. At the end the key
+// does nothing, as a click of the disabled button does. The position is
+// read anew rather than carried from the frame the shortcut registered in:
+// a key delivered beside an editor command of the same frame batch — a ⌘F8
+// ahead of it — must step from the caret that command left, the position
+// the user acted on, not the one the rendered frame read before it.
+func (d *diffPanel) diffNavJump(next bool) {
+	if d.state == nil {
+		return
+	}
+	pos := diffNavPositionOf(d.state)
+	target := pos.prevTarget
+	if next {
+		target = pos.nextTarget
+	}
+	if target >= 0 {
+		d.state.GoToHunk(target)
+	}
 }

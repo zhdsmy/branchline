@@ -131,7 +131,7 @@ func TestDiffNavNextPrevStepping(t *testing.T) {
 
 	requireDiffNavCounter(t, h, "– / 2")
 	requireDiffNavButton(t, h, "Previous Change", true, "No previous change")
-	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘F8)")
+	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘↓)")
 
 	mustClick(t, h, "Next Change")
 	h.ui.Frame()
@@ -140,12 +140,12 @@ func TestDiffNavNextPrevStepping(t *testing.T) {
 	// off it would land before the first change, where no target is: the
 	// navigation is a walk of the changes, so Previous disables instead.
 	requireDiffNavButton(t, h, "Previous Change", true, "No previous change")
-	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘F8)")
+	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘↓)")
 
 	mustClick(t, h, "Next Change")
 	h.ui.Frame()
 	requireDiffNavCounter(t, h, "2 / 2")
-	requireDiffNavButton(t, h, "Previous Change", false, "Go to the previous change (⇧⌘F8)")
+	requireDiffNavButton(t, h, "Previous Change", false, "Go to the previous change (⌘↑)")
 	requireDiffNavButton(t, h, "Next Change", true, "No next change")
 
 	// Neither end wraps around: the disabled button cannot be clicked
@@ -153,7 +153,7 @@ func TestDiffNavNextPrevStepping(t *testing.T) {
 	mustClick(t, h, "Previous Change")
 	h.ui.Frame()
 	requireDiffNavCounter(t, h, "1 / 2")
-	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘F8)")
+	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘↓)")
 
 	// Switching files reloads the diff: its own count of changes shows,
 	// with the caret back at the start.
@@ -274,7 +274,7 @@ func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 		t.Fatalf("caret line after clicking the deletion = %d, want the first change's old start %d", got, want)
 	}
 	requireDiffNavCounter(t, h, "1 / 2")
-	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘F8)")
+	requireDiffNavButton(t, h, "Next Change", false, "Go to the next change (⌘↓)")
 
 	// Next Change jumps in the old side's lines: the second change starts
 	// at the old line of row 18, not the new side's shifted line.
@@ -290,7 +290,7 @@ func TestDiffNavSplitUsesClickedSide(t *testing.T) {
 
 	// Previous Change steps back the same way, to the first change's start
 	// in the old side's lines.
-	requireDiffNavButton(t, h, "Previous Change", false, "Go to the previous change (⇧⌘F8)")
+	requireDiffNavButton(t, h, "Previous Change", false, "Go to the previous change (⌘↑)")
 	mustClick(t, h, "Previous Change")
 	h.ui.Frame()
 	requireDiffNavCounter(t, h, "1 / 2")
