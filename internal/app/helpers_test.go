@@ -341,8 +341,21 @@ func newGitRepo(t *testing.T, name string) *gitRepoFixture {
 	}
 	f := &gitRepoFixture{t: t, name: name, dir: dir}
 	f.Git("init", "-b", "main")
-	f.Git("config", "user.name", "Branchline Test")
-	f.Git("config", "user.email", "test@branchline.local")
+	// Append the identity as exactly the bytes `git config` would write,
+	// so one fixture costs a single git process instead of three.
+	const identity = "[user]\n\tname = Branchline Test\n\temail = test@branchline.local\n"
+	configPath := filepath.Join(dir, ".git", "config")
+	cfg, err := os.OpenFile(configPath, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", configPath, err)
+	}
+	if _, err := cfg.WriteString(identity); err != nil {
+		_ = cfg.Close()
+		t.Fatalf("write identity to %s: %v", configPath, err)
+	}
+	if err := cfg.Close(); err != nil {
+		t.Fatalf("close %s: %v", configPath, err)
+	}
 	return f
 }
 

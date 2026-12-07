@@ -272,14 +272,21 @@ func TestUIScreenshots(t *testing.T) {
 
 	for _, state := range screenshotStates() {
 		t.Run(state.name, func(t *testing.T) {
+			// The light and dark comparisons of one scene share a single
+			// fixture: a capture renders and reads pixels but never mutates
+			// the app, so preparing the scene twice only repeats the same
+			// git and rendering work. The shared harness lives on this
+			// subtest's *testing.T, whose cleanups run after both leaf
+			// themes complete, while the update path still prepares fresh
+			// fixtures per theme to regenerate baselines.
+			shared := prepareScreenshotState(t, state.setup)
 			for _, dark := range []bool{false, true} {
 				theme := "light"
 				if dark {
 					theme = "dark"
 				}
 				t.Run(theme, func(t *testing.T) {
-					h := prepareScreenshotState(t, state.setup)
-					compareScreenshotState(t, h, state, theme, dark, baseline, host)
+					compareScreenshotState(t, shared, state, theme, dark, baseline, host)
 				})
 			}
 		})
