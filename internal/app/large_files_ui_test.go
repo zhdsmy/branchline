@@ -42,6 +42,9 @@ case "$1" in
     shift
     if [ "$1" = "--filename" ]; then shift; fi
     if [ "$1" = "--" ]; then shift; fi
+    if [ -s .gitattributes ] && [ -n "$(tail -c 1 .gitattributes)" ]; then
+      printf '\n' >> .gitattributes
+    fi
     for p in "$@"; do
       esc=$(printf '%s' "$p" | sed -e 's/\\/\\\\/g' -e 's/\*/\\*/g' -e 's/?/\\?/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/ /[[:space:]]/g')
       printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$esc" >> .gitattributes
@@ -132,9 +135,10 @@ func lowerLargeFileThreshold(t *testing.T) int64 {
 	return largeFileWarnBytes
 }
 
-// writeWarnLargeFile writes size bytes of repeating content to relPath in
-// the fixture and stages it.
-func writeWarnLargeFile(t *testing.T, f *gitRepoFixture, relPath string, size int) {
+// writeWarnLargeFileUnstaged writes size bytes of repeating content to
+// relPath in the fixture without staging it, so callers staging many files
+// can run a single git add.
+func writeWarnLargeFileUnstaged(t *testing.T, f *gitRepoFixture, relPath string, size int) {
 	t.Helper()
 	line := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
 	var b []byte
@@ -145,7 +149,35 @@ func writeWarnLargeFile(t *testing.T, f *gitRepoFixture, relPath string, size in
 		b = append(b, 'x')
 	}
 	f.WriteFile(relPath, string(b[:size]))
+}
+
+// writeWarnLargeFile writes size bytes of repeating content to relPath in
+// the fixture and stages it.
+func writeWarnLargeFile(t *testing.T, f *gitRepoFixture, relPath string, size int) {
+	t.Helper()
+	writeWarnLargeFileUnstaged(t, f, relPath, size)
 	f.Git("add", "--", relPath)
+}
+
+// assertLatestCommitActivityErr verifies that the newest Activity entry is a
+// failed Commit carrying wantErr, and that the Activity window renders it.
+func assertLatestCommitActivityErr(t *testing.T, h *testHarness, wantErr string) {
+	t.Helper()
+	entries := activityEntries(h)
+	if len(entries) == 0 {
+		t.Fatalf("no Activity entries recorded; want Commit error %q", wantErr)
+	}
+	last := entries[len(entries)-1]
+	if last.label != "Commit" || last.status() != activityFailed {
+		t.Fatalf("latest Activity entry = (%q, %q), want (\"Commit\", %q)", last.label, last.status(), activityFailed)
+	}
+	if last.err != wantErr {
+		t.Fatalf("latest Activity entry error = %q, want %q", last.err, wantErr)
+	}
+	act := newActivityTester(t, h)
+	if !act.HasText(wantErr) {
+		t.Errorf("Activity window missing %q; texts=%q", wantErr, act.Texts())
+	}
 }
 
 // openWarnHarness opens the fixture in a harness with the warning
@@ -194,16 +226,22 @@ func clickWarnButton(t *testing.T, h *testHarness, label string) {
 	h.ui.Frame()
 }
 
-// A commit staging a payload over the threshold never runs: HEAD stays
-// where it was, the dialog opens listing the file with its size, the draft
-// survives, and no write error shows anywhere.
+// A commit staging payloads over the threshold never runs: HEAD stays where
+// it was, the dialog opens listing the files with their sizes (capped at
+// twenty rows with an overflow count), small files are omitted, the setup
+// hint shows when LFS is uninitialized, the draft survives, no write error
+// shows in the commit box, and Activity records the plural refusal text.
 func TestLargeFileCommitWarningOpensDialog(t *testing.T) {
-	threshold := lowerLargeFileThreshold(t)
+	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-dialog")
 	head := repo.CommitFile("base.txt", "base\n", "initial commit")
-	writeWarnLargeFile(t, repo, "big one.bin", 5000)
-	writeWarnLargeFile(t, repo, "big two.bin", 6000)
-	writeWarnLargeFile(t, repo, "small.txt", 8)
+	writeWarnLargeFileUnstaged(t, repo, "big one.bin", 5000)
+	writeWarnLargeFileUnstaged(t, repo, "big two.bin", 6000)
+	writeWarnLargeFileUnstaged(t, repo, "small.txt", 8)
+	for i := 0; i < 21; i++ {
+		writeWarnLargeFileUnstaged(t, repo, "z-"+fmt.Sprintf("%02d", i)+".bin", 5000)
+	}
+	repo.Git("add", "-A")
 
 	h, _ := openWarnHarness(t, repo, true)
 	typeCommitMessage(t, h, "add the big files")
@@ -225,16 +263,22 @@ func TestLargeFileCommitWarningOpensDialog(t *testing.T) {
 	if !h.ui.HasText("These staged files are larger than 4 KB and are not tracked by Git LFS. Hosting services may reject them when you push.") {
 		t.Errorf("the warning body is missing; texts=%q", h.ui.Texts())
 	}
-	if len(st.files) != 2 {
-		t.Fatalf("the dialog lists %d files, want 2: %+v", len(st.files), st.files)
+	if len(st.files) != 23 {
+		t.Fatalf("the dialog state holds %d files, want 23", len(st.files))
 	}
 	if st.files[0].Path != "big one.bin" || st.files[1].Path != "big two.bin" {
-		t.Errorf("the dialog's files = %+v, want big one.bin then big two.bin", st.files)
+		t.Errorf("the dialog's leading files = %+v, want big one.bin then big two.bin", st.files[:2])
 	}
-	for _, want := range []string{"big one.bin", "big two.bin", formatDiffBytes(5000), formatDiffBytes(6000)} {
+	for _, want := range []string{"big one.bin", "big two.bin", formatDiffBytes(5000), formatDiffBytes(6000), "z-17.bin", "and 3 more"} {
 		if !warnAccessHas(h, want) {
 			t.Errorf("the dialog does not show %q; texts=%q", want, h.ui.Texts())
 		}
+	}
+	// Sorted alphabetically: big one.bin, big two.bin, z-00..z-17 occupy the
+	// twenty visible rows; z-18..z-20 fold into "and 3 more", and small.txt
+	// is excluded altogether.
+	if warnAccessHas(h, "z-18.bin") {
+		t.Error("the twenty-first file shows past the cap")
 	}
 	if warnAccessHas(h, "small.txt") {
 		t.Error("the small file lists in the dialog")
@@ -253,105 +297,26 @@ func TestLargeFileCommitWarningOpensDialog(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Errorf("the refusal shows as a write error: %v", err)
 	}
-	_ = threshold
-}
-
-// Over twenty large files the dialog lists twenty rows and counts the
-// rest in the trailing line.
-func TestLargeFileCommitWarningCapsAtTwenty(t *testing.T) {
-	lowerLargeFileThreshold(t)
-	repo := newGitRepo(t, "largefile-cap")
-	repo.CommitFile("base.txt", "base\n", "initial commit")
-	total := 23
-	for i := 0; i < total; i++ {
-		writeWarnLargeFile(t, repo, "big-"+fmt.Sprintf("%02d", i)+".bin", 5000)
-	}
-
-	h, _ := openWarnHarness(t, repo, true)
-	typeCommitMessage(t, h, "add many")
-	mustClick(t, h, "Commit")
-	h.drain()
-
-	st := largeFilesStateOf(h)
-	if !st.open {
-		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
-	}
-	if len(st.files) != total {
-		t.Fatalf("the state holds %d files, want %d", len(st.files), total)
-	}
-	if !warnAccessHas(h, "and 3 more") {
-		t.Errorf("the overflow line is missing; texts=%q", h.ui.Texts())
-	}
-	// The paths sort numerically, so the cap shows big-00 through big-19
-	// and the twenty-first file of the order never appears.
-	if warnAccessHas(h, "big-20.bin") {
-		t.Error("the twenty-first file shows past the cap")
-	}
-	if !warnAccessHas(h, "big-19.bin") {
-		t.Error("the twentieth file is missing from the capped list")
-	}
+	assertLatestCommitActivityErr(t, h, "23 staged files are larger than the warning threshold and not tracked by Git LFS")
 }
 
 // Commit Anyway commits with the values captured when the dialog opened:
-// the draft, the amend choice and the signing options of that moment, not
-// whatever the box or the settings say when the button is clicked. The
-// commit lands for real and everything after it — the clearing, the
-// signing reset — works exactly as a direct commit's.
+// the draft, the amend choice, the Signed-off-by option and the Push After
+// Commit preference of that moment, not whatever the box or settings say
+// when the button is clicked.
 func TestLargeFileCommitAnywayUsesCapturedValues(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-anyway")
-	repo.CommitFile("base.txt", "base\n", "initial commit")
-	writeWarnLargeFile(t, repo, "big.bin", 5000)
-
-	h, _ := openWarnHarness(t, repo, true)
-	typeCommitMessage(t, h, "the captured message")
-	mustClick(t, h, "Commit")
-	h.drain()
-	if !largeFilesStateOf(h).open {
-		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
-	}
-
-	// Editing the draft and the amend choice behind the dialog's back —
-	// the modal blocks the user, the test drives the state the way a
-	// misdirected re-read would — changes nothing the retry commits.
-	h.app.changesView.message = "the edited message"
-	h.app.changesView.amend = true
-	settings := h.store.Settings()
-	settings.PushAfterCommit = false
-	if err := h.store.SetSettings(settings); err != nil {
-		t.Fatalf("SetSettings: %v", err)
-	}
-
-	clickWarnButton(t, h, "Commit Anyway")
-	h.drain()
-
-	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "the captured message" {
-		t.Fatalf("the commit subject = %q, want the captured message", subject)
-	}
-	if parents := strings.TrimSpace(repo.Git("log", "-1", "--format=%P")); len(strings.Fields(parents)) != 1 {
-		t.Fatalf("the commit has parents %q, want one: amend was re-read from the box", parents)
-	}
-	if largeFilesStateOf(h).open {
-		t.Error("the dialog stayed open after Commit Anyway")
-	}
-	if err := h.app.session.ActionErr(); err != nil {
-		t.Errorf("the retried commit shows a write error: %v", err)
-	}
-}
-
-// Push After Commit captured on at the click pushes exactly as a direct
-// commit's would, the captured flag deciding even when the setting flips
-// off before the retry.
-func TestLargeFileCommitAnywayPushAfterCommit(t *testing.T) {
-	lowerLargeFileThreshold(t)
-	repo := newGitRepo(t, "largefile-anyway-push")
 	repo.CommitFile("base.txt", "base\n", "initial commit")
 	bareDir := repo.AddBareRemote("origin")
 	writeWarnLargeFile(t, repo, "work.bin", 5000)
 
 	h, _ := openWarnHarness(t, repo, true)
-	// The option lives in the store: turning it on before the click and off
-	// again while the dialog shows proves the capture.
+	settings := h.store.Settings()
+	settings.SignedOffBy = true
+	if err := h.store.SetSettings(settings); err != nil {
+		t.Fatalf("SetSettings: %v", err)
+	}
 	popoverPresentation(t, h)
 	togglePushAfterCommit(t, h)
 	if !h.store.Settings().PushAfterCommit {
@@ -363,8 +328,14 @@ func TestLargeFileCommitAnywayPushAfterCommit(t *testing.T) {
 	if !largeFilesStateOf(h).open {
 		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
 	}
-	settings := h.store.Settings()
+
+	// Mutating the draft, the amend flag, SignedOffBy and PushAfterCommit
+	// behind the dialog's back changes nothing the retry commits or pushes.
+	h.app.changesView.message = "the edited message"
+	h.app.changesView.amend = true
+	settings = h.store.Settings()
 	settings.PushAfterCommit = false
+	settings.SignedOffBy = false
 	if err := h.store.SetSettings(settings); err != nil {
 		t.Fatalf("SetSettings: %v", err)
 	}
@@ -373,28 +344,42 @@ func TestLargeFileCommitAnywayPushAfterCommit(t *testing.T) {
 	h.drain()
 	h.drain()
 
-	local := headOf(t, repo)
-	runGit := func(dir string, args ...string) string {
-		t.Helper()
-		return strings.TrimSpace(runGitCommand(t, dir, args...))
+	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "work to push" {
+		t.Fatalf("the commit subject = %q, want the captured message", subject)
 	}
-	remote := runGit(bareDir, "rev-parse", "refs/heads/main")
+	if body := repo.Git("log", "-1", "--format=%B"); !strings.Contains(body, "Signed-off-by:") {
+		t.Fatalf("the commit body = %q, want Signed-off-by from the captured option", body)
+	}
+	if parents := strings.TrimSpace(repo.Git("log", "-1", "--format=%P")); len(strings.Fields(parents)) != 1 {
+		t.Fatalf("the commit has parents %q, want one: amend was re-read from the box", parents)
+	}
+	if largeFilesStateOf(h).open {
+		t.Error("the dialog stayed open after Commit Anyway")
+	}
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Errorf("the retried commit shows a write error: %v", err)
+	}
+	local := headOf(t, repo)
+	remote := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/main"))
 	if remote != local {
 		t.Fatalf("the remote main = %s, want the pushed %s: Push After Commit did not fire", remote, local)
 	}
 }
 
-// Track with Git LFS records every listed file in .gitattributes with
-// --filename, stages the attributes file, renormalizes the staged blobs
-// into the filter's pointer text, and commits nothing: the user commits
-// the pointers themselves. The toast counts the tracked files.
-func TestLargeFileTrackWritesAttributesAndRenormalizes(t *testing.T) {
+// Cancel and Escape write nothing anywhere and keep the draft; when
+// trackable, Enter activates the rightmost Track with Git LFS button,
+// appending to existing .gitattributes rules, staging it, renormalizing the
+// staged blobs into pointer text without committing, and letting the user
+// commit the pointers cleanly.
+func TestLargeFileTrackAndCancelPaths(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-track")
-	head := repo.CommitFile("base.txt", "base\n", "initial commit")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	head := repo.CommitFile(".gitattributes", "*.txt text eol=lf\n", "seed attributes")
 	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
-	writeWarnLargeFile(t, repo, "big one.bin", 5000)
-	writeWarnLargeFile(t, repo, "sub/big two.bin", 6000)
+	writeWarnLargeFileUnstaged(t, repo, "big one.bin", 5000)
+	writeWarnLargeFileUnstaged(t, repo, "sub/big two.bin", 6000)
+	repo.Git("add", "--", "big one.bin", "sub/big two.bin")
 
 	h, log := openWarnHarness(t, repo, true)
 	typeCommitMessage(t, h, "add the big files")
@@ -404,11 +389,62 @@ func TestLargeFileTrackWritesAttributesAndRenormalizes(t *testing.T) {
 		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
 	}
 
-	clickWarnButton(t, h, "Track with Git LFS")
+	// Cancel writes nothing and keeps the draft.
+	clickWarnButton(t, h, "Cancel")
+	h.drain()
+	if largeFilesStateOf(h).open {
+		t.Error("the dialog stayed open after Cancel")
+	}
+	if got := headOf(t, repo); got != head {
+		t.Fatalf("HEAD moved to %s after Cancel", got)
+	}
+	if warnInvocationCount(t, log, "track") != 0 {
+		t.Errorf("git-lfs track ran after Cancel")
+	}
+	if attrs := repo.Git("status", "--porcelain", "--", ".gitattributes"); strings.TrimSpace(attrs) != "" {
+		t.Errorf(".gitattributes changed after Cancel: %q", attrs)
+	}
+	if got := h.app.changesView.message; got != "add the big files" {
+		t.Errorf("the draft = %q after Cancel, want it kept", got)
+	}
+
+	// Escape answers identically to Cancel.
+	mustClick(t, h, "Commit")
+	h.drain()
+	if !largeFilesStateOf(h).open {
+		t.Fatalf("the dialog did not reopen; texts=%q", h.ui.Texts())
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+	if largeFilesStateOf(h).open {
+		t.Error("the dialog stayed open after Escape")
+	}
+	if got := headOf(t, repo); got != head {
+		t.Fatalf("HEAD moved to %s after Escape", got)
+	}
+	if got := h.app.changesView.message; got != "add the big files" {
+		t.Errorf("the draft = %q after Escape, want it kept", got)
+	}
+	if n := warnInvocationCount(t, log, "track"); n != 0 {
+		t.Errorf("git-lfs track ran %d times across the cancel paths, want 0", n)
+	}
+
+	// Track with Git LFS via Enter (the rightmost primary button when
+	// trackable): preserves existing .gitattributes, tracks both files,
+	// renormalizes their staged blobs to pointers, and commits nothing.
+	mustClick(t, h, "Commit")
+	h.drain()
+	if !largeFilesStateOf(h).open {
+		t.Fatalf("the dialog did not reopen for track; texts=%q", h.ui.Texts())
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Track with Git LFS"); !ok {
+		t.Fatalf("Track with Git LFS button missing when trackable; texts=%q", h.ui.Texts())
+	}
+	h.ui.Key(0, ui.KeyEnter)
 	h.drain()
 
 	if got := headOf(t, repo); got != head {
-		t.Fatalf("HEAD moved to %s: the track committed", got)
+		t.Fatalf("HEAD moved to %s: Enter committed instead of tracking", got)
 	}
 	if largeFilesStateOf(h).open {
 		t.Error("the dialog stayed open after the track")
@@ -420,7 +456,7 @@ func TestLargeFileTrackWritesAttributesAndRenormalizes(t *testing.T) {
 	for _, args := range warnInvocations(t, log) {
 		if len(args) > 0 && args[0] == "track" {
 			want := []string{"track", "--filename", "--", "big one.bin", "sub/big two.bin"}
-			if strings.Join(args, "") != strings.Join(want, "") {
+			if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
 				t.Fatalf("the track invocation = %v, want %v", args, want)
 			}
 			trackSeen = true
@@ -431,7 +467,7 @@ func TestLargeFileTrackWritesAttributesAndRenormalizes(t *testing.T) {
 	}
 
 	attributes := strings.TrimSpace(repo.Git("show", ":.gitattributes"))
-	for _, want := range []string{"big[[:space:]]one.bin filter=lfs", "sub/big[[:space:]]two.bin filter=lfs"} {
+	for _, want := range []string{"*.txt text eol=lf", "big[[:space:]]one.bin filter=lfs", "sub/big[[:space:]]two.bin filter=lfs"} {
 		if !strings.Contains(attributes, want) {
 			t.Errorf("staged .gitattributes = %q, want %q in it", attributes, want)
 		}
@@ -463,7 +499,8 @@ func TestLargeFileTrackWritesAttributesAndRenormalizes(t *testing.T) {
 }
 
 // Without git-lfs on the machine the dialog carries the setup hint, no
-// Track button, and Enter is Commit Anyway.
+// Track button, Activity records the singular refusal message, and Enter
+// runs Commit Anyway.
 func TestLargeFileCannotTrackHintAndEnterCommits(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-notrack")
@@ -488,6 +525,7 @@ func TestLargeFileCannotTrackHintAndEnterCommits(t *testing.T) {
 	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Track with Git LFS"); ok {
 		t.Error("the Track button shows without git-lfs")
 	}
+	assertLatestCommitActivityErr(t, h, "1 staged file is larger than the warning threshold and not tracked by Git LFS")
 
 	h.ui.Key(0, ui.KeyEnter)
 	h.drain()
@@ -496,136 +534,67 @@ func TestLargeFileCannotTrackHintAndEnterCommits(t *testing.T) {
 	}
 }
 
-// With git-lfs installed and initialized Enter is the rightmost button —
-// Track with Git LFS — and never commits.
-func TestLargeFileEnterTracksWhenTrackable(t *testing.T) {
-	lowerLargeFileThreshold(t)
-	repo := newGitRepo(t, "largefile-enter-track")
-	head := repo.CommitFile("base.txt", "base\n", "initial commit")
-	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
-	writeWarnLargeFile(t, repo, "big.bin", 5000)
-
-	h, log := openWarnHarness(t, repo, true)
-	typeCommitMessage(t, h, "enter tracks")
-	mustClick(t, h, "Commit")
-	h.drain()
-	if !largeFilesStateOf(h).open {
-		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
-	}
-
-	h.ui.Key(0, ui.KeyEnter)
-	h.drain()
-	if got := headOf(t, repo); got != head {
-		t.Fatalf("HEAD moved to %s: Enter committed instead of tracking", got)
-	}
-	if warnInvocationCount(t, log, "track") != 1 {
-		t.Fatalf("git-lfs track ran %d times after Enter, want 1", warnInvocationCount(t, log, "track"))
-	}
-	if !h.ui.HasText("Tracked 1 file with Git LFS") {
-		t.Errorf("the singular toast is missing; texts=%q", h.ui.Texts())
-	}
-}
-
-// Cancel writes nothing anywhere: no commit, no track, no attributes file,
-// and the draft survives. Escape answers exactly as Cancel does.
-func TestLargeFileCancelAndEscapeKeepEverything(t *testing.T) {
-	lowerLargeFileThreshold(t)
-	repo := newGitRepo(t, "largefile-cancel")
-	head := repo.CommitFile("base.txt", "base\n", "initial commit")
-	repo.Git("config", "filter.lfs.clean", "git-lfs clean -- %f")
-	writeWarnLargeFile(t, repo, "big.bin", 5000)
-
-	h, log := openWarnHarness(t, repo, true)
-	typeCommitMessage(t, h, "cancel me")
-	mustClick(t, h, "Commit")
-	h.drain()
-	if !largeFilesStateOf(h).open {
-		t.Fatalf("the dialog did not open; texts=%q", h.ui.Texts())
-	}
-
-	clickWarnButton(t, h, "Cancel")
-	h.drain()
-	if largeFilesStateOf(h).open {
-		t.Error("the dialog stayed open after Cancel")
-	}
-	if got := headOf(t, repo); got != head {
-		t.Fatalf("HEAD moved to %s after Cancel", got)
-	}
-	if warnInvocationCount(t, log, "track") != 0 {
-		t.Errorf("git-lfs track ran after Cancel")
-	}
-	if attrs := repo.Git("status", "--porcelain", "--", ".gitattributes"); strings.TrimSpace(attrs) != "" {
-		t.Errorf(".gitattributes appeared after Cancel: %q", attrs)
-	}
-	if got := h.app.changesView.message; got != "cancel me" {
-		t.Errorf("the draft = %q after Cancel, want it kept", got)
-	}
-
-	// Once more, answered with Escape this time.
-	mustClick(t, h, "Commit")
-	h.drain()
-	if !largeFilesStateOf(h).open {
-		t.Fatalf("the dialog did not reopen; texts=%q", h.ui.Texts())
-	}
-	h.ui.Key(0, ui.KeyEscape)
-	h.ui.Frame()
-	if largeFilesStateOf(h).open {
-		t.Error("the dialog stayed open after Escape")
-	}
-	if got := headOf(t, repo); got != head {
-		t.Fatalf("HEAD moved to %s after Escape", got)
-	}
-	if got := h.app.changesView.message; got != "cancel me" {
-		t.Errorf("the draft = %q after Escape, want it kept", got)
-	}
-	if n := warnInvocationCount(t, log, "track"); n != 0 {
-		t.Errorf("git-lfs track ran %d times across the cancel paths, want 0", n)
-	}
+// countLargeFileScanCommands returns the executor-level invocation counts of
+// the two scan commands — cached raw diff and cat-file batch-check — proving
+// they are counted at the executor even though the scan runs on an unlogged
+// copy of the repository.
+func countLargeFileScanCommands(rec *commandRecorder) (diffs, catFiles int) {
+	diffs = rec.countInvocations(func(args []string) bool {
+		if !gitSubcommandIs(args, "diff") {
+			return false
+		}
+		for _, a := range args {
+			if a == "--cached" {
+				return true
+			}
+		}
+		return false
+	})
+	catFiles = rec.countInvocations(func(args []string) bool {
+		if !gitSubcommandIs(args, "cat-file") {
+			return false
+		}
+		for _, a := range args {
+			if strings.HasPrefix(a, "--batch-check") {
+				return true
+			}
+		}
+		return false
+	})
+	return diffs, catFiles
 }
 
 // A commit without large files runs exactly as it always did, the scan
-// costing one cached diff inside the write and nothing more — counted at
-// the executor, not the capped command log.
+// costing one cached diff and one cat-file batch-check inside the write and
+// nothing more — counted at the executor, not the capped command log.
 func TestLargeFilePlainCommitScansOnce(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-plainscan")
 	repo.CommitFile("base.txt", "base\n", "initial commit")
 	repo.WriteFile("small.txt", "small\n")
+	repo.Git("add", "--", "small.txt")
 
 	rec := &commandRecorder{}
 	h := newTestApp(t)
-	log := installLargeFilesWarnEnv(t, h, true)
-	_ = log
+	installLargeFilesWarnEnv(t, h, true)
 	h.app.openRepoFn = recordingOpenRepoFn(h, rec)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	h.drain()
 
-	mustClick(t, h, "Stage small.txt")
-	h.drain()
 	typeCommitMessage(t, h, "small commit")
-	countScans := func() int {
-		return rec.countInvocations(func(args []string) bool {
-			if !gitSubcommandIs(args, "diff") {
-				return false
-			}
-			for _, a := range args {
-				if a == "--cached" {
-					return true
-				}
-			}
-			return false
-		})
-	}
-	before := countScans()
+	diffsBefore, catsBefore := countLargeFileScanCommands(rec)
 	mustClick(t, h, "Commit")
 	h.drain()
 
 	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "small commit" {
 		t.Fatalf("the plain commit did not land: subject = %q", subject)
 	}
-	if n := countScans() - before; n != 1 {
+	diffsAfter, catsAfter := countLargeFileScanCommands(rec)
+	if n := diffsAfter - diffsBefore; n != 1 {
 		t.Fatalf("the commit ran %d cached diffs, want exactly 1", n)
+	}
+	if n := catsAfter - catsBefore; n != 1 {
+		t.Fatalf("the commit ran %d cat-file --batch-check calls, want exactly 1", n)
 	}
 	if largeFilesStateOf(h).open {
 		t.Error("the dialog opened for a small file")
@@ -637,7 +606,7 @@ func TestLargeFilePlainCommitScansOnce(t *testing.T) {
 
 // The commit finishing a merge never scans: the staged resolution came
 // from the operation's own commits, so even a large payload in it commits
-// without a single cached diff.
+// without a single cached diff or cat-file batch-check.
 func TestLargeFileMergeInProgressSkipsScan(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repo := newGitRepo(t, "largefile-merge")
@@ -664,25 +633,16 @@ func TestLargeFileMergeInProgressSkipsScan(t *testing.T) {
 		t.Fatalf("the fixture is not in a merge state: %+v", st)
 	}
 	typeCommitMessage(t, h, "finish the merge")
-	countScans := func() int {
-		return rec.countInvocations(func(args []string) bool {
-			if !gitSubcommandIs(args, "diff") {
-				return false
-			}
-			for _, a := range args {
-				if a == "--cached" {
-					return true
-				}
-			}
-			return false
-		})
-	}
-	before := countScans()
+	diffsBefore, catsBefore := countLargeFileScanCommands(rec)
 	mustClick(t, h, "Commit")
 	h.drain()
 
-	if n := countScans() - before; n != 0 {
+	diffsAfter, catsAfter := countLargeFileScanCommands(rec)
+	if n := diffsAfter - diffsBefore; n != 0 {
 		t.Fatalf("the merge commit ran %d cached diffs, want 0: operations never scan", n)
+	}
+	if n := catsAfter - catsBefore; n != 0 {
+		t.Fatalf("the merge commit ran %d cat-file --batch-check calls, want 0: operations never scan", n)
 	}
 	if subject := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); subject != "finish the merge" {
 		t.Fatalf("the merge commit did not land: subject = %q", subject)
@@ -698,7 +658,7 @@ func TestLargeFileMergeInProgressSkipsScan(t *testing.T) {
 func TestLargeFileRepoSwitchClosesDialog(t *testing.T) {
 	lowerLargeFileThreshold(t)
 	repoA := newGitRepo(t, "largefile-switch-a")
-	repoA.CommitFile("base.txt", "base\n", "initial commit")
+	headA := repoA.CommitFile("base.txt", "base\n", "initial commit")
 	writeWarnLargeFile(t, repoA, "big.bin", 5000)
 	repoB := newGitRepo(t, "largefile-switch-b")
 	repoB.CommitFile("b.txt", "b\n", "repo b initial")
@@ -722,10 +682,6 @@ func TestLargeFileRepoSwitchClosesDialog(t *testing.T) {
 
 	// Back on the original repository the warning is gone for good: its
 	// captured plan dropped with the generation.
-	for h.app.session.Loading() {
-		h.queue.RunNext(t)
-	}
-	h.drain()
 	h.openRepo(repoA.StoreRepo())
 	for h.app.session.Loading() {
 		h.queue.RunNext(t)
@@ -734,8 +690,8 @@ func TestLargeFileRepoSwitchClosesDialog(t *testing.T) {
 	if largeFilesStateOf(h).open {
 		t.Fatal("returning to the original repository reopened the warning")
 	}
-	if got := headOf(t, repoA); got != strings.TrimSpace(repoA.Git("rev-parse", "HEAD")) {
-		t.Fatalf("impossible HEAD comparison failure: %q", got)
+	if got := headOf(t, repoA); got != headA {
+		t.Fatalf("repo A HEAD moved from %s to %s across the switch", headA, got)
 	}
 	if subject := strings.TrimSpace(repoA.Git("log", "-1", "--format=%s")); subject != "initial commit" {
 		t.Errorf("repo A's HEAD subject = %q: something committed across the switch", subject)

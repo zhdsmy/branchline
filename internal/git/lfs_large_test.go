@@ -128,13 +128,14 @@ func (e *largeFilesCountingExecutor) Run(ctx context.Context, stdin []byte, args
 
 func (e *largeFilesCountingExecutor) Describe() string { return e.real.Describe() }
 
-// An addition over the threshold and one under it, plus a small one, list
-// the over-threshold files alone — sorted by path — with their exact byte
-// counts.
+// An addition over the threshold — including a path with spaces and
+// non-ASCII characters — plus a small one list the over-threshold files
+// alone, sorted by path, with their exact byte counts.
 func TestStagedLargeFiles(t *testing.T) {
 	dir := newLargeFilesTestRepo(t)
 	stageFile(t, dir, "zeta.bin", 5000)
 	stageFile(t, dir, "alpha.bin", 6000)
+	stageFile(t, dir, "数据 集/大文件.bin", 5500)
 	stageFile(t, dir, "small.txt", 0)
 
 	r := New(&LocalExecutor{Dir: dir})
@@ -145,6 +146,7 @@ func TestStagedLargeFiles(t *testing.T) {
 	want := []StagedFileSize{
 		{Path: "alpha.bin", Size: 6000},
 		{Path: "zeta.bin", Size: 5000},
+		{Path: "数据 集/大文件.bin", Size: 5500},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("StagedLargeFiles = %+v, want %+v", got, want)
@@ -266,16 +268,24 @@ func TestStagedLargeFilesSkipsSubmodules(t *testing.T) {
 	}
 }
 
-// A repository without a single commit still scans: git diffs the index
-// against the empty tree, so every staged addition is a candidate.
+// A repository without a single commit still scans: empty index returns
+// nothing, and staging an addition lists it against the empty tree.
 func TestStagedLargeFilesUnborn(t *testing.T) {
 	dir := t.TempDir()
 	largeFilesTestGit(t, dir, "init", "-q", "-b", "main")
 	largeFilesTestGit(t, dir, "config", "user.name", "Ada")
 	largeFilesTestGit(t, dir, "config", "user.email", "ada@example.com")
-	stageFile(t, dir, "first.bin", 5000)
 
 	r := New(&LocalExecutor{Dir: dir})
+	empty, err := r.StagedLargeFiles(largeFilesFixtureThreshold)
+	if err != nil {
+		t.Fatalf("StagedLargeFiles in an empty unborn repository: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("empty unborn StagedLargeFiles = %+v, want nothing", empty)
+	}
+
+	stageFile(t, dir, "first.bin", 5000)
 	got, err := r.StagedLargeFiles(largeFilesFixtureThreshold)
 	if err != nil {
 		t.Fatalf("StagedLargeFiles in an unborn repository: %v", err)
@@ -283,6 +293,29 @@ func TestStagedLargeFilesUnborn(t *testing.T) {
 	want := []StagedFileSize{{Path: "first.bin", Size: 5000}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("unborn StagedLargeFiles = %+v, want %+v", got, want)
+	}
+}
+
+// Detached HEAD scans the staged index identically to a branch tip, and a
+// non-repository directory returns an error rather than an empty list.
+func TestStagedLargeFilesDetachedAndError(t *testing.T) {
+	dir := newLargeFilesTestRepo(t)
+	largeFilesTestGit(t, dir, "checkout", "-q", "--detach", "HEAD")
+	stageFile(t, dir, "detached.bin", 5000)
+
+	r := New(&LocalExecutor{Dir: dir})
+	got, err := r.StagedLargeFiles(largeFilesFixtureThreshold)
+	if err != nil {
+		t.Fatalf("StagedLargeFiles on detached HEAD: %v", err)
+	}
+	want := []StagedFileSize{{Path: "detached.bin", Size: 5000}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("detached HEAD StagedLargeFiles = %+v, want %+v", got, want)
+	}
+
+	notRepo := New(&LocalExecutor{Dir: t.TempDir()})
+	if _, err := notRepo.StagedLargeFiles(largeFilesFixtureThreshold); err == nil {
+		t.Fatal("StagedLargeFiles in a non-git directory returned nil error")
 	}
 }
 
@@ -361,6 +394,9 @@ case "$1" in
     shift
     if [ "$1" = "--filename" ]; then shift; fi
     if [ "$1" = "--" ]; then shift; fi
+    if [ -s .gitattributes ] && [ -n "$(tail -c 1 .gitattributes)" ]; then
+      printf '\n' >> .gitattributes
+    fi
     for p in "$@"; do
       esc=$(printf '%s' "$p" | sed -e 's/\\/\\\\/g' -e 's/\*/\\*/g' -e 's/?/\\?/g' -e 's/\[/\\[/g' -e 's/\]/\\]/g' -e 's/ /[[:space:]]/g')
       printf '%s filter=lfs diff=lfs merge=lfs -text\n' "$esc" >> .gitattributes
@@ -502,5 +538,51 @@ func TestLFSTrackFilesEmpty(t *testing.T) {
 		if len(args) > 0 && args[0] == "track" {
 			t.Fatalf("git-lfs track ran for an empty list: %v", args)
 		}
+	}
+}
+
+// When .gitattributes already exists with other rules (even without a
+// trailing newline), LFSTrackFiles appends the new LFS rule rather than
+// overwriting existing attributes, stages the merged file, and renormalizes
+// only the listed path without committing.
+func TestLFSTrackFilesAppendsExistingAttributes(t *testing.T) {
+	dir := newLargeFilesTestRepo(t)
+	log := installLargeFilesLFS(t)
+	_ = log
+	largeFilesTestGit(t, dir, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+
+	existing := "*.txt text eol=lf\n*.png binary"
+	if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte(existing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	largeFilesTestGit(t, dir, "add", "--", ".gitattributes")
+	largeFilesTestGit(t, dir, "commit", "-q", "-m", "existing attributes")
+	stageFile(t, dir, "big file.bin", 5000)
+
+	r := New(&LocalExecutor{Dir: dir, Path: PathProcess})
+	if err := r.LFSTrackFiles([]string{"big file.bin"}); err != nil {
+		t.Fatalf("LFSTrackFiles: %v", err)
+	}
+
+	stagedAttrs := largeFilesTestGit(t, dir, "show", ":.gitattributes")
+	for _, want := range []string{"*.txt text eol=lf", "*.png binary", "big[[:space:]]file.bin filter=lfs"} {
+		if !strings.Contains(stagedAttrs, want) {
+			t.Errorf("staged .gitattributes = %q, want %q preserved", stagedAttrs, want)
+		}
+	}
+	if got := largeFilesTestGit(t, dir, "check-attr", "eol", "--", "note.txt"); !strings.HasSuffix(got, "eol: lf") {
+		t.Errorf("existing eol rule lost: check-attr = %q", got)
+	}
+	if got := largeFilesTestGit(t, dir, "check-attr", "binary", "--", "pic.png"); !strings.HasSuffix(got, "binary: set") {
+		t.Errorf("existing binary rule lost: check-attr = %q", got)
+	}
+	if got := largeFilesTestGit(t, dir, "check-attr", "filter", "--", "big file.bin"); !strings.HasSuffix(got, "filter: lfs") {
+		t.Errorf("new LFS rule missing: check-attr = %q", got)
+	}
+	if blob := largeFilesTestGit(t, dir, "show", ":big file.bin"); !strings.HasPrefix(blob, "version https://git-lfs.github.com/spec/v1") {
+		t.Errorf("staged blob of big file.bin = %q, want pointer text", blob)
+	}
+	if subject := largeFilesTestGit(t, dir, "log", "-1", "--format=%s"); subject != "existing attributes" {
+		t.Errorf("HEAD subject = %q, want existing attributes (track must not commit)", subject)
 	}
 }

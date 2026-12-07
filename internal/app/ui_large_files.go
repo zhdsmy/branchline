@@ -32,6 +32,9 @@ type largeFilesError struct {
 }
 
 func (e *largeFilesError) Error() string {
+	if len(e.files) == 1 {
+		return "1 staged file is larger than the warning threshold and not tracked by Git LFS"
+	}
 	return fmt.Sprintf("%d staged files are larger than the warning threshold and not tracked by Git LFS", len(e.files))
 }
 

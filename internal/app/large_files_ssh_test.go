@@ -50,19 +50,18 @@ func TestLargeFileLoopbackSSH(t *testing.T) {
 		t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
 
+	// Stage a payload over the lowered threshold on the server before opening
+	// the repository so the test pays one initial SSH snapshot load.
+	big := strings.Repeat("0123456789abcdef\n", 300)
+	srv.WriteFile(t, remoteDir, "big.bin", []byte(big))
+	srv.RunGit(t, remoteDir, "add", "--", "big.bin")
+
 	h := newTestApp(t)
 	h.openRepo(repo)
 	h.drain()
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("SSH snapshot load failed: %v", err)
 	}
-
-	// A payload over the lowered threshold lands in the server's index.
-	big := strings.Repeat("0123456789abcdef\n", 300)
-	srv.WriteFile(t, remoteDir, "big.bin", []byte(big))
-	srv.RunGit(t, remoteDir, "add", "--", "big.bin")
-	h.app.session.Reload()
-	h.drain()
 
 	typeCommitMessage(t, h, "add the big file on the server")
 	mustClick(t, h, "Commit")
