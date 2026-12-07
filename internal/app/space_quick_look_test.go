@@ -393,3 +393,135 @@ func TestSpaceQuickLookAllFilesSubmoduleSilent(t *testing.T) {
 		t.Fatalf("toast after space on the submodule row = %q, want silence", h.app.toast)
 	}
 }
+
+// Space with the focus in the History commit list previews nothing: the
+// shortcut belongs to the file lists alone, and a commit row has no Quick
+// Look at all.
+func TestSpaceQuickLookCommitListSilent(t *testing.T) {
+	repo, _, second := openFileHistoryFixture(t, "sql-commitlist")
+
+	h := newTestApp(t)
+	capture, _ := installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, second, "second grow")
+	h.drain()
+
+	// The commit list holds the focus after its row's click; Space there
+	// must not reach the file the detail shows.
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+
+	assertNoOpens(t, capture)
+	if h.app.toast != "" {
+		t.Fatalf("toast after space in the commit list = %q, want silence", h.app.toast)
+	}
+}
+
+// Space typed into the commit message box is text, exactly as before the
+// file rows learned their shortcut: the box gains a space and nothing
+// previews.
+func TestSpaceQuickLookCommitMessageTypesSpace(t *testing.T) {
+	repo := newGitRepo(t, "sql-message")
+	repo.CommitFile("mod.txt", "base\n", "initial mod")
+	repo.WriteFile("mod.txt", "base\ndirty\n")
+
+	h := openChangesHarness(t, repo)
+	capture, _ := installOpenFileSeams(t, h)
+	typeCommitMessage(t, h, "wip")
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+
+	if got := h.app.changesView.message; got != "wip " {
+		t.Fatalf("commit message = %q after typing a space, want %q", got, "wip ")
+	}
+	h.drain()
+	assertNoOpens(t, capture)
+}
+
+// Space pressed while a dialog is open never reaches the file rows behind
+// it: nothing previews, and the dialog's own input takes the key as text.
+func TestSpaceQuickLookDialogOpenSilent(t *testing.T) {
+	repo := newGitRepo(t, "sql-dialog")
+	repo.CommitFile("mod.txt", "base\n", "initial mod")
+	repo.WriteFile("mod.txt", "base\ndirty\n")
+
+	h := openChangesHarness(t, repo)
+	capture, _ := installOpenFileSeams(t, h)
+	// Focus rests on a file row before the dialog opens: if the key could
+	// slip past the dialog at all, this is the shape it would slip through.
+	mustClick(t, h, "Unstaged mod.txt")
+	h.drain()
+
+	h.app.openSaveStashDialog()
+	h.ui.Frame()
+	if !h.ui.HasText("Save Stash") {
+		t.Fatalf("the Save Stash dialog did not open; texts=%q", h.ui.Texts())
+	}
+
+	// The dialog's message field is focused, so the space lands in it as
+	// text; behind the dialog nothing may answer the key either way.
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	h.drain()
+
+	assertNoOpens(t, capture)
+	st := h.app.stashUI()
+	if st.saveMessage != " " {
+		t.Fatalf("stash message = %q after typing a space, want a single space", st.saveMessage)
+	}
+	if !h.ui.HasText("Save Stash") {
+		t.Fatal("the dialog closed on Space")
+	}
+}
+
+// The focus the file rows' shortcut answers really is what the tests click:
+// a click on a History flat-list row leaves the keyboard focus on the file
+// list itself — the list's own arrow keys move the selection afterwards,
+// which only the focused list answers — and a click on a Changes row
+// focuses its button, whose accessibility node reports the focus itself
+// rather than through the rows a list describes.
+func TestSpaceQuickLookFocusRestsWhereRowsAnswer(t *testing.T) {
+	repo := newGitRepo(t, "sql-focus")
+	repo.CommitFile("base.txt", "base\n", "base commit")
+	pair := historyTreeCommit(repo, "seed pair", map[string]string{
+		"one.txt": "one v1\n",
+		"two.txt": "two v1\n",
+	})
+
+	h := newTestApp(t)
+	installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, pair, "seed pair")
+	h.drain()
+	if len(h.app.historyView.files) != 2 || h.app.historyView.files[0].Path != "one.txt" || h.app.historyView.files[1].Path != "two.txt" {
+		t.Fatalf("fixture: files = %+v, want one.txt then two.txt", h.app.historyView.files)
+	}
+
+	mustClick(t, h, fileRowLabel("one.txt"))
+	h.ui.Frame()
+	if h.app.historyView.fileSel != 0 {
+		t.Fatalf("fileSel = %d after the click, want 0", h.app.historyView.fileSel)
+	}
+	// Only the focused list answers its navigation keys: Down moving the
+	// selection to the next row proves the focus is the list's, since its
+	// rows are bare text and can never take it.
+	h.ui.Key(0, ui.KeyDown)
+	h.ui.Frame()
+	if h.app.historyView.fileSel != 1 {
+		t.Fatalf("fileSel = %d after Down, want 1 — the list did not hold the focus", h.app.historyView.fileSel)
+	}
+
+	repo.WriteFile("one.txt", "one v1\ndirty\n")
+	h2 := openChangesHarness(t, repo)
+	installOpenFileSeams(t, h2)
+	mustClick(t, h2, "Unstaged one.txt")
+	h2.ui.Frame()
+	row, ok := h2.ui.AccessByRole(ui.RoleButton, "Unstaged one.txt")
+	if !ok {
+		t.Fatalf("the changes row is missing; texts=%q", h2.ui.Texts())
+	}
+	if !row.Focused {
+		t.Fatalf("the changes row's button does not hold the focus after its click; info=%+v", row)
+	}
+}
