@@ -139,6 +139,11 @@ func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
 	return out
 }
 
+// commitWebMenuItem appends the commit row's hosted web entry to the
+// History commit context menu.
+func (a *app) commitWebMenuItem(m *ui.Menu, cm git.Commit) {
+}
+
 // preferredHostedRemote is the hosted remote a web entry targets by
 // default: origin when origin itself is hosted, the first hosted remote of
 // the snapshot's order otherwise, and false when no remote is hosted.

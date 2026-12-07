@@ -162,6 +162,7 @@ func (a *app) commitContextMenu(m *ui.Menu, cm git.Commit) {
 	}
 	a.savePatchMenuItem(m, cm)
 	a.copyPatchMenuItem(m, cm)
+	a.commitWebMenuItem(m, cm)
 	a.copyCommitMenuItems(m, cm)
 	a.customCommandCommitMenuItems(m, cm)
 }
