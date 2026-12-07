@@ -1,7 +1,9 @@
 package app
 
 import (
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -399,4 +401,165 @@ func TestDiffNavKeysOnlyInspectorAnswers(t *testing.T) {
 		t.Fatalf("the page's diff moved behind the inspector: hunk (%d, inside %v) became (%d, inside %v)",
 			pageHunk, pageInside, i, inside)
 	}
+}
+
+// Dismissing a modal that was opened while the diff held focus restores
+// focus to the diff editor on a frame whose prior frame did not register
+// the page's window shortcuts. Pressing ⌘↓ immediately afterwards delivers
+// the key to the diff editor's input handler first; the NoCommand bindings
+// make the editor decline it so it falls through to the navigation shortcut
+// instead of jumping the caret to the end of the document.
+func TestDiffNavKeysAfterModalDismissedFromDiff(t *testing.T) {
+	h, _, _ := openNavKeysHistoryDiff(t, "diffnavkeys-modal-dismiss")
+	rig := installMenuBar(h)
+	st := h.app.historyView.diff.state
+	hunks := st.Hunks()
+
+	clickDiffLine(t, h, ui.RoleText, "row 07", true)
+	requireDiffNavCounter(t, h, "1 / 3")
+
+	openQuickLaunchThroughMenu(t, h, rig)
+	// Settle one frame with the modal active so the window shortcut registry
+	// drops the page's ⌘↑/⌘↓ shortcuts behind the modal.
+	h.ui.Frame()
+	// Clicking outside the palette dismisses it on pointer release; focus
+	// returns to the diff editor before the next frame re-registers the
+	// page's window shortcuts.
+	h.ui.ClickAt(2, 2)
+	if quickLaunchStateOf(h).palette.Open {
+		t.Fatal("clicking the backdrop did not dismiss Quick Launch")
+	}
+
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "2 / 3")
+	if got, want := st.CursorPos().Line, hunks[1].NewStart; got != want {
+		t.Fatalf("caret line after dismissing modal and pressing ⌘↓ = %d, want second change %d (doc end %d)",
+			got, want, st.New.LineCount()-1)
+	}
+}
+
+// At the first and last change, pressing ⌘↑ and ⌘↓ keeps the navigation
+// shortcuts registered so they do nothing rather than leaking to macOS
+// scroll containers: neither the selection nor the visible scroll window of
+// the Changes file list, the History commit list, or the History file list
+// jumps to the top or bottom.
+func TestDiffNavKeysAtEndsKeepListsStill(t *testing.T) {
+	repo := newGitRepo(t, "diffnavkeys-list-ends")
+	baseRows := navRowsContent(40, nil)
+	editedRows := navRowsContent(40, map[int]string{
+		10: "row 10 edited",
+		30: "row 30 edited",
+	})
+	const fileCount = 24
+	for i := 0; i < fileCount; i++ {
+		repo.WriteFile(fmt.Sprintf("file-%02d.txt", i), baseRows)
+	}
+	repo.Git("add", "-A")
+	repo.Git("commit", "-m", "base files")
+
+	var midHash string
+	for c := 1; c <= 10; c++ {
+		if c == 5 {
+			for i := 0; i < fileCount; i++ {
+				repo.WriteFile(fmt.Sprintf("file-%02d.txt", i), editedRows)
+			}
+			repo.Git("add", "-A")
+			repo.Git("commit", "-m", "mid many files")
+			midHash = strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+			continue
+		}
+		repo.CommitFile("log.txt", fmt.Sprintf("entry %02d\n", c), fmt.Sprintf("commit %02d", c))
+	}
+
+	// Leave every tracked file modified in the working tree so the Changes
+	// file list also overflows and scrolls.
+	unstagedRows := navRowsContent(40, map[int]string{
+		10: "row 10 unstaged",
+		30: "row 30 unstaged",
+	})
+	for i := 0; i < fileCount; i++ {
+		repo.WriteFile(fmt.Sprintf("file-%02d.txt", i), unstagedRows)
+	}
+
+	assertListStaysPut := func(h *testHarness, name string, list *ui.ListState, total int, checkSel func()) {
+		t.Helper()
+		first, last := list.Visible()
+		if first <= 0 || last >= total-1 {
+			t.Fatalf("%s: setup visible window = [%d,%d] of %d rows, want strictly inside the list so top/bottom scroll would move it",
+				name, first, last, total)
+		}
+		assertUnchanged := func(step string) {
+			t.Helper()
+			checkSel()
+			gotFirst, gotLast := list.Visible()
+			if gotFirst != first || gotLast != last {
+				t.Fatalf("%s (%s): visible window moved from [%d,%d] to [%d,%d]",
+					name, step, first, last, gotFirst, gotLast)
+			}
+		}
+
+		// Before first change: ⌘↑ is at the start end.
+		requireDiffNavCounter(t, h, "– / 2")
+		pressNavKey(h, ui.KeyUp)
+		requireDiffNavCounter(t, h, "– / 2")
+		assertUnchanged("⌘↑ before first change")
+
+		// Walk to the last change and press ⌘↓ past the end.
+		pressNavKey(h, ui.KeyDown)
+		requireDiffNavCounter(t, h, "1 / 2")
+		pressNavKey(h, ui.KeyDown)
+		requireDiffNavCounter(t, h, "2 / 2")
+		pressNavKey(h, ui.KeyDown)
+		requireDiffNavCounter(t, h, "2 / 2")
+		assertUnchanged("⌘↓ at last change")
+
+		// Walk back to the first change and press ⌘↑ past the start.
+		pressNavKey(h, ui.KeyUp)
+		requireDiffNavCounter(t, h, "1 / 2")
+		pressNavKey(h, ui.KeyUp)
+		requireDiffNavCounter(t, h, "1 / 2")
+		assertUnchanged("⌘↑ at first change")
+	}
+
+	// 1. Changes page file list.
+	h := openChangesHarness(t, repo)
+	h.app.changesView.list.ScrollTo(13, ui.Center)
+	h.ui.Frame()
+	mustClick(t, h, "Unstaged file-12.txt")
+	h.drain()
+	changesRows := len(h.app.changesView.listCache.rows)
+	assertListStaysPut(h, "changes file list", &h.app.changesView.list, changesRows, func() {
+		if got := h.app.changesView.selectedPath; got != "file-12.txt" || h.app.changesView.selectedStaged {
+			t.Fatalf("changes selection = (%q, staged=%v), want (file-12.txt, false)", got, h.app.changesView.selectedStaged)
+		}
+	})
+
+	// 2. History commit list.
+	mustClick(t, h, "History")
+	h.drain()
+	hv := &h.app.historyView
+	hv.splitSize = 110
+	hv.list.ScrollTo(5, ui.Center)
+	h.ui.Frame()
+	clickCommitRow(t, h, midHash, "mid many files")
+	h.drain()
+	wantCommitSel := hv.listSel
+	commitCount := len(h.app.session.Snapshot().Commits)
+	assertListStaysPut(h, "history commit list", &hv.list, commitCount, func() {
+		if hv.listSel != wantCommitSel {
+			t.Fatalf("history commit selection = %d, want %d", hv.listSel, wantCommitSel)
+		}
+	})
+
+	// 3. History file list.
+	hv.fileList.ScrollTo(12, ui.Center)
+	h.ui.Frame()
+	mustClick(t, h, "File file-12.txt")
+	h.drain()
+	wantFileSel := hv.fileSel
+	assertListStaysPut(h, "history file list", &hv.fileList, len(hv.files), func() {
+		if hv.fileSel != wantFileSel {
+			t.Fatalf("history file selection = %d, want %d", hv.fileSel, wantFileSel)
+		}
+	})
 }

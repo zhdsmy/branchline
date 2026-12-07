@@ -22,12 +22,16 @@ const defaultMaxDiffBytes = 2 << 20
 // diffKind identifies which Git diff source a diffRequest loads.
 type diffKind uint8
 
-// diffNavEditorBindings takes the change navigation's keys away from the
-// editors of every diff the panels show: a binding to editor.NoCommand
-// makes the editor leave the key rather than running its own command for
-// it — moving the caret to the start or the end of the document — so the
-// navigation's window shortcuts answer it. The one slice serves every diff
-// state: the editors read bindings, never write them.
+// diffNavEditorBindings unbinds the change navigation's keys on the editors
+// of every diff the panels show. In steady frames where the navigation
+// header renders, its window shortcuts already claim ⌘↑ and ⌘↓ ahead of
+// HandleInput; on a frame where the diff editor regains focus before those
+// window shortcuts are registered again — notably right after dismissing a
+// modal opened from the diff — the focused editor does receive the key, and
+// binding it to editor.NoCommand makes the editor decline it so it falls
+// through to the window shortcut instead of moving the caret to the start or
+// the end of the document. The one slice serves every diff state: the
+// editors read bindings, never write them.
 var diffNavEditorBindings = []editor.Binding{
 	{Mods: ui.Cmd, Key: ui.KeyUp, Command: editor.NoCommand},
 	{Mods: ui.Cmd, Key: ui.KeyDown, Command: editor.NoCommand},
@@ -949,14 +953,14 @@ func (d *diffPanel) body(c *ui.Context, s *repoSession, scope string, p palette)
 		d.emptyPlaceholder(c, p)
 	case d.state != nil:
 		d.state.Layout = d.layout
-		// The editors of the diff's sides let go of the change navigation's
-		// keys: with the focus inside the diff ⌘↑ and ⌘↓ walk the changes as
-		// everywhere else, rather than moving the caret to the start or the
-		// end of the document. The editors keep everything else of theirs,
-		// ⇧⌘↑ and ⇧⌘↓ selecting to the ends included. The bindings are set
-		// where the state renders rather than once at its creation: the state
-		// is built outside this file, and an app or a future framework path
-		// replacing the bindings must not silently drop the navigation's.
+		// Unbind ⌘↑ and ⌘↓ on the diff sides' editors so they never run the
+		// document-start/end caret commands on frames where the editor sees
+		// the key ahead of the header's window shortcuts (such as the frame
+		// immediately after dismissing a modal opened from the diff). In
+		// steady frames the window shortcuts already claim those keys before
+		// HandleInput; the editors keep all other bindings, including ⇧⌘↑
+		// and ⇧⌘↓. Setting the slice at render time avoids relying on every
+		// DiffState construction site.
 		d.state.Bindings = diffNavEditorBindings
 		if s != nil {
 			applyDiffDisplayPrefs(d.state, s.Settings(), s.DiffTabWidth(), s.DiffWrap())
