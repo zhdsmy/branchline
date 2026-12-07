@@ -150,6 +150,17 @@ func (a *app) closeFileInspector() {
 // openFileInspector opens the inspector for path in mode on the current
 // page, replacing any inspector already open, and starts its first read.
 func (a *app) openFileInspector(page pageKind, mode int, path, blameRev string) {
+	a.openInspectorFresh(page, mode, path, blameRev, 0, 0)
+}
+
+// openInspectorFresh is the opening every caller of the inspector shares:
+// close whatever is open, mark the new one for path on the page, and enter
+// its mode, which starts the read the mode is missing. Line History joins
+// the modes whose data the opening can carry: opened through it — a start
+// line of 1 or more — the range and revision the mode walks are already
+// known, so its read is the walk of the lines alone and neither the blame
+// nor the file history's log ever runs for it.
+func (a *app) openInspectorFresh(page pageKind, mode int, path, blameRev string, linesStart, linesEnd int) {
 	a.closeFileInspector()
 	st := a.fileInspectorUI()
 	st.repoGen = a.session.Generation()
@@ -158,6 +169,13 @@ func (a *app) openFileInspector(page pageKind, mode int, path, blameRev string) 
 	st.mode = mode
 	st.path = path
 	st.blameRev = blameRev
+	if mode == inspectorModeLines && linesStart >= 1 {
+		st.lines.active = true
+		st.lines.rev = blameRev
+		st.lines.start = linesStart
+		st.lines.end = linesEnd
+		st.lines.sel = -1
+	}
 	a.fileInspectorModeEntered()
 }
 

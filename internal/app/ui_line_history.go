@@ -96,6 +96,19 @@ func (a *app) openLineHistory(start, end int) {
 	a.fileInspectorModeEntered()
 }
 
+// openLineHistoryAt opens the file inspector straight into the Line
+// History of the range start..end of path at rev, on the given page,
+// replacing any inspector already open. Unlike entering the mode from the
+// blame, the file and revision are already known, so neither the blame nor
+// the file history's log ever reads: the only git the opening runs is the
+// one git log -L of the lines.
+func (a *app) openLineHistoryAt(page pageKind, path, rev string, start, end int) {
+	if !a.session.HasRepo() || path == "" || rev == "" || start < 1 || end < start {
+		return
+	}
+	a.openInspectorFresh(page, inspectorModeLines, path, rev, start, end)
+}
+
 // defaultLineHistoryUILimit is the default cap for the line history walk:
 // the newest commits of the range, with no pagination. lineHistoryUILimit
 // is a variable so tests can inject a small cap on the UI thread (captured
