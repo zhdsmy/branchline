@@ -315,14 +315,14 @@ func TestHistoryMultiMenuItemsOnTop(t *testing.T) {
 		t.Fatalf("right-click selected row: %v", err)
 	}
 	menu := h.ui.Menu()
-	if len(menu) < 4 {
+	if len(menu) < 6 {
 		t.Fatalf("menu %q too short for the multi-commit items", menu)
 	}
-	if menu[0] != "Squash 2 Commits…" || menu[1] != "Drop 2 Commits…" || menu[2] != "-" {
-		t.Fatalf("menu top = %q, want Squash 2 Commits… / Drop 2 Commits… / separator", menu[:min(5, len(menu))])
+	if menu[0] != "Squash 2 Commits…" || menu[1] != "Drop 2 Commits…" || menu[2] != "Cherry-pick 2 Commits…" || menu[3] != "Revert 2 Commits…" || menu[4] != "-" {
+		t.Fatalf("menu top = %q, want Squash / Drop / Cherry-pick / Revert 2 Commits… / separator", menu[:min(7, len(menu))])
 	}
-	if menu[3] != "Checkout Commit…" {
-		t.Fatalf("menu item after the separator = %q, want Checkout Commit… leading the single-commit items", menu[3])
+	if menu[5] != "Checkout Commit…" {
+		t.Fatalf("menu item after the separator = %q, want Checkout Commit… leading the single-commit items", menu[5])
 	}
 	h.ui.CloseMenu()
 	h.ui.Frame()
@@ -335,8 +335,8 @@ func TestHistoryMultiMenuItemsOnTop(t *testing.T) {
 		t.Fatalf("right-click another selected row: %v", err)
 	}
 	menu = h.ui.Menu()
-	if len(menu) < 4 || menu[0] != "Squash 3 Commits…" || menu[1] != "Drop 3 Commits…" || menu[2] != "-" {
-		t.Fatalf("menu top with three rows = %q, want Squash 3 Commits… / Drop 3 Commits… / separator", menu[:min(5, len(menu))])
+	if len(menu) < 6 || menu[0] != "Squash 3 Commits…" || menu[1] != "Drop 3 Commits…" || menu[2] != "Cherry-pick 3 Commits…" || menu[3] != "Revert 3 Commits…" || menu[4] != "-" {
+		t.Fatalf("menu top with three rows = %q, want Squash / Drop / Cherry-pick / Revert 3 Commits… / separator", menu[:min(7, len(menu))])
 	}
 	h.ui.CloseMenu()
 	h.ui.Frame()

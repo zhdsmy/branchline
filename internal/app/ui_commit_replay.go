@@ -52,6 +52,7 @@ type commitReplayUIState struct {
 	replayExpectedHead   string
 	replayExpectedBranch string
 	replayTarget         git.Commit
+	replayMany           []git.Commit
 	replayCommitIt       bool
 	replayRecordOrigin   bool
 	replayMainline       int
@@ -84,6 +85,7 @@ func (st *commitReplayUIState) clearReplayDraft() {
 	st.replayExpectedHead = ""
 	st.replayExpectedBranch = ""
 	st.replayTarget = git.Commit{}
+	st.replayMany = nil
 	st.replayCommitIt = false
 	st.replayRecordOrigin = false
 	st.replayMainline = 0
@@ -126,6 +128,39 @@ func (a *app) openReplayModal(cm git.Commit, kind string) {
 	st.replayExpectedHead = snap.Status.Head
 	st.replayExpectedBranch = snap.Status.Branch
 	st.replayTarget = cm
+	st.replayMany = nil
+	st.replayCommitIt = true
+	st.replayRecordOrigin = false
+	st.replayMainline = 1
+}
+
+// openReplayManyModal captures the multi-commit selection for the Cherry-pick
+// or Revert dialog in the execution order the caller computed: oldest first
+// for a cherry-pick, newest first for a revert. Everything is captured now,
+// on the UI thread — the commits cloned out of the snapshot rows, the HEAD
+// hash and the branch the replay must still find when it runs — because the
+// background guard refuses the write when the repository moved since.
+func (a *app) openReplayManyModal(hashes []string, kind string) {
+	st := commitReplayUI(a)
+	snap := a.session.Snapshot()
+	byHash := make(map[string]git.Commit, len(snap.Commits))
+	for _, cm := range snap.Commits {
+		byHash[cm.Hash] = cm
+	}
+	many := make([]git.Commit, 0, len(hashes))
+	for _, h := range hashes {
+		cm, ok := byHash[h]
+		if !ok {
+			return
+		}
+		cm.Parents = slices.Clone(cm.Parents)
+		many = append(many, cm)
+	}
+	st.replayKind = kind
+	st.replayExpectedHead = snap.Status.Head
+	st.replayExpectedBranch = snap.Status.Branch
+	st.replayTarget = git.Commit{}
+	st.replayMany = many
 	st.replayCommitIt = true
 	st.replayRecordOrigin = false
 	st.replayMainline = 1

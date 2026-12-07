@@ -160,6 +160,13 @@ func (a *app) multiRebaseMenuItems(m *ui.Menu, cm git.Commit) {
 	if m.Item(fmt.Sprintf("Drop %d Commits…", n)).Disabled(!feasible.drop).Chosen() {
 		a.openMultiRebaseModal("drop", feasible.hashes)
 	}
+	replay := multiReplayFeasible(snap.Commits, snap.Status.Head, snap.Status.State, a.session.Busy(), selected)
+	if m.Item(fmt.Sprintf("Cherry-pick %d Commits…", n)).Disabled(!replay.pick).Chosen() {
+		a.openReplayManyModal(replay.pickOrder, "cherry-pick")
+	}
+	if m.Item(fmt.Sprintf("Revert %d Commits…", n)).Disabled(!replay.revert).Chosen() {
+		a.openReplayManyModal(replay.revertOrder, "revert")
+	}
 	m.Separator()
 }
 
