@@ -273,13 +273,14 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 
 	// Every command row's shortcut matches the exact expected modifiers and
 	// key of the menu specification, and every non-accelerated item draws
-	// none. (Quick Launch… is no row, and the Custom Commands submenu is no
-	// command-table entry — the palette lists the commands inside it under
-	// their own custom: IDs instead.)
+	// none. (Quick Launch… is no row, and neither the Custom Commands nor the
+	// Open Recent submenu is a command-table entry — the palette lists the
+	// custom commands under their own custom: IDs and the recent repositories
+	// not at all.)
 	specAccel := map[string]string{}
 	for _, group := range menuBarSpec {
 		for _, w := range group.items {
-			if w.id == menuIDQuickLaunch || w.id == menuIDCustomCommands {
+			if w.id == menuIDQuickLaunch || w.id == menuIDCustomCommands || w.id == menuIDOpenRecent {
 				continue
 			}
 			specAccel["cmd:"+w.id] = w.accel

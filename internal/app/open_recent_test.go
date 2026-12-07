@@ -1,0 +1,369 @@
+package app
+
+// End-to-end tests of the File menu's Open Recent submenu: it lists exactly
+// the repositories the Dock menu lists — same order, same cap, same
+// disambiguation, same skipping of never-opened entries — choosing an item
+// switches to the repository through the same path a Dock choice takes, and
+// the items follow the menu bar's dialog gate. The submenu is dynamic, so
+// the menu bar rebuilds when the repository list's revision moves, exactly
+// as it does for the settings.
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo"
+
+	"github.com/zhdsmy/branchline/internal/store"
+)
+
+// openRecentSubmenuItems returns the items of the File menu's Open Recent
+// submenu as the given menu bar holds them.
+func openRecentSubmenuItems(t *testing.T, bar *mygo.Menu) []*mygo.MenuItem {
+	t.Helper()
+	parent := bar.ItemByID(menuIDOpenRecent)
+	if parent == nil {
+		t.Fatal("no Open Recent item in the menu bar")
+	}
+	if len(parent.Submenu) == 0 {
+		t.Fatal("the Open Recent item has no submenu")
+	}
+	return parent.Submenu
+}
+
+// openRecentLabels is the labels of the Open Recent submenu's items.
+func openRecentLabels(t *testing.T, bar *mygo.Menu) []string {
+	t.Helper()
+	var out []string
+	for _, it := range openRecentSubmenuItems(t, bar) {
+		out = append(out, it.Label)
+	}
+	return out
+}
+
+// The Open Recent submenu lists exactly the repositories the Dock menu
+// lists, in the same order and with the same labels: the cap of ten leaves
+// the oldest of eleven out in both, two repositories sharing one name carry
+// their location in both, the SSH repository lists in both, and the
+// scanned-in repository that was never opened is skipped in both.
+func TestOpenRecentMatchesDockMenu(t *testing.T) {
+	h := newTestApp(t)
+	pathA := filepath.Join(t.TempDir(), "proj")
+	pathB := filepath.Join(t.TempDir(), "proj")
+	// Seeding order is oldest first: the scanned entry never opens, so it
+	// lands nowhere, and the oldest opened repository drops out of the cap.
+	seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "n00"), Name: "n00"})
+	seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: pathA, Name: "proj"})
+	for _, name := range []string{"n02", "n03", "n04", "n05", "n06", "n07", "n08"} {
+		seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), name), Name: name})
+	}
+	seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: pathB, Name: "proj"})
+	remote, err := store.ParseAddress("ssh://tester@example.com:2222/srv/remote-proj")
+	if err != nil {
+		t.Fatalf("parse SSH address: %v", err)
+	}
+	remote.Name = "remote-proj"
+	seedDockRepo(t, h, remote)
+	if _, err := h.store.AddRepos([]store.Repo{{Kind: store.Local, Path: filepath.Join(t.TempDir(), "scan-never"), Name: "scan-never"}}); err != nil {
+		t.Fatalf("seed scanned repository: %v", err)
+	}
+
+	rec := installDockMenuSink(t, h)
+	dockLabels := rec.labels()
+	if len(dockLabels) != 10 {
+		t.Fatalf("the fixture's dock menu holds %d items, want exactly the cap of 10 — the comparison would not exercise the cap: %v", len(dockLabels), dockLabels)
+	}
+	suffixed := 0
+	for _, l := range dockLabels {
+		if strings.Contains(l, " — ") {
+			suffixed++
+		}
+	}
+	if suffixed != 2 {
+		t.Fatalf("the fixture's dock menu holds %d location-suffixed labels, want the two same-name entries — the comparison would not exercise the disambiguation: %v", suffixed, dockLabels)
+	}
+
+	bar := appMenuBar(func() *app { return h.app })
+	submenuLabels := openRecentLabels(t, bar)
+	if !equalStrings(submenuLabels, dockLabels) {
+		t.Fatalf("Open Recent labels = %v, want exactly the dock menu's %v", submenuLabels, dockLabels)
+	}
+}
+
+// openRecentItem returns the submenu item of the ID, failing the test when
+// the submenu does not carry it.
+func openRecentItem(t *testing.T, bar *mygo.Menu, id string) *mygo.MenuItem {
+	t.Helper()
+	for _, it := range openRecentSubmenuItems(t, bar) {
+		if it.ID == id {
+			return it
+		}
+	}
+	ids := []string{}
+	for _, it := range openRecentSubmenuItems(t, bar) {
+		ids = append(ids, it.ID)
+	}
+	t.Fatalf("no Open Recent item %q; ids=%q", id, ids)
+	return nil
+}
+
+// clickOpenRecentItem chooses the item exactly as the native menu would:
+// through its own Click handler.
+func clickOpenRecentItem(t *testing.T, bar *mygo.Menu, id string) {
+	t.Helper()
+	it := openRecentItem(t, bar, id)
+	if it.Click == nil {
+		t.Fatalf("Open Recent item %q has no Click handler", id)
+	}
+	it.Click(it, nil)
+}
+
+// The Open Recent item sits in the File menu after Add SSH Repository… and
+// before Scan for Repositories…, carries no accelerator and no Click of its
+// own, and with no repository ever opened its submenu holds exactly one
+// disabled placeholder without an ID or a Click handler.
+func TestOpenRecentMenuShapeAndEmptyState(t *testing.T) {
+	h := newTestApp(t)
+	bar := appMenuBar(func() *app { return h.app })
+
+	var fileMenu *mygo.MenuItem
+	for _, it := range bar.Items() {
+		if it.Label == "File" {
+			fileMenu = it
+		}
+	}
+	if fileMenu == nil {
+		t.Fatal("no File menu in the menu bar")
+	}
+	sshIdx, recentIdx, scanIdx := -1, -1, -1
+	for i, it := range fileMenu.Submenu {
+		switch it.ID {
+		case menuIDAddSSHRepository:
+			sshIdx = i
+		case menuIDOpenRecent:
+			recentIdx = i
+		case menuIDScanRepositories:
+			scanIdx = i
+		}
+	}
+	if sshIdx < 0 || scanIdx < 0 {
+		t.Fatalf("File menu indexes ssh=%d scan=%d; the fixture is broken", sshIdx, scanIdx)
+	}
+	if recentIdx < 0 {
+		t.Fatal("the File menu has no Open Recent item")
+	}
+	if recentIdx != sshIdx+1 || recentIdx != scanIdx-1 {
+		t.Errorf("Open Recent at %d is not between Add SSH Repository… (%d) and Scan for Repositories… (%d)", recentIdx, sshIdx, scanIdx)
+	}
+	parent := fileMenu.Submenu[recentIdx]
+	if parent.Label != "Open Recent" {
+		t.Errorf("item label = %q, want Open Recent", parent.Label)
+	}
+	if parent.Accelerator != "" {
+		t.Errorf("item accelerator = %q, want none", parent.Accelerator)
+	}
+	if parent.Click != nil {
+		t.Error("the Open Recent item has a Click handler; submenus open, they never act")
+	}
+	if len(parent.Submenu) == 0 {
+		t.Fatal("the Open Recent item has no submenu")
+	}
+
+	// Nothing was ever opened: exactly one disabled placeholder, no ID, no
+	// Click — the menu's shape never depends on the list.
+	items := openRecentSubmenuItems(t, bar)
+	if len(items) != 1 {
+		t.Fatalf("submenu without any opened repository holds %d items, want exactly the placeholder", len(items))
+	}
+	if items[0].Label != "No Recent Repositories" {
+		t.Errorf("placeholder label = %q, want No Recent Repositories", items[0].Label)
+	}
+	if !items[0].Disabled {
+		t.Error("the No Recent Repositories placeholder is enabled")
+	}
+	if items[0].ID != "" {
+		t.Errorf("the placeholder carries ID %q, want none", items[0].ID)
+	}
+	if items[0].Click != nil {
+		t.Error("the No Recent Repositories placeholder has a Click handler")
+	}
+}
+
+// Every repository item of the submenu carries its open-recent ID — the
+// shared prefix with the store ID after it — and a Click handler, and no two
+// items share an ID.
+func TestOpenRecentItemIDsAndClicks(t *testing.T) {
+	h := newTestApp(t)
+	alpha := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "id-alpha"), Name: "id-alpha"})
+	beta := seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "id-beta"), Name: "id-beta"})
+
+	bar := appMenuBar(func() *app { return h.app })
+	seen := map[string]bool{}
+	for _, it := range openRecentSubmenuItems(t, bar) {
+		if !strings.HasPrefix(it.ID, menuIDOpenRecentPrefix) {
+			t.Errorf("item %q ID = %q, want the open-recent prefix", it.Label, it.ID)
+		}
+		if seen[it.ID] {
+			t.Errorf("duplicate item ID %q", it.ID)
+		}
+		seen[it.ID] = true
+		if it.Click == nil {
+			t.Errorf("item %q has no Click handler", it.Label)
+		}
+	}
+	openRecentItem(t, bar, menuIDOpenRecentPrefix+alpha.ID)
+	openRecentItem(t, bar, menuIDOpenRecentPrefix+beta.ID)
+}
+
+// Choosing a repository from Open Recent switches the session to it,
+// exactly as the Dock menu's choice does.
+func TestOpenRecentClickSwitchesRepository(t *testing.T) {
+	alpha := newGitRepo(t, "or-sw-alpha")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+	beta := newGitRepo(t, "or-sw-beta")
+	beta.CommitFile("b.txt", "two\n", "beta commit")
+
+	h := newTestApp(t)
+	seedDockRepo(t, h, alpha.StoreRepo())
+	betaSaved := seedDockRepo(t, h, beta.StoreRepo())
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+
+	bar := appMenuBar(func() *app { return h.app })
+	clickOpenRecentItem(t, bar, menuIDOpenRecentPrefix+betaSaved.ID)
+	h.drain()
+
+	if !h.app.session.HasRepo() {
+		t.Fatal("no repository open after the Open Recent click")
+	}
+	if got := h.app.session.Meta().ID; got != betaSaved.ID {
+		t.Fatalf("active after the click = %q, want or-sw-beta %q", got, betaSaved.ID)
+	}
+	if got := h.app.session.Snapshot().Status.Head; got != strings.TrimSpace(beta.Git("rev-parse", "HEAD")) {
+		t.Fatalf("HEAD after the click = %q, want the beta tip", got)
+	}
+}
+
+// Choosing the repository already open changes nothing: the session keeps
+// the same repository and the same generation — no reload starts.
+func TestOpenRecentClickCurrentIsNoOp(t *testing.T) {
+	alpha := newGitRepo(t, "or-cur")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+
+	h := newTestApp(t)
+	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+	gen := h.app.session.Generation()
+
+	bar := appMenuBar(func() *app { return h.app })
+	clickOpenRecentItem(t, bar, menuIDOpenRecentPrefix+alphaSaved.ID)
+	h.drain()
+
+	if got := h.app.session.Meta().ID; got != alphaSaved.ID {
+		t.Fatalf("active after clicking the current repository = %q, want unchanged %q", got, alphaSaved.ID)
+	}
+	if got := h.app.session.Generation(); got != gen {
+		t.Fatalf("the session generation moved to %d on a click of the current repository, want unchanged %d — a reload started", got, gen)
+	}
+}
+
+// With a dialog open choosing a repository does not switch: the session
+// stays where it is.
+func TestOpenRecentClickWithDialogDoesNotSwitch(t *testing.T) {
+	alpha := newGitRepo(t, "or-dlg-alpha")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+	beta := newGitRepo(t, "or-dlg-beta")
+	beta.CommitFile("b.txt", "two\n", "beta commit")
+
+	h := newTestApp(t)
+	seedDockRepo(t, h, alpha.StoreRepo())
+	betaSaved := seedDockRepo(t, h, beta.StoreRepo())
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+
+	// Open a real dialog: the not-a-git notice of a dropped folder.
+	if !h.ui.DropFiles(dropCenterX, dropCenterY, t.TempDir()) {
+		t.Fatal("setup: the window did not take the non-git folder")
+	}
+	h.drain()
+	if !h.ui.HasText("Not a Git Repository") {
+		t.Fatalf("setup: the not-a-git notice did not open; texts=%q", h.ui.Texts())
+	}
+	h.ui.Frame()
+
+	bar := appMenuBar(func() *app { return h.app })
+	clickOpenRecentItem(t, bar, menuIDOpenRecentPrefix+betaSaved.ID)
+	h.drain()
+
+	if got := h.app.session.Meta().Name; got != "or-dlg-alpha" {
+		t.Fatalf("the session switched to %q despite the open dialog, want or-dlg-alpha", got)
+	}
+	if !h.ui.HasText("Not a Git Repository") {
+		t.Fatalf("the dialog closed during the click; texts=%q", h.ui.Texts())
+	}
+
+	mustClick(t, h, "Close")
+	h.ui.Frame()
+}
+
+// Choosing the item of a repository that left the list after the menu was
+// built answers with the no-longer-listed toast and changes nothing.
+func TestOpenRecentClickMissingRepoToasts(t *testing.T) {
+	alpha := newGitRepo(t, "or-miss")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+
+	h := newTestApp(t)
+	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+
+	bar := appMenuBar(func() *app { return h.app })
+	it := openRecentItem(t, bar, menuIDOpenRecentPrefix+alphaSaved.ID)
+	if err := h.store.Remove(alphaSaved.ID); err != nil {
+		t.Fatalf("remove or-miss: %v", err)
+	}
+
+	// The stale item is the one the user can still choose while the menu
+	// is open; its click must not open anything.
+	it.Click(it, nil)
+	h.ui.Frame()
+
+	if !h.ui.HasText("This repository is no longer in the list.") {
+		t.Fatalf("no-longer-listed toast missing; texts=%q", h.ui.Texts())
+	}
+	if h.app.session.HasRepo() {
+		t.Fatal("a repository opened from the stale Open Recent item")
+	}
+}
+
+// A click resolving to no app — the getter answers nil before startup
+// assigns it — does nothing.
+func TestOpenRecentClickNilAppIsNoOp(t *testing.T) {
+	h := newTestApp(t)
+	alpha := newGitRepo(t, "or-nil")
+	alpha.CommitFile("a.txt", "one\n", "alpha commit")
+	alphaSaved := seedDockRepo(t, h, alpha.StoreRepo())
+	h.openRepo(alpha.StoreRepo())
+	h.drain()
+	gen := h.app.session.Generation()
+
+	// The menu builds while the app resolves, then the getter turns nil —
+	// the startup ordering the nil case stands for.
+	useApp := true
+	bar := appMenuBar(func() *app {
+		if useApp {
+			return h.app
+		}
+		return nil
+	})
+	useApp = false
+	clickOpenRecentItem(t, bar, menuIDOpenRecentPrefix+alphaSaved.ID)
+	h.ui.Frame()
+
+	if !h.app.session.HasRepo() {
+		t.Fatal("the nil-app click closed the repository")
+	}
+	if got := h.app.session.Generation(); got != gen {
+		t.Fatalf("the session generation moved to %d on the nil-app click, want unchanged %d", got, gen)
+	}
+}

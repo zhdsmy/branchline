@@ -17,6 +17,7 @@ const (
 	menuIDClone              = "menu.file.clone"
 	menuIDAddLocalRepository = "menu.file.add-local-repository"
 	menuIDAddSSHRepository   = "menu.file.add-ssh-repository"
+	menuIDOpenRecent         = "menu.file.open-recent"
 	menuIDScanRepositories   = "menu.file.scan-repositories"
 	menuIDQuickLaunch        = "menu.file.quick-launch"
 	menuIDLocalChanges       = "menu.view.local-changes"
@@ -52,6 +53,12 @@ const (
 	// the submenu — never the command name, which commands may share — is
 	// what keeps the IDs unique.
 	menuIDCustomCommandPrefix = "menu.repository.custom-command."
+
+	// menuIDOpenRecentPrefix starts the ID of every repository item of the
+	// Open Recent submenu: the store ID after it identifies the repository
+	// the item stands for, so a click reaching a stale item re-checks the
+	// list rather than trust the frame the menu was built in.
+	menuIDOpenRecentPrefix = "menu.file.open-recent."
 )
 
 // appMenuBar builds the whole application menu bar: the application menu with
@@ -130,6 +137,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			cmd(menuIDClone),
 			cmd(menuIDAddLocalRepository),
 			cmd(menuIDAddSSHRepository),
+			openRecentMenuItem(getApp),
 			cmd(menuIDScanRepositories),
 			cmd(menuIDQuickLaunch),
 			mygo.Separator(),
@@ -178,6 +186,41 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
+}
+
+// openRecentMenuItem builds the Open Recent submenu of the File menu: the
+// recent list the Dock menu shows, computed by the shared recentRepoEntries
+// so the two menus always agree — or exactly one disabled placeholder when
+// no repository was ever opened, so the menu's shape never depends on the
+// list. Choosing an item takes the same path a Dock menu choice takes, so
+// the dialog gate and the stale-item toast behave exactly alike; the app
+// resolves at click time, and a click arriving before startup assigned it
+// does nothing. mygo submenus cannot be mutated in place, so a change of
+// the list reaches the menu bar through the same rebuild the settings
+// drive; every item remembers the repository it stands for because the
+// click re-checks the list rather than trust the frame it was built in.
+func openRecentMenuItem(getApp func() *app) *mygo.MenuItem {
+	var entries []recentRepoEntry
+	if a := getApp(); a != nil && a.store != nil {
+		entries = recentRepoEntries(a.store.Repos())
+	}
+	items := make([]*mygo.MenuItem, 0, len(entries)+1)
+	if len(entries) == 0 {
+		items = append(items, &mygo.MenuItem{Label: "No Recent Repositories", Disabled: true})
+	}
+	for _, e := range entries {
+		id := e.id
+		items = append(items, &mygo.MenuItem{
+			ID:    menuIDOpenRecentPrefix + id,
+			Label: e.label,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if a := getApp(); a != nil {
+					a.openRecentRepo(id)
+				}
+			},
+		})
+	}
+	return &mygo.MenuItem{ID: menuIDOpenRecent, Label: "Open Recent", Submenu: items}
 }
 
 // customCommandsMenuItem builds the Custom Commands submenu of the
