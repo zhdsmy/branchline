@@ -198,14 +198,16 @@ func parseTrack(s string) (ahead, behind int, gone bool) {
 	return
 }
 
-const stashFormat = "%gd%x1f%H%x1f%at%x1f%gs"
+// stashFormat is the format of git stash list: name, hash, author date,
+// parents, and the reflog subject last because it may carry any character.
+const stashFormat = "%gd%x1f%H%x1f%at%x1f%P%x1f%gs"
 
 // ParseStashes parses git stash list --format=stashFormat.
 func ParseStashes(out []byte) []Stash {
 	var list []Stash
 	for _, line := range strings.Split(string(out), "\n") {
-		f := strings.SplitN(line, fieldSep, 4)
-		if len(f) < 4 {
+		f := strings.SplitN(line, fieldSep, 5)
+		if len(f) < 5 {
 			continue
 		}
 		idx := len(list)
@@ -214,7 +216,7 @@ func ParseStashes(out []byte) []Stash {
 				idx = n
 			}
 		}
-		list = append(list, Stash{Index: idx, Name: f[0], Hash: f[1], Date: unixTime(f[2]), Message: f[3]})
+		list = append(list, Stash{Index: idx, Name: f[0], Hash: f[1], Date: unixTime(f[2]), Parents: strings.Fields(f[3]), Message: f[4]})
 	}
 	return list
 }

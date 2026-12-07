@@ -85,6 +85,10 @@ type Stash struct {
 	Index   int
 	Name    string // stash@{0}
 	Hash    string
+	// Parents are the stash commit's parents: the commit it was made on, its
+	// index commit, and — when untracked files are included — the untracked
+	// files commit.
+	Parents []string
 	Date    time.Time
 	Message string
 }
