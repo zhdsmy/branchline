@@ -117,26 +117,164 @@ func diffPatchIsLinkOrGitlink(patch editor.FilePatch) bool {
 
 // syncLineActions wires the diff viewer's line actions for the frame, or
 // unwires them: the action bar on the change under the pointer or cursor,
-// and line selection by the line numbers. Both belong to Local Changes
-// alone — the kind of the request already says, since every other page's
-// diff is of a commit — and only while the file is one a partial patch can
-// act on.
+// and line selection by the line numbers. Two kinds of diff offer them,
+// never both at once: the working-tree diffs of Local Changes act on the
+// lines with the partial patches of staging and discarding, and the commit
+// diffs of a page whose panel carries a line history hook — the History
+// page's and the inspector's — offer the history of the lines a change
+// covers. Everything else keeps the viewer as it is: the search page's
+// commit diffs, which no inspector can open from, the comparison against
+// the working tree, whose new side is not a commit, and the line history's
+// own patches.
 func (d *diffPanel) syncLineActions(s *repoSession, scope string, p palette) {
 	st := d.state
 	if st == nil {
 		return
 	}
-	if s == nil || !diffLineActionsEligible(d.req, d.patch) {
+	switch {
+	case s != nil && diffLineActionsEligible(d.req, d.patch):
+		st.HunkActions = true
+		st.RenderHunkActions = d.renderLineActions(s, scope, p)
+		st.LineSelection = true
+		st.OnLineSelection = nil
+	case diffLineHistoryEntryEligible(d):
+		st.HunkActions = true
+		st.RenderHunkActions = d.renderHistoryLineActions(p)
+		st.LineSelection = true
+		st.OnLineSelection = nil
+	default:
 		st.HunkActions = false
 		st.RenderHunkActions = nil
 		st.LineSelection = false
 		st.OnLineSelection = nil
-		return
 	}
-	st.HunkActions = true
-	st.RenderHunkActions = d.renderLineActions(s, scope, p)
-	st.LineSelection = true
-	st.OnLineSelection = nil
+}
+
+// diffLineHistoryEntryEligible reports whether the diff may offer the
+// history of the lines a change covers: it compares one file between two
+// commits — one commit against its first parent or the empty tree, or the
+// two ends of a comparison — the panel's page opened a way into the line
+// history, and the file is text the lines of the patch answer for. A mode
+// change's lines do not number a file's lines a walk can follow, and a
+// symlink or gitlink is one indivisible line, exactly as the partial
+// patches of the working tree refuse them.
+func diffLineHistoryEntryEligible(d *diffPanel) bool {
+	if d.lineHistoryHook == nil {
+		return false
+	}
+	switch d.req.Kind {
+	case diffCommitFile, diffRangeFile:
+	default:
+		return false
+	}
+	return !diffPatchIsModeChange(d.patch) && !diffPatchIsLinkOrGitlink(d.patch)
+}
+
+// diffHistoryTarget is the file the history of one range of lines is read
+// from: its path at the revision the walk starts at, the revision, and the
+// lines in the file's own numbering.
+type diffHistoryTarget struct {
+	path, rev  string
+	start, end int
+	contiguous bool
+	ok         bool
+}
+
+// diffHistoryTarget is what the history entry of one change acts on. Lines
+// selected on a side overlapping the change act in its place, in the file
+// lines of their own side; otherwise the change itself is the range, on
+// its new side while it has lines there and on its old side when it is a
+// pure deletion. The new side reads at the newer commit under the file's
+// name in it, the old side at the commit the diff reads it against — the
+// first parent of the commit, or the comparison's base — under the name
+// the file carried there, which a rename changes. Nothing answers when the
+// revision the side needs is missing, as the old side of a root commit is,
+// or when the lines do not map back into the file.
+func (d *diffPanel) diffHistoryTarget(hk editor.DiffHunk) diffHistoryTarget {
+	side := editor.DiffNew
+	start, end := hk.NewStart, hk.NewEnd-1
+	overlaps := false
+	if sel, ok := d.state.SelectedLines(); ok {
+		lo, hi := hk.NewStart, hk.NewEnd
+		if sel.Side == editor.DiffOld {
+			lo, hi = hk.OldStart, hk.OldEnd
+		}
+		if lo < hi && sel.Start < hi && sel.End >= lo {
+			overlaps = true
+			side = sel.Side
+			start, end = sel.Start, sel.End
+		}
+	}
+	if !overlaps && hk.NewStart == hk.NewEnd {
+		// A pure deletion has no new lines: the lines it removed, on the
+		// old side, are the range.
+		side = editor.DiffOld
+		start, end = hk.OldStart, hk.OldEnd-1
+	}
+	fileStart, fileEnd, contiguous, ok := diffSideFileRange(d.patch, side, start, end)
+	if !ok {
+		return diffHistoryTarget{}
+	}
+	req := d.req
+	t := diffHistoryTarget{
+		path:       req.File.Path,
+		rev:        req.Commit.Hash,
+		start:      fileStart,
+		end:        fileEnd,
+		contiguous: contiguous,
+		ok:         true,
+	}
+	if side == editor.DiffOld {
+		t.rev = ""
+		if req.Kind == diffRangeFile {
+			t.rev = req.Base
+		} else if len(req.Commit.Parents) > 0 {
+			t.rev = req.Commit.Parents[0]
+		}
+		t.path = req.File.OrigPath
+		if t.path == "" {
+			t.path = req.File.Path
+		}
+		if t.rev == "" {
+			return diffHistoryTarget{}
+		}
+	}
+	return t
+}
+
+// renderHistoryLineActions renders the history entry on one change of a
+// commit diff: the single button whose text is the range it acts on, as
+// the blame's menu item words it, disabled when the lines cannot walk —
+// a selection spanning separate changes of the diff. The render runs every
+// frame, so it only compares and maps ranges; nothing of git runs before
+// the button is clicked, and the click captures its target before opening
+// the inspector, which may close the panel rendering it.
+func (d *diffPanel) renderHistoryLineActions(p palette) func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+	return func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+		target := d.diffHistoryTarget(a.Hunk)
+		if !target.ok {
+			return
+		}
+		hook := d.lineHistoryHook
+		label := lineHistoryItemLabel(target.start, target.end)
+		t := c.Theme()
+		bar.Row().Gap(t.Space(1))
+		bar.Children(func() {
+			btn := ui.ButtonBase(c.Key("line-history")).
+				Padding(0, t.Space(2)).
+				Height(18).
+				Radius(t.Radius-2).
+				Background(t.Surface).
+				Border(1, t.Border).
+				Label(label)
+			btn.Children(func() {
+				ui.Text(c, label).FontSize(max(11, t.FontSize-2)).TextColor(p.text)
+			})
+			if btn.Disabled(!target.contiguous).Clicked() {
+				hook(target.path, target.rev, target.start, target.end)
+			}
+		})
+	}
 }
 
 // renderLineActions renders the action bar on one change of the diff: the
