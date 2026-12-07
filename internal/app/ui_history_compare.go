@@ -149,6 +149,19 @@ func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string],
 func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	hv := &a.historyView
 
+	// The list's cursor indexes the display rows, not the commits: a stash
+	// row above shifts every row beneath it. The derivation is the one the
+	// list itself just built, so this lookup is the cache hit, never a
+	// recomputation.
+	rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+		a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+	// cursorCommit is the commit index of the row the cursor rests on, -1
+	// when there is no cursor or it rests on a stash row.
+	cursorCommit := -1
+	if hv.listSel >= 0 && hv.listSel < rows.count() {
+		cursorCommit = rows.row(hv.listSel).commit
+	}
+
 	rebuilt := deriveHistorySelection(&hv.selCache, &hv.selection, snap.Commits)
 	ordered := hv.selCache.ordered
 
@@ -196,13 +209,9 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 		// in a newest-first history) is the base, the one higher up the
 		// target.
 		base, target := ordered[1], ordered[0]
-		lead := -1
-		if hv.listSel >= 0 && hv.listSel < len(snap.Commits) {
-			lead = hv.listSel
-		}
-		if lead >= 0 {
-			hv.sel = snap.Commits[lead].Hash
-			cm := snap.Commits[lead]
+		if cursorCommit >= 0 {
+			hv.sel = snap.Commits[cursorCommit].Hash
+			cm := snap.Commits[cursorCommit]
 			cm.Parents = append([]string(nil), cm.Parents...)
 			hv.commit = cm
 		} else {
@@ -229,9 +238,9 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 		}
 		hv.sel = ""
 		hv.commit = git.Commit{}
-		if hv.listSel >= 0 && hv.listSel < len(snap.Commits) {
-			hv.sel = snap.Commits[hv.listSel].Hash
-			cm := snap.Commits[hv.listSel]
+		if cursorCommit >= 0 {
+			hv.sel = snap.Commits[cursorCommit].Hash
+			cm := snap.Commits[cursorCommit]
 			cm.Parents = append([]string(nil), cm.Parents...)
 			hv.commit = cm
 		}

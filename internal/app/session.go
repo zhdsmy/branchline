@@ -105,6 +105,11 @@ type repoSession struct {
 	// either changing reloads the history.
 	historyCurrentBranch bool
 	historyFirstParent   bool
+	// historyHideStashes leaves the stash entries out of the History list.
+	// It is read from the repository's settings when it opens and persists
+	// there; changing it only rearranges the display rows, so it never
+	// reloads.
+	historyHideStashes bool
 
 	snapshot repository.Snapshot
 	loaded   bool
@@ -234,6 +239,7 @@ func (s *repoSession) Open(meta store.Repo) {
 	}
 	s.historyCurrentBranch = meta.Local.HistoryCurrentBranch
 	s.historyFirstParent = meta.Local.HistoryFirstParent
+	s.historyHideStashes = meta.Local.HistoryHideStashes
 	s.Reload()
 }
 
@@ -699,6 +705,23 @@ func (s *repoSession) SetHistoryFilters(currentBranch, firstParent bool) {
 	s.meta.Local.HistoryCurrentBranch = currentBranch
 	s.meta.Local.HistoryFirstParent = firstParent
 	s.Reload()
+}
+
+// HistoryHideStashes reports whether the History list leaves the stash
+// entries out instead of showing them above the commits they were made on.
+func (s *repoSession) HistoryHideStashes() bool { return s.historyHideStashes }
+
+// SetHistoryHideStashes records the show-stashes choice for this opening.
+// The choice changes only which rows the History list draws — the snapshot,
+// the log walk and the pagination never depend on it — so nothing reloads:
+// the display rows are derived again from the snapshot already in memory.
+// The session's own meta copy mirrors the choice as SetHistoryFilters does.
+func (s *repoSession) SetHistoryHideStashes(hide bool) {
+	if s.historyHideStashes == hide {
+		return
+	}
+	s.historyHideStashes = hide
+	s.meta.Local.HistoryHideStashes = hide
 }
 
 // RebuildExecutor replaces the executor of the active repository with a fresh

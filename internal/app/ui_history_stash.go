@@ -1,6 +1,8 @@
 package app
 
 import (
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -156,4 +158,89 @@ func mergeHistoryStashRows(commits []git.Commit, graph []git.GraphRow, stashes [
 		res.graph = git.Graph(merged)
 	}
 	return res
+}
+
+// historyStashRowLabel is the accessibility label of the row of one stash
+// entry in the History list: its reflog name and message, exactly as the
+// sidebar's own label plus the message, so a screen reader hears which
+// stash the row shows. The message duplicates the row's visible text.
+func historyStashRowLabel(s git.Stash) string {
+	return "Stash " + s.Name + " " + stashDisplayMessage(s.Message, s.Name)
+}
+
+// chooseHistoryStashes applies the show-stashes choice for this opening —
+// it only rearranges the display rows, never reloads — and writes it to
+// the repository's settings, preserving every other setting, exactly as
+// chooseHistoryFilters does for the two filters. A failed write surfaces
+// as the settings toast while the opening keeps the user's choice.
+func (a *app) chooseHistoryStashes(hide bool) {
+	a.session.SetHistoryHideStashes(hide)
+	if a.store == nil {
+		return
+	}
+	id := a.session.Meta().ID
+	if id == "" {
+		return
+	}
+	meta, ok := a.store.Get(id)
+	if !ok {
+		return
+	}
+	local := meta.Local
+	local.HistoryHideStashes = hide
+	if err := a.store.UpdateLocal(id, local); err != nil {
+		a.toast = "Cannot save settings: " + err.Error()
+	}
+}
+
+// historyStashRow renders one stash row inside the History list, mirroring
+// historyCommitRow's layout: the lane graph with the entry's dot, an
+// archive box, the reflog name in small monospace, the stash message in
+// the muted color of the row's metadata, an empty author column, and the
+// short hash and date. Stash entries carry no author of their own — the
+// reflog never records one — so the column stays empty rather than
+// inventing one.
+func (a *app) historyStashRow(c *ui.Context, p palette, i int, selected, emphasized bool, s git.Stash, graph []git.GraphRow, graphColW float32) {
+	metaColor := p.muted
+	rowBg, halo := p.bg, ui.Transparent
+	if emphasized {
+		metaColor = p.onAccentMuted
+		rowBg, halo = p.listSelected, p.onAccent
+		if !c.WindowActive() {
+			rowBg = ui.Hex("#737373")
+		}
+	} else if selected {
+		rowBg = c.Theme().SurfacePressed
+		halo = rowBg
+	}
+	hash := s.Hash
+	if len(hash) > 7 {
+		hash = hash[:7]
+	}
+	row := ui.Row(c).
+		Height(historyRowHeight).
+		FillWidth().
+		PaddingX(6).
+		Gap(10).
+		AlignItems(ui.Center).
+		Children(func() {
+			var grow git.GraphRow
+			if i < len(graph) {
+				grow = graph[i]
+			}
+			ui.Box(c.Key("graph")).Width(graphColW).Height(historyRowHeight - 4).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
+				drawHistoryGraph(pt, r, grow, historyGraphPad, false, rowBg, halo, p.dark)
+			})
+			ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).ClipX().Children(func() {
+				symbolIcon(c, "archivebox", fallbackStash, 12, metaColor)
+				ui.Text(c, s.Name).Font("monospace").FontSize(10.5).TextColor(metaColor).SingleLine().Shrink(0)
+				ui.Text(c, stashDisplayMessage(s.Message, s.Name)).FontSize(12.5).TextColor(metaColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			})
+			ui.Box(c).Width(authorAvatarRowSize + authorAvatarCellGap + authorNameWidth).Shrink(0)
+			ui.Text(c, hash).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
+			ui.Text(c, historyRelDate(s.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
+		})
+	row.ContextMenu(func(m *ui.Menu) {
+		a.stashMenuItems(m, s)
+	})
 }

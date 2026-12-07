@@ -104,6 +104,12 @@ type historyState struct {
 	// the state.
 	graphWidth graphWidthCache
 
+	// rowsCache is the one-entry cache of the list's display rows: the
+	// commits plus one row per stash anchored in the loaded walk, derived
+	// once per snapshot, stash list and filter choice. A repository switch
+	// drops it with the rest of the state.
+	rowsCache historyRowsCache
+
 	// treeMode groups the changed files in folders; it is the repository's
 	// saved choice, read when the repository opens, independently of the
 	// Local Changes view choice, and shared by all three changed-file lists
@@ -289,6 +295,20 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 		Changed() {
 		a.chooseHistoryFilters(a.session.HistoryCurrentBranch(), firstParent)
 	}
+	// The stash choice only exists while the repository has stash entries
+	// at all: without them it could never change a single row, so the
+	// header stays exactly as it always was.
+	if len(a.session.Snapshot().Stashes) > 0 {
+		hideStashes := a.session.HistoryHideStashes()
+		showStashes := !hideStashes
+		if ui.Checkbox(c.Key("history-show-stashes"), &showStashes, "Stashes").
+			Height(22).FontSize(11.5).
+			Label("Show Stashes").
+			Tooltip("Show stashes above the commits they were made on").
+			Changed() {
+			a.chooseHistoryStashes(!showStashes)
+		}
+	}
 }
 
 // chooseHistoryFilters applies the two history filter choices for this
@@ -346,15 +366,30 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 	snap := a.session.Snapshot()
 	head := snap.Status.Head
 
-	graphW := historyGraphWidth(&hv.graphWidth, snap.Graph)
+	// The display rows are the commits plus one row per stash anchored in
+	// the loaded list, derived once per snapshot and choice: with nothing
+	// to insert they are the snapshot's own slices, so a repository
+	// without stashes pays exactly what it always did.
+	rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+		a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+
+	graphW := historyGraphWidth(&hv.graphWidth, rows.graph)
 	graphW = min(graphW, historyMaxLanes)
 	graphColW := float32(graphW)*historyLaneWidth + 10
 
 	hv.list.Key = func(row int) any {
-		return snap.Commits[row].Hash
+		dr := rows.row(row)
+		if dr.stash >= 0 {
+			return snap.Stashes[dr.stash].Name
+		}
+		return snap.Commits[dr.commit].Hash
 	}
 	hv.list.Label = func(row int) string {
-		cm := snap.Commits[row]
+		dr := rows.row(row)
+		if dr.stash >= 0 {
+			return historyStashRowLabel(snap.Stashes[dr.stash])
+		}
+		cm := snap.Commits[dr.commit]
 		return "Commit " + cm.Short() + " " + cm.Subject
 	}
 	hv.list.Selected = &hv.listSel
@@ -403,10 +438,15 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 		ui.Themed(c.Key("history-list-theme"), &listTheme).
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
-				list := ui.List(c.Key("history-scroll"), &hv.list, len(snap.Commits)).
+				list := ui.List(c.Key("history-scroll"), &hv.list, rows.count()).
 					Grow(1).FillWidth().MinHeight(0).Label("Commit History").
 					Rows(func(r ui.ListRow) {
-						a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[r.Index], snap.Graph, head, graphColW)
+						dr := rows.row(r.Index)
+						if dr.stash >= 0 {
+							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.stash], rows.graph, graphColW)
+						} else {
+							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[dr.commit], rows.graph, head, graphColW)
+						}
 					})
 				if list.Changed() {
 					// The user chose rows herself: a pending Show in History

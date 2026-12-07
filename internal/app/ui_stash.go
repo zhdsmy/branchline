@@ -330,9 +330,8 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 	st := a.stashUI()
 	key := stashRowKey(s)
 	selected := st.selectedKey == key
-	busy := a.session.Busy()
 
-	row := ui.ButtonBase(c.Key("stash-" + s.Name)).
+	row := ui.ButtonBase(c.Key("stash-"+s.Name)).
 		Height(26).
 		PaddingX(10).
 		Gap(8).
@@ -355,29 +354,7 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 		ui.Text(c, stashDisplayMessage(s.Message, s.Name)).FontSize(12.5).FontWeight(400).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item("Apply…").Disabled(busy).Chosen() {
-			a.openApplyStashDialog(s)
-		}
-		if m.Item("Pop").Disabled(busy).Chosen() {
-			a.popStash(s)
-		}
-		m.Separator()
-		if m.Item("Rename…").Disabled(busy).Chosen() {
-			a.openRenameStashDialog(s)
-		}
-		if m.Item("Save as Patch…").Disabled(busy || !a.session.Loaded()).Chosen() {
-			a.startStashPatchExport(s)
-		}
-		m.Separator()
-		if m.Item("Drop…").Disabled(busy).Chosen() {
-			a.openDropStashDialog(s)
-		}
-		if len(a.session.Snapshot().Stashes) >= 2 {
-			if m.Item("Drop Stashes…").Disabled(busy).Chosen() {
-				a.openDropStashesDialog(s)
-			}
-		}
-		a.customCommandStashMenuItems(m, s)
+		a.stashMenuItems(m, s)
 	})
 	if row.Clicked() {
 		if st.selectedKey == key {
@@ -386,6 +363,36 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 			st.selectedKey = key
 		}
 	}
+}
+
+// stashMenuItems builds the context menu of one stash entry, shared by the
+// sidebar's rows and the History list's stash rows: the same operations in
+// the same order, acting on the entry captured when the menu opened.
+func (a *app) stashMenuItems(m *ui.Menu, s git.Stash) {
+	busy := a.session.Busy()
+	if m.Item("Apply…").Disabled(busy).Chosen() {
+		a.openApplyStashDialog(s)
+	}
+	if m.Item("Pop").Disabled(busy).Chosen() {
+		a.popStash(s)
+	}
+	m.Separator()
+	if m.Item("Rename…").Disabled(busy).Chosen() {
+		a.openRenameStashDialog(s)
+	}
+	if m.Item("Save as Patch…").Disabled(busy || !a.session.Loaded()).Chosen() {
+		a.startStashPatchExport(s)
+	}
+	m.Separator()
+	if m.Item("Drop…").Disabled(busy).Chosen() {
+		a.openDropStashDialog(s)
+	}
+	if len(a.session.Snapshot().Stashes) >= 2 {
+		if m.Item("Drop Stashes…").Disabled(busy).Chosen() {
+			a.openDropStashesDialog(s)
+		}
+	}
+	a.customCommandStashMenuItems(m, s)
 }
 
 // stashDisplayMessage is the row text of one entry: its trimmed reflog

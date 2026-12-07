@@ -835,8 +835,14 @@ func (a *app) applyPendingHistoryReveal(snap repository.Snapshot) {
 	for idx, cm := range snap.Commits {
 		if cm.Hash == st.pendingRevealHash {
 			st.pendingRevealHash = ""
-			hv.listSel = idx
-			hv.list.ScrollTo(idx, ui.Center)
+			// The commit index is not the row index when stash rows shift
+			// the list: map it through the same display rows the list
+			// builds. The derivation is cached, so this is the hit.
+			rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+				a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+			row := rows.commitRowAt(idx)
+			hv.listSel = row
+			hv.list.ScrollTo(row, ui.Center)
 			a.selectHistoryCommit(cm)
 			return
 		}
