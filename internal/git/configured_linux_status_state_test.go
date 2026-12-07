@@ -121,6 +121,67 @@ printf '%s\n' "$dir"
 		}
 	})
 
+	t.Run("multi-commit cherry-pick conflict", func(t *testing.T) {
+		dir := stateCase(t, "multi-cherry-pick", `
+dir=$(mktemp -d `+ShellQuote(target.rootRepo+"/state-multi-cherry-pick.XXXXXX")+`)
+cd "$dir"
+`+baseSetup+`
+git checkout -qb side
+printf 'one\n' > s1.txt
+git add s1.txt
+git commit -q -m s1
+s1=$(git rev-parse HEAD)
+printf 'picked\n' > a.txt
+git commit -qam s2
+s2=$(git rev-parse HEAD)
+git tag target-s2 "$s2"
+printf 'three\n' > s3.txt
+git add s3.txt
+git commit -q -m s3
+s3=$(git rev-parse HEAD)
+git checkout -q main
+printf 'diverged\n' > a.txt
+git commit -qam main-diverges
+git cherry-pick "$s1" "$s2" "$s3" >/dev/null 2>&1 || true
+printf '%s\n' "$dir"
+`)
+		wantOp := strings.TrimSpace(sshOut(t, "git -C "+ShellQuote(dir)+" rev-parse target-s2"))
+		st, err := open(dir).Status()
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if st.State != "cherry-pick" || !st.Conflicted() || st.Operation != wantOp {
+			t.Fatalf("State=%q conflicted=%v Operation=%q, want cherry-pick / true / %q (%+v)", st.State, st.Conflicted(), st.Operation, wantOp, st)
+		}
+	})
+
+	t.Run("multi-commit revert conflict", func(t *testing.T) {
+		dir := stateCase(t, "multi-revert", `
+dir=$(mktemp -d `+ShellQuote(target.rootRepo+"/state-multi-revert.XXXXXX")+`)
+cd "$dir"
+`+baseSetup+`
+printf 'v1\n' > a.txt
+git commit -qam c1
+c1=$(git rev-parse HEAD)
+git tag target-c1 "$c1"
+printf 'v2\n' > a.txt
+git commit -qam c2
+printf 'v3\n' > a.txt
+git commit -qam c3
+c3=$(git rev-parse HEAD)
+git revert --no-edit "$c3" "$c1" >/dev/null 2>&1 || true
+printf '%s\n' "$dir"
+`)
+		wantOp := strings.TrimSpace(sshOut(t, "git -C "+ShellQuote(dir)+" rev-parse target-c1"))
+		st, err := open(dir).Status()
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if st.State != "revert" || !st.Conflicted() || st.Operation != wantOp {
+			t.Fatalf("State=%q conflicted=%v Operation=%q, want revert / true / %q (%+v)", st.State, st.Conflicted(), st.Operation, wantOp, st)
+		}
+	})
+
 	t.Run("no operation", func(t *testing.T) {
 		dir := stateCase(t, "clean", `
 dir=$(mktemp -d `+ShellQuote(target.rootRepo+"/state-clean.XXXXXX")+`)

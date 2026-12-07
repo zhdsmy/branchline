@@ -197,15 +197,23 @@ func (r *Repo) statePassive(passive []string) string {
 	if err != nil {
 		return ""
 	}
-	text := string(out)
+	return stateFromStatusText(string(out))
+}
+
+// stateFromStatusText maps long-format `git status` operation lines to the
+// repository state name. Git 2.25 prints "Cherry-pick currently in progress."
+// and "Revert currently in progress." when a multi-commit sequencer stops
+// (whereas single-commit stops print "You are currently cherry-picking/reverting
+// commit ..."), so both phrasings map to their operation state.
+func stateFromStatusText(text string) string {
 	switch {
 	case strings.Contains(text, "in the middle of an am session"):
 		return "am"
 	case strings.Contains(text, "interactive rebase in progress") || strings.Contains(text, "rebase in progress"):
 		return "rebase"
-	case strings.Contains(text, "cherry-pick in progress") || strings.Contains(text, "cherry-picking"):
+	case strings.Contains(text, "cherry-pick in progress") || strings.Contains(text, "Cherry-pick currently in progress") || strings.Contains(text, "cherry-picking"):
 		return "cherry-pick"
-	case strings.Contains(text, "revert in progress") || strings.Contains(text, "reverting"):
+	case strings.Contains(text, "revert in progress") || strings.Contains(text, "Revert currently in progress") || strings.Contains(text, "reverting"):
 		return "revert"
 	case strings.Contains(text, "merge in progress") || strings.Contains(text, "merging") || strings.Contains(text, "All conflicts fixed but you are still merging") || strings.Contains(text, "fix conflicts and run"):
 		return "merge"

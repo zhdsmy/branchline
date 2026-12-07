@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -142,6 +143,61 @@ func TestStatusStateInProgressOperations(t *testing.T) {
 		assertStatusState(t, srv, dir, "revert", "", true)
 	})
 
+	t.Run("multi-commit cherry-pick conflict", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFile(t, dir, "f.txt", "line\n")
+		gitRun(t, dir, "add", "f.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "base")
+		gitRun(t, dir, "checkout", "-q", "-b", "side")
+		writeFile(t, dir, "s1.txt", "one\n")
+		gitRun(t, dir, "add", "s1.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "s1")
+		s1 := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+		writeFile(t, dir, "f.txt", "picked\n")
+		gitRun(t, dir, "commit", "-q", "-am", "s2")
+		s2 := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+		writeFile(t, dir, "s3.txt", "three\n")
+		gitRun(t, dir, "add", "s3.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "s3")
+		s3 := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+		gitRun(t, dir, "checkout", "-q", "main")
+		writeFile(t, dir, "f.txt", "diverged\n")
+		gitRun(t, dir, "commit", "-q", "-am", "main diverges")
+
+		stateGitStop(t, dir, "cherry-pick", s1, s2, s3)
+		for where, r := range stateRepos(t, srv, dir) {
+			st, err := r.Status()
+			must(t, err)
+			if st.State != "cherry-pick" || !st.Conflicted() || st.Operation != s2 {
+				t.Errorf("%s: State=%q Conflicted=%v Operation=%q, want cherry-pick / true / %q", where, st.State, st.Conflicted(), st.Operation, s2)
+			}
+		}
+	})
+
+	t.Run("multi-commit revert conflict", func(t *testing.T) {
+		dir := initRepo(t)
+		writeFile(t, dir, "f.txt", "v0\n")
+		gitRun(t, dir, "add", "f.txt")
+		gitRun(t, dir, "commit", "-q", "-m", "c0")
+		writeFile(t, dir, "f.txt", "v1\n")
+		gitRun(t, dir, "commit", "-q", "-am", "c1")
+		c1 := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+		writeFile(t, dir, "f.txt", "v2\n")
+		gitRun(t, dir, "commit", "-q", "-am", "c2")
+		writeFile(t, dir, "f.txt", "v3\n")
+		gitRun(t, dir, "commit", "-q", "-am", "c3")
+		c3 := strings.TrimSpace(gitOut(t, dir, "rev-parse", "HEAD"))
+
+		stateGitStop(t, dir, "revert", "--no-edit", c3, c1)
+		for where, r := range stateRepos(t, srv, dir) {
+			st, err := r.Status()
+			must(t, err)
+			if st.State != "revert" || !st.Conflicted() || st.Operation != c1 {
+				t.Errorf("%s: State=%q Conflicted=%v Operation=%q, want revert / true / %q", where, st.State, st.Conflicted(), st.Operation, c1)
+			}
+		}
+	})
+
 	t.Run("am stopped", func(t *testing.T) {
 		dir := initRepo(t)
 		writeFile(t, dir, "a.txt", "one\n")
@@ -235,4 +291,107 @@ func TestStatusStateInProgressOperations(t *testing.T) {
 		writeFile(t, dir, "merging.txt", "two\n")
 		assertStatusState(t, srv, dir, "", "", false)
 	})
+}
+
+// stateFromStatusText recognizes both newer Git status wording and the Git
+// 2.25 multi-commit sequencer headers ("Cherry-pick currently in progress."
+// and "Revert currently in progress.") while leaving every existing operation
+// mapping unchanged.
+func TestStateFromStatusText(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "git 2.25 multi-commit cherry-pick pruned status",
+			text: "On branch master\n" +
+				"Cherry-pick currently in progress.\n" +
+				"  (run \"git cherry-pick --continue\" to continue)\n" +
+				"  (use \"git cherry-pick --skip\" to skip this patch)\n" +
+				"  (use \"git cherry-pick --abort\" to cancel the cherry-pick operation)\n\n" +
+				"nothing to commit (use -u to show untracked files)\n",
+			want: "cherry-pick",
+		},
+		{
+			name: "git 2.25 multi-commit cherry-pick conflict status",
+			text: "On branch master\n" +
+				"Cherry-pick currently in progress.\n" +
+				"  (fix conflicts and run \"git cherry-pick --continue\")\n" +
+				"  (use \"git cherry-pick --skip\" to skip this patch)\n" +
+				"  (use \"git cherry-pick --abort\" to cancel the cherry-pick operation)\n",
+			want: "cherry-pick",
+		},
+		{
+			name: "git 2.25 multi-commit revert pruned status",
+			text: "On branch master\n" +
+				"Revert currently in progress.\n" +
+				"  (run \"git revert --continue\" to continue)\n" +
+				"  (use \"git revert --skip\" to skip this patch)\n" +
+				"  (use \"git revert --abort\" to cancel the revert operation)\n\n" +
+				"nothing to commit (use -u to show untracked files)\n",
+			want: "revert",
+		},
+		{
+			name: "git 2.25 multi-commit revert conflict status",
+			text: "On branch master\n" +
+				"Revert currently in progress.\n" +
+				"  (fix conflicts and run \"git revert --continue\")\n" +
+				"  (use \"git revert --skip\" to skip this patch)\n" +
+				"  (use \"git revert --abort\" to cancel the revert operation)\n",
+			want: "revert",
+		},
+		{
+			name: "single cherry-pick",
+			text: "On branch main\nYou are currently cherry-picking commit 4622f2d.\n",
+			want: "cherry-pick",
+		},
+		{
+			name: "single revert",
+			text: "On branch main\nYou are currently reverting commit db0452a.\n",
+			want: "revert",
+		},
+		{
+			name: "merge with conflicts",
+			text: "On branch main\nYou have unmerged paths.\n  (fix conflicts and run \"git commit\")\n",
+			want: "merge",
+		},
+		{
+			name: "merge conflicts resolved",
+			text: "On branch main\nAll conflicts fixed but you are still merging.\n",
+			want: "merge",
+		},
+		{
+			name: "interactive rebase",
+			text: "interactive rebase in progress; onto 1234567\n",
+			want: "rebase",
+		},
+		{
+			name: "plain rebase",
+			text: "rebase in progress; onto 1234567\n",
+			want: "rebase",
+		},
+		{
+			name: "am session",
+			text: "On branch main\nYou are in the middle of an am session.\n",
+			want: "am",
+		},
+		{
+			name: "bisect",
+			text: "HEAD detached at 1234567\nYou are currently bisecting, started from branch 'main'.\n",
+			want: "bisect",
+		},
+		{
+			name: "clean working tree",
+			text: "On branch main\nnothing to commit, working tree clean\n",
+			want: "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := stateFromStatusText(tc.text); got != tc.want {
+				t.Errorf("stateFromStatusText(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
 }
