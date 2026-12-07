@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -569,43 +570,107 @@ func (a *app) canCommitChanges() bool {
 	return len(a.session.Snapshot().Status.Staged) > 0
 }
 
-func (a *app) commitChanges() {
+// commitPlan is everything one commit needs, captured on the UI thread at
+// the moment the commit starts: the draft, the amend choice with the HEAD
+// it targets, the signing and hook options, the Push After Commit
+// preference, and whether an operation was in progress. Nothing of it is
+// read again while git runs or afterwards, so editing the box or the
+// settings mid-commit never leaks into the commit in flight — or into a
+// commit the user retried from a warning dialog.
+type commitPlan struct {
+	message   string
+	amend     bool
+	amendHead string
+	options   git.CommitOptions
+	pushAfter bool
+	// operation is the Status.State of the capture: a merge, rebase,
+	// cherry-pick or revert in progress. The staged files of such a state
+	// come from the operation's own commits, so the commit resolving it is
+	// never scanned for large files.
+	operation string
+}
+
+// captureCommitPlan reads the commit box and the commit-time settings once,
+// on the UI thread: the commit honors what the button showed when clicked,
+// even if settings change while git runs.
+func (a *app) captureCommitPlan() commitPlan {
 	s := &a.changesView
+	plan := commitPlan{
+		message:   s.message,
+		amend:     s.amend,
+		amendHead: s.amendHead,
+	}
+	if a.store != nil {
+		settings := a.store.Settings()
+		plan.options.SignedOff = settings.SignedOffBy
+		plan.pushAfter = settings.PushAfterCommit
+	}
+	plan.options.NoVerify = s.skipHooks
+	switch {
+	case s.signCommit:
+		plan.options.Sign = git.CommitSignYes
+		plan.options.GPGKey = s.signKey
+	case s.signConfig:
+		plan.options.Sign = git.CommitSignNo
+	}
+	if a.session.Loaded() {
+		plan.operation = a.session.Snapshot().Status.State
+	}
+	return plan
+}
+
+func (a *app) commitChanges() {
 	if !a.canCommitChanges() {
 		return
 	}
-	msg := s.message
-	amend := s.amend
-	expectedHead := s.amendHead
-	var signedOff, pushAfter bool
-	if a.store != nil {
-		// Capture commit-time settings with the message so the commit honors
-		// what the button showed when clicked, even if settings change while
-		// git runs.
-		settings := a.store.Settings()
-		signedOff = settings.SignedOffBy
-		pushAfter = settings.PushAfterCommit
-	}
-	options := git.CommitOptions{SignedOff: signedOff, NoVerify: s.skipHooks}
-	switch {
-	case s.signCommit:
-		options.Sign = git.CommitSignYes
-		options.GPGKey = s.signKey
-	case s.signConfig:
-		options.Sign = git.CommitSignNo
-	}
+	a.runCommitPlan(a.captureCommitPlan(), true)
+}
+
+// runCommitPlan runs one commit through the session's write path from the
+// values of plan alone. checkLarge asks for the scan of the staged files
+// for large payloads before the commit: a scan that finds any refuses the
+// commit and opens the warning dialog instead, and the dialog's own retry
+// is the one caller passing false. A merge, rebase, cherry-pick or revert
+// in progress skips the scan either way: those staged files came from the
+// operation's commits, not from the user.
+func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
 	a.session.doThen("Commit", func(repo *git.Repo) error {
-		if amend {
-			return amendWithGuardOptions(repo, msg, expectedHead, options)
+		if checkLarge && plan.operation == "" {
+			// The scan reads, and the write entry's command record is the
+			// write's own: a Commit entry that opened with git diff would
+			// read as the reload's reads leaking into the write, so the scan
+			// runs on a copy its commands are not logged into.
+			scan := repo.WithCommandLog(nil)
+			large, err := scan.StagedLargeFiles(largeFileWarnBytes)
+			if err != nil {
+				return err
+			}
+			if len(large) > 0 {
+				return newLargeFilesError(scan, large)
+			}
 		}
-		return repo.CommitWith(msg, false, options)
+		if plan.amend {
+			return amendWithGuardOptions(repo, plan.message, plan.amendHead, plan.options)
+		}
+		return repo.CommitWith(plan.message, false, plan.options)
 	}, func(err error) {
+		var largeErr *largeFilesError
+		if errors.As(err, &largeErr) {
+			// The refusal is no failure of the write: nothing of it shows in
+			// the commit box or the toolbar, and the draft, the amend choice
+			// and the signing options stay exactly as captured. The dialog
+			// decides what happens next.
+			a.session.ClearActionErr()
+			a.openLargeFilesDialog(plan, largeErr.files, largeErr.canTrack)
+			return
+		}
 		if err != nil {
 			return
 		}
+		s := &a.changesView
 		// Only a draft unchanged since capture belongs to this commit. Text or
 		// the amend choice edited while Git was running belongs to the next one.
-		if s.message == msg && s.amend == amend {
+		if s.message == plan.message && s.amend == plan.amend {
 			s.message = ""
 			s.amend = false
 			s.amendHead = ""
@@ -619,7 +684,7 @@ func (a *app) commitChanges() {
 		s.signTouched = false
 		s.signCommit = s.signConfig
 		s.skipHooks = false
-		if pushAfter {
+		if plan.pushAfter {
 			// The push cannot start here: syncPush's pre-flight reads the
 			// snapshot, which still predates this commit — on the first
 			// commit it would misread the branch as unborn and never push.
@@ -737,6 +802,7 @@ func (a *app) changesPage(c *ui.Context) {
 		a.commitReplayModals(c)
 		a.conflictResolveModal(c)
 		a.signingKeyDialog(c)
+		a.largeFilesDialog(c)
 	})
 }
 

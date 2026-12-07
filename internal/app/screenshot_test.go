@@ -183,6 +183,7 @@ func screenshotStates() []screenshotState {
 		{name: "gitignore-template", setup: setupScreenshotGitignoreTemplate, crop: screenshotCropRegion, region: image.Rect(275, 247, 925, 553)},
 		{name: "reflog-dialog", setup: setupScreenshotReflogDialog, crop: screenshotCropRegion, region: image.Rect(282, 278, 918, 472)},
 		{name: "lfs-dialog", setup: setupScreenshotLFSDialog, crop: screenshotCropRegion, region: image.Rect(336, 148, 864, 652)},
+		{name: "large-files-warning", setup: setupScreenshotLargeFilesWarning, crop: screenshotCropRegion, region: image.Rect(319, 293, 881, 507)},
 		{name: "lfs-not-installed", setup: setupScreenshotLFSNotInstalled, crop: screenshotCropRegion, region: image.Rect(336, 306, 864, 494)},
 		{name: "lfs-files", setup: setupScreenshotLFSFiles, crop: screenshotCropRegion, region: image.Rect(336, 440, 864, 632)},
 		{name: "update-available", setup: setupScreenshotUpdateAvailable, crop: screenshotCropRegion, region: image.Rect(369, 307, 831, 493)},

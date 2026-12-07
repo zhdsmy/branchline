@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/egoist/mygo/ui"
+
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -172,4 +174,83 @@ func TestConfiguredLinuxLFSFiles(t *testing.T) {
 	}
 
 	escapeCloses(t, h, func() bool { return !lfsStateOf(h).open })
+}
+
+// The large-file commit warning against the server's real git-lfs: the
+// container's LFS initialized by a real install, a payload over the
+// lowered threshold staged through the server's shell — RunGit's /dev/null
+// global would bypass the clean filter — the commit warning opening, the
+// track recording the file and replacing the staged blob with a real
+// pointer, and the user's follow-up commit landing through the now-clean
+// scan. git-lfs 2.9.2 already knows track --filename, so every image
+// answers the same. The cleanup removes the global filter section exactly
+// as the dialog tests do, leaving the container uninitialized again.
+func TestConfiguredLinuxLargeFiles(t *testing.T) {
+	lowerLargeFileThreshold(t)
+	repo, srv := configuredLinuxRepo(t)
+
+	srv.RunGit(t, repo.Path, "config", "--unset", "core.hooksPath")
+	srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	t.Cleanup(func() {
+		srv.RunShell(t, `git config --global --remove-section filter.lfs 2>/dev/null || true`)
+	})
+
+	// A real install initializes the server: the filters land in the
+	// container's global configuration, which the repository's git reads.
+	srv.RunShell(t, "git lfs install")
+
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+
+	// Six kilobytes over the four-kilobyte threshold of the test, staged on
+	// the server through its shell so the global filters apply.
+	big := strings.Repeat("0123456789abcdef\n", 400)
+	srv.WriteFile(t, repo.Path, "big.bin", []byte(big))
+	srv.RunShell(t, "cd "+git.ShellQuote(repo.Path)+" && git add -- big.bin")
+	h.app.session.Reload()
+	h.drain()
+
+	typeCommitMessage(t, h, "add the big file")
+	mustClick(t, h, "Commit")
+	h.drain()
+
+	if !largeFilesStateOf(h).open {
+		t.Fatalf("the dialog did not open on the container repository; texts=%q", h.ui.Texts())
+	}
+	if !largeFilesStateOf(h).canTrack {
+		t.Fatalf("the container's real git-lfs did not read as trackable; texts=%q", h.ui.Texts())
+	}
+	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "initial commit" {
+		t.Fatalf("the warning committed on the server: subject = %q", subject)
+	}
+
+	clickWarnButton(t, h, "Track with Git LFS")
+	h.drain()
+
+	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "initial commit" {
+		t.Fatalf("the track committed on the server: subject = %q", subject)
+	}
+	if got := srv.RunGit(t, repo.Path, "check-attr", "filter", "--", "big.bin"); !strings.HasSuffix(got, "filter: lfs") {
+		t.Errorf("check-attr filter of big.bin = %q, want lfs", got)
+	}
+	blob := srv.RunGit(t, repo.Path, "cat-file", "-p", ":big.bin")
+	if !strings.HasPrefix(blob, "version https://git-lfs") {
+		t.Errorf("the staged blob = %q, want a real LFS pointer", blob)
+	}
+	attributes := string(srv.ReadFile(t, repo.Path, ".gitattributes"))
+	if !strings.Contains(attributes, "big.bin filter=lfs") {
+		t.Errorf("the server's .gitattributes = %q, want the tracked line", attributes)
+	}
+
+	// The user commits the pointer: the scan reads a hundred-byte blob and
+	// the commit lands.
+	h.ui.Key(ui.Cmd, ui.KeyEnter)
+	h.drain()
+	if subject := strings.TrimSpace(srv.RunGit(t, repo.Path, "log", "-1", "--format=%s")); subject != "add the big file" {
+		t.Errorf("the pointer commit did not land: subject = %q", subject)
+	}
 }
