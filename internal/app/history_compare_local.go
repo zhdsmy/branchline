@@ -279,15 +279,17 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 					if cl.commit.Hash != "" {
 						hv.diff.Load(a.session, "history-diff", worktreeFileDiffRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
 					}
-				})
+				},
+				nil)
 		default:
-			changedFileList(c.Key("compare-local-files"), &cl.fileList, cl.files, p, &cl.fileSel,
+			a.changedFileList(c.Key("compare-local-files"), &cl.fileList, cl.files, p, &cl.fileSel,
 				nil,
 				func(i int, f git.FileChange) {
 					if cl.commit.Hash != "" {
 						hv.diff.Load(a.session, "history-diff", worktreeFileDiffRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
 					}
-				})
+				},
+				nil)
 		}
 	})
 }

@@ -764,13 +764,14 @@ func (a *app) searchFileList(c *ui.Context, p palette, st *searchUIState) {
 				ui.Text(c, "No files changed").FontSize(11.5).TextColor(p.faint).SingleLine()
 			})
 		default:
-			changedFileList(c.Key("search-files"), &st.fileList, st.files, p, &st.fileSel,
+			a.changedFileList(c.Key("search-files"), &st.fileList, st.files, p, &st.fileSel,
 				nil,
 				func(i int, f git.FileChange) {
 					if st.selHash != "" {
 						st.diff.Load(a.session, "search-diff", commitFileDiffRequest(st.commit, f))
 					}
-				})
+				},
+				nil)
 		}
 	})
 }

@@ -103,6 +103,18 @@ func (a *app) openFileMenuItems(m *ui.Menu, deleted bool, start func(openFileAct
 	m.Separator()
 }
 
+// quickLookFileRow is the Space of one file row: the same Quick Look the
+// row's context menu offers, answered by the same target. A row whose
+// entries are disabled — or a window with no repository open, the condition
+// the menu grays the entries with — answers nothing: no panel and no toast,
+// as pressing a key a row cannot act on means nothing.
+func (a *app) quickLookFileRow(disabled bool, start func(openFileAction)) {
+	if disabled || !a.session.HasRepo() {
+		return
+	}
+	start(openFileQuickLook)
+}
+
 // openCommittedFile starts opening the version of path at rev in the chosen
 // way: a file the commit deleted opens at its first parent instead, which
 // the caller passes as rev, and a renamed file reads at its new path, which
