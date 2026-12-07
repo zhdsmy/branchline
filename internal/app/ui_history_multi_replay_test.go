@@ -1307,6 +1307,158 @@ func TestMultiReplayRevertConflictAbortRestoresHead(t *testing.T) {
 	bannerGone(t, h)
 }
 
+// Cherry-picking ancestors already in HEAD's history stops on an empty
+// commit with the operation banner offering Skip and Abort: skipping walks
+// past each empty pick (and applies any non-empty pick that follows), while
+// aborting restores HEAD, the index and every working-tree file byte-exact.
+func TestMultiReplayEmptyAncestorCherryPickRecoverable(t *testing.T) {
+	repo, chain := multiChainRepo(t, "hmr-empty-ancestors", "m two", "m three", "m four", "m five")
+	c2, c3 := chain[1], chain[2]
+	tip := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+	treeBefore := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD^{tree}")
+	wantFiles := map[string]string{
+		"base.txt": "base\n",
+		"f1.txt":   "m two\n",
+		"f2.txt":   "m three\n",
+		"f3.txt":   "m four\n",
+		"f4.txt":   "m five\n",
+	}
+	assertUntouched := func(stage string) {
+		t.Helper()
+		if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+			t.Fatalf("HEAD after %s = %q, want %q", stage, head, tip)
+		}
+		if tree := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD^{tree}"); tree != treeBefore {
+			t.Fatalf("HEAD tree after %s = %q, want %q", stage, tree, treeBefore)
+		}
+		if out := gitOutTrim(t, repo.Path(), "diff", "--cached"); out != "" {
+			t.Fatalf("index dirty after %s: %q", stage, out)
+		}
+		if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+			t.Fatalf("working tree dirty after %s: %q", stage, out)
+		}
+		for rel, content := range wantFiles {
+			assertFileBytes(t, repo, rel, content)
+		}
+	}
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	// Round 1: pick two ancestors of HEAD (excluding HEAD) and recover via Skip.
+	openMultiReplay(t, h, []string{c2, c3}, []string{"m two", "m three"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	st := h.app.session.Snapshot().Status
+	if st.State != "cherry-pick" || st.Operation != c2 || st.Conflicted() {
+		t.Fatalf("after empty pick: State=%q Operation=%q Conflicted=%v, want cherry-pick / %q / false", st.State, st.Operation, st.Conflicted(), c2)
+	}
+	if err := h.app.session.ActionErr(); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Fatalf("action error after empty pick = %v, want empty cherry-pick message", err)
+	}
+	if !hasExactText(h.ui, "Cherry-pick in progress.") {
+		t.Fatalf("operation banner text missing; texts=%q", h.ui.Texts())
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Skip Commit"); !ok || btn.Disabled {
+		t.Fatalf("Skip Commit = %+v found=%v, want enabled", btn, ok)
+	}
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Abort Operation"); !ok || btn.Disabled {
+		t.Fatalf("Abort Operation = %+v found=%v, want enabled", btn, ok)
+	}
+
+	// First Skip discards c2 and stops on empty c3.
+	if err := h.ui.Click("Skip Commit"); err != nil {
+		t.Fatalf("click Skip Commit (1): %v", err)
+	}
+	h.drain()
+	st = h.app.session.Snapshot().Status
+	if st.State != "cherry-pick" || st.Operation != c3 || st.Conflicted() {
+		t.Fatalf("after first skip: State=%q Operation=%q Conflicted=%v, want cherry-pick / %q / false", st.State, st.Operation, st.Conflicted(), c3)
+	}
+	if !hasExactText(h.ui, "Cherry-pick in progress.") {
+		t.Fatalf("operation banner missing after first skip; texts=%q", h.ui.Texts())
+	}
+
+	// Second Skip discards c3 and ends the sequence cleanly.
+	if err := h.ui.Click("Skip Commit"); err != nil {
+		t.Fatalf("click Skip Commit (2): %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("second skip failed: %v", err)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after second skip = %q, want empty", got)
+	}
+	bannerGone(t, h)
+	assertUntouched("skipping both ancestors")
+
+	// Round 2: pick the same two ancestors again and recover via Abort.
+	openMultiReplay(t, h, []string{c2, c3}, []string{"m two", "m three"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick (abort): %v", err)
+	}
+	h.drain()
+	if st := h.app.session.Snapshot().Status; st.State != "cherry-pick" || st.Operation != c2 {
+		t.Fatalf("abort round setup: State=%q Operation=%q, want cherry-pick / %q", st.State, st.Operation, c2)
+	}
+	if err := h.ui.Click("Abort Operation"); err != nil {
+		t.Fatalf("click Abort Operation: %v", err)
+	}
+	h.ui.Frame()
+	if !hasExactText(h.ui, "Abort cherry-pick?") {
+		t.Fatalf("abort confirmation title missing; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Confirm Abort"); err != nil {
+		t.Fatalf("click Confirm Abort: %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("abort of empty multi cherry-pick failed: %v", err)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after abort = %q, want empty", got)
+	}
+	bannerGone(t, h)
+	assertUntouched("aborting empty picks")
+
+	// Round 3: an ancestor followed by a non-ancestor commit (branched from c3
+	// so c2 is strictly older in every DAG ordering) stops on empty c2; a
+	// single Skip discards c2 and applies the side commit cleanly.
+	repo.Git("checkout", "-qb", "side", c3)
+	s1 := repo.CommitFile("side.txt", "side payload\n", "side add")
+	repo.Checkout("main")
+	h.app.session.Reload()
+	h.drain()
+	openMultiReplay(t, h, []string{c2, s1}, []string{"m two", "side add"}, "cherry-pick")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick (mixed): %v", err)
+	}
+	h.drain()
+	if st := h.app.session.Snapshot().Status; st.State != "cherry-pick" || st.Operation != c2 {
+		t.Fatalf("mixed empty pick: State=%q Operation=%q, want cherry-pick / %q", st.State, st.Operation, c2)
+	}
+	if err := h.ui.Click("Skip Commit"); err != nil {
+		t.Fatalf("click Skip Commit (mixed): %v", err)
+	}
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("skipping empty ancestor before side commit failed: %v", err)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after mixed skip = %q, want empty", got)
+	}
+	bannerGone(t, h)
+	subjects := irLogSubjects(t, repo.Path(), "main")
+	if !slices.Equal(subjects[:2], []string{"side add", "m five"}) {
+		t.Fatalf("log after mixed skip = %v, want side add on top of m five", subjects)
+	}
+	assertFileBytes(t, repo, "side.txt", "side payload\n")
+}
+
 // --- SSH loopback ---
 
 // remoteMultiPickSide builds the divergent side-branch fixture on the
