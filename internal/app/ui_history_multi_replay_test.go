@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // The pure feasibility rules of the multi-commit replay menu items: both
@@ -410,4 +412,246 @@ func TestMultiReplayMenuDisabledStates(t *testing.T) {
 		}
 	}
 	repo.Git("cherry-pick", "--abort")
+}
+
+// --- dialog ---
+
+// dialogRowY returns the Y positions of the commit subjects rendered inside
+// the open dialog, in execution order per subject. The History rows carry
+// the same subjects behind the dialog, so only the nodes inside the
+// dialog's own bounds count.
+func dialogRowY(t *testing.T, h *testHarness, subjects []string) []float32 {
+	t.Helper()
+	dlg, ok := h.ui.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		t.Fatalf("no dialog in the access tree; texts=%q", h.ui.Texts())
+	}
+	out := make([]float32, 0, len(subjects))
+	for _, subject := range subjects {
+		found := false
+		for _, a := range h.ui.AccessAll() {
+			if a.Name != subject {
+				continue
+			}
+			cy := a.Bounds.Y + a.Bounds.H/2
+			if cy >= dlg.Bounds.Y && cy <= dlg.Bounds.Y+dlg.Bounds.H {
+				out = append(out, a.Bounds.Y)
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("commit row %q missing inside the dialog; texts=%q", subject, h.ui.Texts())
+		}
+	}
+	return out
+}
+
+// The cherry-pick dialog of several commits titles itself with the count,
+// lists the commits in the execution order — oldest first — under a Commits
+// heading, keeps the commit and -x checkboxes at their defaults, offers no
+// mainline parent group, and centers its buttons inside the dialog.
+func TestMultiReplayDialogCherryPickContents(t *testing.T) {
+	repo, chain := multiChainRepo(t, "hmr-dialog-pick", "m two", "m three", "m four", "m five")
+	c2, c3, c4 := chain[1], chain[2], chain[3]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{c4, c3, c2}, []string{"m four", "m three", "m two"}, "cherry-pick")
+
+	if !hasExactText(h.ui, "Cherry-pick 3 Commits") {
+		t.Fatalf("dialog title missing; texts=%q", h.ui.Texts())
+	}
+	if !hasExactText(h.ui, "Commits:") {
+		t.Fatalf("commits heading missing; texts=%q", h.ui.Texts())
+	}
+	ys := dialogRowY(t, h, []string{"m two", "m three", "m four"})
+	if !(ys[0] < ys[1] && ys[1] < ys[2]) {
+		t.Fatalf("commit rows not oldest first: %v", ys)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleRadio, "Parent 1"); ok {
+		t.Fatal("mainline parent group rendered for a multi-commit replay")
+	}
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Commit the changes"); !ok || !box.Checked {
+		t.Fatalf("Commit the changes = %+v found=%v, want present and checked", box, ok)
+	}
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Append origin commit SHA (-x)"); !ok || box.Checked {
+		t.Fatalf("Append origin commit SHA (-x) = %+v found=%v, want present and unchecked", box, ok)
+	}
+	assertDialogLayout(t, h, "Cancel", "Confirm Cherry-pick")
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+}
+
+// The revert dialog of several commits lists them newest first — the order
+// the reversals apply in — and hides the cherry-pick-only -x checkbox.
+func TestMultiReplayDialogRevertContents(t *testing.T) {
+	repo, chain := multiChainRepo(t, "hmr-dialog-revert", "m two", "m three", "m four", "m five")
+	c2, c3, c4 := chain[1], chain[2], chain[3]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{c2, c3, c4}, []string{"m two", "m three", "m four"}, "revert")
+
+	if !hasExactText(h.ui, "Revert 3 Commits") {
+		t.Fatalf("dialog title missing; texts=%q", h.ui.Texts())
+	}
+	ys := dialogRowY(t, h, []string{"m two", "m three", "m four"})
+	if !(ys[2] < ys[1] && ys[1] < ys[0]) {
+		t.Fatalf("commit rows not newest first: %v", ys)
+	}
+	if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Append origin commit SHA (-x)"); ok {
+		t.Fatal("revert dialog shows the cherry-pick-only -x checkbox")
+	}
+	assertDialogLayout(t, h, "Cancel", "Confirm Revert")
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+}
+
+// A selection of many more commits than fit caps the commit list in a scroll
+// view instead of growing the dialog off the window: the scroll node's
+// height stays bounded well below the window while every row still renders.
+func TestMultiReplayDialogCommitListScrolls(t *testing.T) {
+	repo, chain := multiChainRepo(t, "hmr-dialog-scroll",
+		"m 02", "m 03", "m 04", "m 05", "m 06", "m 07", "m 08", "m 09", "m 10", "m 11")
+	subjects := make([]string, 0, len(chain)-2)
+	var hashes []string
+	// Nine rows, the tip excluded: picking HEAD onto itself is never offered.
+	for i := 1; i < len(chain)-1; i++ {
+		hashes = append(hashes, chain[i])
+		subjects = append(subjects, fmt.Sprintf("m %02d", i+1))
+	}
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, hashes, subjects, "cherry-pick")
+
+	dlg, ok := h.ui.AccessByRole(ui.RoleDialog, "")
+	if !ok {
+		t.Fatalf("no dialog in the access tree; texts=%q", h.ui.Texts())
+	}
+	scrolled := false
+	for _, a := range h.ui.AccessAll() {
+		if a.Role != ui.RoleScroll {
+			continue
+		}
+		cy := a.Bounds.Y + a.Bounds.H/2
+		if cy >= dlg.Bounds.Y && cy <= dlg.Bounds.Y+dlg.Bounds.H {
+			scrolled = true
+			if a.Bounds.H > 170 {
+				t.Fatalf("commit list scroll height = %v, want capped near 160pt", a.Bounds.H)
+			}
+		}
+	}
+	if !scrolled {
+		t.Fatalf("commit list scroll node missing inside the dialog; texts=%q", h.ui.Texts())
+	}
+	// The first and the last row both render inside the dialog: capping the
+	// scroll must not drop rows of the list.
+	ys := dialogRowY(t, h, []string{subjects[0], subjects[len(subjects)-1]})
+	if !(ys[0] < ys[1]) {
+		t.Fatalf("commit rows not oldest first: %v", ys)
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+}
+
+// Canceling the multi-commit dialog — however far the draft was driven —
+// writes nothing and clears the draft, so reopening starts at the defaults.
+func TestMultiReplayDialogCancelLeavesRepositoryUntouched(t *testing.T) {
+	repo, chain := multiChainRepo(t, "hmr-dialog-cancel", "m two", "m three", "m four")
+	c2, c3 := chain[1], chain[2]
+	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{c2, c3}, []string{"m two", "m three"}, "cherry-pick")
+
+	if err := h.ui.Click("Append origin commit SHA (-x)"); err != nil {
+		t.Fatalf("tick -x checkbox: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Commit the changes"); err != nil {
+		t.Fatalf("untick Commit the changes: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+
+	if hasExactText(h.ui, "Cherry-pick 2 Commits") {
+		t.Fatal("dialog still open after Cancel")
+	}
+	st := commitReplayUI(h.app)
+	if len(st.replayMany) != 0 {
+		t.Fatalf("replayMany survived Cancel: %v", st.replayMany)
+	}
+	if got := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); got != head {
+		t.Fatalf("HEAD moved by a canceled dialog: %q, want %q", got, head)
+	}
+	if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+		t.Fatalf("canceled dialog dirtied the working tree: %q", out)
+	}
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("Cancel produced an action error: %v", err)
+	}
+
+	// Reopening starts from a clean draft: committed and not recording origin.
+	openMultiReplay(t, h, []string{c2, c3}, []string{"m two", "m three"}, "cherry-pick")
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Commit the changes"); !ok || !box.Checked {
+		t.Fatalf("Commit the changes after reopen = %+v found=%v, want the checked default", box, ok)
+	}
+	if box, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Append origin commit SHA (-x)"); !ok || box.Checked {
+		t.Fatalf("-x checkbox after reopen = %+v found=%v, want the unchecked default", box, ok)
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel again: %v", err)
+	}
+	h.ui.Frame()
+}
+
+// Switching the repository closes an open multi-commit replay dialog and
+// clears the captured commits: they belong to the repository that is gone,
+// and a late dialog must never open over the new one.
+func TestMultiReplayDialogClosesOnRepoSwitch(t *testing.T) {
+	repoA, chainA := multiChainRepo(t, "hmr-switch-a", "m two", "m three", "m four")
+	c2, c3 := chainA[1], chainA[2]
+	repoB := newGitRepo(t, "hmr-switch-b")
+	repoB.CommitFile("b.txt", "b\n", "commit in beta")
+
+	h := newTestApp(t, repoB.StoreRepo())
+	openHistoryPage(t, h, repoA.StoreRepo())
+	openMultiReplay(t, h, []string{c2, c3}, []string{"m two", "m three"}, "cherry-pick")
+	if !hasExactText(h.ui, "Cherry-pick 2 Commits") {
+		t.Fatalf("dialog did not open; texts=%q", h.ui.Texts())
+	}
+
+	saved, ok := h.store.Get(h.store.Repos()[0].ID)
+	if !ok {
+		t.Fatal("seeded repository missing from the store")
+	}
+	h.app.openRepo(saved)
+	h.ui.Frame()
+	h.drain()
+
+	st := commitReplayUI(h.app)
+	if st.replayOpen {
+		t.Fatal("replay dialog still open after the repository switch")
+	}
+	if len(st.replayMany) != 0 {
+		t.Fatalf("replayMany survived the switch: %v", st.replayMany)
+	}
+	if err := h.ui.Click("History"); err != nil {
+		t.Fatalf("click History after switch: %v", err)
+	}
+	h.ui.Frame()
+	if hasExactText(h.ui, "Cherry-pick 2 Commits") {
+		t.Fatal("replay dialog rendered again after the repository switch")
+	}
 }

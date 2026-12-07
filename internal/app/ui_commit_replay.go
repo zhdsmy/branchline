@@ -156,6 +156,7 @@ func (a *app) openReplayManyModal(hashes []string, kind string) {
 		cm.Parents = slices.Clone(cm.Parents)
 		many = append(many, cm)
 	}
+	st.replayOpen = true
 	st.replayKind = kind
 	st.replayExpectedHead = snap.Status.Head
 	st.replayExpectedBranch = snap.Status.Branch
@@ -187,26 +188,53 @@ func (a *app) replayModal(c *ui.Context) {
 	if !st.replayOpen {
 		return
 	}
+	many := len(st.replayMany) > 0
 	title := "Cherry-pick Commit"
 	confirm := "Confirm Cherry-pick"
 	if st.replayKind == "revert" {
 		title = "Revert Commit"
 		confirm = "Confirm Revert"
 	}
+	if many {
+		title = fmt.Sprintf("Cherry-pick %d Commits", len(st.replayMany))
+		if st.replayKind == "revert" {
+			title = fmt.Sprintf("Revert %d Commits", len(st.replayMany))
+		}
+	}
 
 	_, cancelled, confirmed := dialogFrame(c, p, "commit-replay-modal", &st.replayOpen, title, 460, func() {
-		ui.Field(c, "Commit:", func() {
-			ui.Text(c, st.replayTarget.Short()+" "+st.replayTarget.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-		})
-		if len(st.replayTarget.Parents) > 1 {
-			ui.Field(c, "Mainline parent:", func() {
-				ui.RadioGroup(c, func() {
-					for i := range st.replayTarget.Parents {
-						n := i + 1
-						ui.Radio(c, &st.replayMainline, n, fmt.Sprintf("Parent %d", n))
-					}
-				}).Label("Mainline parent")
+		if many {
+			// The commits list in the execution order the capture fixed:
+			// oldest first for a cherry-pick, newest first for a revert. A
+			// long selection caps the list in a scroll view instead of
+			// growing the dialog off the window. There is no mainline
+			// parent group: the menu never offers a merge commit here.
+			ui.Field(c, "Commits:", func() {
+				ui.Scroll(c.Key("replay-commit-list")).FillWidth().MaxHeight(160).Shrink(0).Children(func() {
+					ui.Column(c).Gap(4).FillWidth().Children(func() {
+						for _, cm := range st.replayMany {
+							ui.Row(c.Key("replay-row-" + cm.Hash)).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
+								ui.Text(c, cm.Short()).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+								ui.Text(c, cm.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+							})
+						}
+					})
+				})
 			})
+		} else {
+			ui.Field(c, "Commit:", func() {
+				ui.Text(c, st.replayTarget.Short()+" "+st.replayTarget.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
+			})
+			if len(st.replayTarget.Parents) > 1 {
+				ui.Field(c, "Mainline parent:", func() {
+					ui.RadioGroup(c, func() {
+						for i := range st.replayTarget.Parents {
+							n := i + 1
+							ui.Radio(c, &st.replayMainline, n, fmt.Sprintf("Parent %d", n))
+						}
+					}).Label("Mainline parent")
+				})
+			}
 		}
 		ui.Checkbox(c.Key("replay-commit-it"), &st.replayCommitIt, "Commit the changes")
 		if st.replayKind == "cherry-pick" {

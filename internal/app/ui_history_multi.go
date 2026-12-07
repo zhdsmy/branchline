@@ -60,7 +60,6 @@ func (st *multiRebaseUIState) clearMultiRebaseDraft() {
 	st.hashes = nil
 	st.subjects = nil
 	st.loading = false
-	st.loading = false
 	st.readErr = nil
 	st.message = ""
 	st.submitClicked = false
