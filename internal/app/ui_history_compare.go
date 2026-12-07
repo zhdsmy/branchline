@@ -180,27 +180,24 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	}
 
 	// Stash rows never join a multi-selection: compare, squash, drop and
-	// the replays only ever act on commits, so every stash key of a
-	// selection of two or more leaves it here, and what survives is a
-	// commit selection alone. One stash row chosen by itself keeps its key
-	// — and is exempted from the prune of rows the snapshot does not list
-	// — so the detail pane can show the stash. A stash key whose row the
-	// list no longer shows — hidden by the filter, or its entry gone —
-	// reads as one key too many and is pruned with the keys of dropped
-	// commits.
+	// the replays only ever act on commits, so a stash key survives only
+	// when it is the selection — one stash row chosen by itself — and the
+	// row is among those the list shows. Every other stash key is left for
+	// the prune below, which drops it with the keys of commits the
+	// snapshot no longer lists: a selection of two or more loses its stash
+	// rows and falls back to the commits alone, and a stash key whose row
+	// the filter hid or whose entry is gone leaves as well.
 	keepStash := ""
 	keys := make([]string, 0, hv.selection.Len())
+	var stashKeys []string
 	for k := range hv.selection.All() {
 		keys = append(keys, k)
-	}
-	if len(keys) >= 2 {
-		for _, k := range keys {
-			if rows.stashNames[k] {
-				hv.selection.Remove(k)
-			}
+		if rows.stashNames[k] {
+			stashKeys = append(stashKeys, k)
 		}
-	} else if len(keys) == 1 && rows.stashNames[keys[0]] {
-		keepStash = keys[0]
+	}
+	if len(keys) == 1 && len(stashKeys) == 1 {
+		keepStash = stashKeys[0]
 	}
 
 	rebuilt := deriveHistorySelectionKeeping(&hv.selCache, &hv.selection, snap.Commits, keepStash)
