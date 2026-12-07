@@ -65,8 +65,9 @@ func (a *app) readCommitBoxDefaults() {
 	fallbackHead := a.session.Snapshot().Status.Head
 	if !sessionRead(a.session, "commit-box-defaults", func(repo *git.Repo) (commitBoxDefaults, error) {
 		var out commitBoxDefaults
-		out.template, out.templateErr = repo.CommitTemplateText()
-		out.gpgSign = repo.CommitGPGSign()
+		box := repo.CommitBoxConfig()
+		out.template, out.templateErr = box.Template, box.TemplateErr
+		out.gpgSign = box.GPGSign
 		if rules, err := repo.TrackerRulesStrict(); err == nil {
 			out.cloneRules = rules
 		}
