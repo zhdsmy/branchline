@@ -152,6 +152,7 @@ var menuBarSpec = []struct {
 		{menuIDClone, "Clone…", "Shift+CmdOrCtrl+N"},
 		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
 		{menuIDAddSSHRepository, "Add SSH Repository…", ""},
+		{menuIDOpenRecent, "Open Recent", ""},
 		{menuIDScanRepositories, "Scan for Repositories…", ""},
 		{menuIDQuickLaunch, "Quick Launch…", "CmdOrCtrl+P"},
 	}},

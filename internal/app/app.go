@@ -98,17 +98,21 @@ type app struct {
 	dockMenuSink func(*mygo.Menu)
 	dockMenuRev  uint64
 
-	// menubarSink installs the rebuilt menu bar when the settings revision
-	// moves: in production it is mygo.App.SetMenu, assigned in Run once the
-	// app exists; tests substitute a recorder. nil means no rebuilds — the
-	// menu bar stays the one attached at startup — and the per-frame
-	// revision check skips entirely. menubarRev is the settings revision
-	// the installed bar was built at, advanced by one so the zero value
-	// can never match. menubarAppFn resolves the app the rebuilt bar's
-	// clicks act on, as the startup bar's getter does.
-	menubarSink  func(*mygo.Menu)
-	menubarRev   uint64
-	menubarAppFn func() *app
+	// menubarSink installs the rebuilt menu bar when either revision it
+	// reads moves — the settings for the Custom Commands submenu, the
+	// repository list for Open Recent: in production it is
+	// mygo.App.SetMenu, assigned in Run once the app exists; tests
+	// substitute a recorder. nil means no rebuilds — the menu bar stays
+	// the one attached at startup — and the per-frame revision check
+	// skips entirely. menubarRev and menubarReposRev are the settings
+	// and repository-list revisions the installed bar was built at, each
+	// advanced by one so the zero value can never match. menubarAppFn
+	// resolves the app the rebuilt bar's clicks act on, as the startup
+	// bar's getter does.
+	menubarSink     func(*mygo.Menu)
+	menubarRev      uint64
+	menubarReposRev uint64
+	menubarAppFn    func() *app
 
 	// secrets is the login keychain the GitHub token lives in. Nil turns the
 	// whole feature off: nothing is read or written, no credential is bound,
