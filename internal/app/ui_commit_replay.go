@@ -52,6 +52,7 @@ type commitReplayUIState struct {
 	replayExpectedHead   string
 	replayExpectedBranch string
 	replayTarget         git.Commit
+	replayMany           []git.Commit
 	replayCommitIt       bool
 	replayRecordOrigin   bool
 	replayMainline       int
@@ -84,6 +85,7 @@ func (st *commitReplayUIState) clearReplayDraft() {
 	st.replayExpectedHead = ""
 	st.replayExpectedBranch = ""
 	st.replayTarget = git.Commit{}
+	st.replayMany = nil
 	st.replayCommitIt = false
 	st.replayRecordOrigin = false
 	st.replayMainline = 0
@@ -126,6 +128,40 @@ func (a *app) openReplayModal(cm git.Commit, kind string) {
 	st.replayExpectedHead = snap.Status.Head
 	st.replayExpectedBranch = snap.Status.Branch
 	st.replayTarget = cm
+	st.replayMany = nil
+	st.replayCommitIt = true
+	st.replayRecordOrigin = false
+	st.replayMainline = 1
+}
+
+// openReplayManyModal captures the multi-commit selection for the Cherry-pick
+// or Revert dialog in the execution order the caller computed: oldest first
+// for a cherry-pick, newest first for a revert. Everything is captured now,
+// on the UI thread — the commits cloned out of the snapshot rows, the HEAD
+// hash and the branch the replay must still find when it runs — because the
+// background guard refuses the write when the repository moved since.
+func (a *app) openReplayManyModal(hashes []string, kind string) {
+	st := commitReplayUI(a)
+	snap := a.session.Snapshot()
+	byHash := make(map[string]git.Commit, len(snap.Commits))
+	for _, cm := range snap.Commits {
+		byHash[cm.Hash] = cm
+	}
+	many := make([]git.Commit, 0, len(hashes))
+	for _, h := range hashes {
+		cm, ok := byHash[h]
+		if !ok {
+			return
+		}
+		cm.Parents = slices.Clone(cm.Parents)
+		many = append(many, cm)
+	}
+	st.replayOpen = true
+	st.replayKind = kind
+	st.replayExpectedHead = snap.Status.Head
+	st.replayExpectedBranch = snap.Status.Branch
+	st.replayTarget = git.Commit{}
+	st.replayMany = many
 	st.replayCommitIt = true
 	st.replayRecordOrigin = false
 	st.replayMainline = 1
@@ -152,26 +188,53 @@ func (a *app) replayModal(c *ui.Context) {
 	if !st.replayOpen {
 		return
 	}
+	many := len(st.replayMany) > 0
 	title := "Cherry-pick Commit"
 	confirm := "Confirm Cherry-pick"
 	if st.replayKind == "revert" {
 		title = "Revert Commit"
 		confirm = "Confirm Revert"
 	}
+	if many {
+		title = fmt.Sprintf("Cherry-pick %d Commits", len(st.replayMany))
+		if st.replayKind == "revert" {
+			title = fmt.Sprintf("Revert %d Commits", len(st.replayMany))
+		}
+	}
 
 	_, cancelled, confirmed := dialogFrame(c, p, "commit-replay-modal", &st.replayOpen, title, 460, func() {
-		ui.Field(c, "Commit:", func() {
-			ui.Text(c, st.replayTarget.Short()+" "+st.replayTarget.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
-		})
-		if len(st.replayTarget.Parents) > 1 {
-			ui.Field(c, "Mainline parent:", func() {
-				ui.RadioGroup(c, func() {
-					for i := range st.replayTarget.Parents {
-						n := i + 1
-						ui.Radio(c, &st.replayMainline, n, fmt.Sprintf("Parent %d", n))
-					}
-				}).Label("Mainline parent")
+		if many {
+			// The commits list in the execution order the capture fixed:
+			// oldest first for a cherry-pick, newest first for a revert. A
+			// long selection caps the list in a scroll view instead of
+			// growing the dialog off the window. There is no mainline
+			// parent group: the menu never offers a merge commit here.
+			ui.Field(c, "Commits:", func() {
+				ui.Scroll(c.Key("replay-commit-list")).FillWidth().MaxHeight(160).Shrink(0).Children(func() {
+					ui.Column(c).Gap(4).FillWidth().Children(func() {
+						for _, cm := range st.replayMany {
+							ui.Row(c.Key("replay-row-" + cm.Hash)).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
+								ui.Text(c, cm.Short()).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+								ui.Text(c, cm.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+							})
+						}
+					})
+				})
 			})
+		} else {
+			ui.Field(c, "Commit:", func() {
+				ui.Text(c, st.replayTarget.Short()+" "+st.replayTarget.Subject).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
+			})
+			if len(st.replayTarget.Parents) > 1 {
+				ui.Field(c, "Mainline parent:", func() {
+					ui.RadioGroup(c, func() {
+						for i := range st.replayTarget.Parents {
+							n := i + 1
+							ui.Radio(c, &st.replayMainline, n, fmt.Sprintf("Parent %d", n))
+						}
+					}).Label("Mainline parent")
+				})
+			}
 		}
 		ui.Checkbox(c.Key("replay-commit-it"), &st.replayCommitIt, "Commit the changes")
 		if st.replayKind == "cherry-pick" {
@@ -218,6 +281,10 @@ func (a *app) submitReplay() {
 		opts.Mainline = st.replayMainline
 	}
 	target := st.replayTarget.Hash
+	var many []string
+	for _, cm := range st.replayMany {
+		many = append(many, cm.Hash)
+	}
 	expectedHead := st.replayExpectedHead
 	expectedBranch := st.replayExpectedBranch
 	a.closeReplayModal()
@@ -226,6 +293,9 @@ func (a *app) submitReplay() {
 		label = "Reverting"
 	}
 	a.session.do(label, func(repo *git.Repo) error {
+		if len(many) > 0 {
+			return replayManyWithGuard(repo, kind, expectedHead, expectedBranch, many, opts)
+		}
 		return replayWithGuard(repo, kind, expectedHead, expectedBranch, target, opts)
 	})
 }
@@ -244,6 +314,42 @@ func hasTrackedLocalChanges(st git.Status) bool {
 	return false
 }
 
+// replayPreflight re-validates the repository against what the replay dialog
+// captured, for a single commit and a multi-commit selection alike: the
+// status must still be readable, no merge, rebase, cherry-pick or revert may
+// be in progress, HEAD and the branch must still be exactly where the dialog
+// saw them, and the index and working tree must carry no uncommitted tracked
+// changes. Any check failing returns the error before any commit is probed
+// or replayed — a cherry-pick or revert over local changes would either
+// overwrite them or leave a half-applied state the user never asked for.
+func replayPreflight(repo *git.Repo, kind, expectedHead, expectedBranch string) error {
+	st, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("cannot %s: reading the repository state failed: %w", kind, err)
+	}
+	if st.State != "" {
+		return fmt.Errorf("cannot %s: a %s is in progress; finish or abort it first", kind, st.State)
+	}
+	if st.Head != expectedHead || st.Branch != expectedBranch {
+		return fmt.Errorf("cannot %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
+	}
+	if hasTrackedLocalChanges(st) {
+		return fmt.Errorf("cannot %s with uncommitted local changes; commit or stash them first", kind)
+	}
+	return nil
+}
+
+// replayTargetExists refuses the replay when the target commit the dialog
+// captured no longer resolves, exactly as the preflight refuses a moved
+// repository: replaying a selection the user never confirmed against would
+// apply commits they never chose.
+func replayTargetExists(repo *git.Repo, kind, targetHash string) error {
+	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
+		return fmt.Errorf("cannot %s: the target commit %s no longer exists: %w", kind, targetHash, err)
+	}
+	return nil
+}
+
 // replayWithGuard re-validates the repository against what the replay dialog
 // captured before it applies a commit: the status must still be readable, no
 // merge, rebase, cherry-pick or revert may be in progress, HEAD and the
@@ -260,21 +366,11 @@ func replayWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch, targetH
 	if targetHash == "" {
 		return fmt.Errorf("cannot %s: no target commit", kind)
 	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot %s: reading the repository state failed: %w", kind, err)
+	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
+		return err
 	}
-	if st.State != "" {
-		return fmt.Errorf("cannot %s: a %s is in progress; finish or abort it first", kind, st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
-	}
-	if hasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot %s with uncommitted local changes; commit or stash them first", kind)
-	}
-	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
-		return fmt.Errorf("cannot %s: the target commit %s no longer exists: %w", kind, targetHash, err)
+	if err := replayTargetExists(repo, kind, targetHash); err != nil {
+		return err
 	}
 	if kind == "revert" {
 		return repo.RevertWith(targetHash, opts)
@@ -506,4 +602,35 @@ func recoverOperationWithGuard(repo *git.Repo, action string, captured operation
 		return repo.Skip(captured.state)
 	}
 	return repo.Abort(captured.state)
+}
+
+// replayManyWithGuard re-validates the repository against what the
+// multi-commit replay dialog captured before it replays the selection, in
+// the same order the single-commit guard checks: the shared preflight of the
+// repository state first, then every target commit — all of them, because a
+// selection missing any one is not the selection the user confirmed, and a
+// partial replay of the ones before it would be a write the user never asked
+// for. Only then does the replay run, in the order the caller captured:
+// oldest first for a cherry-pick, newest first for a revert. Any check
+// failing returns the error without touching the working tree, the index or
+// HEAD.
+func replayManyWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch string, hashes []string, opts git.ReplayOptions) error {
+	if kind != "cherry-pick" && kind != "revert" {
+		return fmt.Errorf("unknown replay kind %q", kind)
+	}
+	if len(hashes) == 0 {
+		return fmt.Errorf("cannot %s: no target commit", kind)
+	}
+	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if err := replayTargetExists(repo, kind, h); err != nil {
+			return err
+		}
+	}
+	if kind == "revert" {
+		return repo.RevertMany(hashes, opts)
+	}
+	return repo.CherryPickMany(hashes, opts)
 }
