@@ -83,11 +83,24 @@ func TestOpenRecentMatchesDockMenu(t *testing.T) {
 	if suffixed != 2 {
 		t.Fatalf("the fixture's dock menu holds %d location-suffixed labels, want the two same-name entries — the comparison would not exercise the disambiguation: %v", suffixed, dockLabels)
 	}
+	// The pinned content, beyond the menu-to-menu comparison: the scanned-in
+	// repository that was never opened lists in neither menu — a comparison
+	// of two lists built by one shared function cannot see its inclusion.
+	for _, l := range dockLabels {
+		if l == "scan-never" {
+			t.Fatalf("the never-opened scanned repository is in the dock menu: %v", dockLabels)
+		}
+	}
 
 	bar := appMenuBar(func() *app { return h.app })
 	submenuLabels := openRecentLabels(t, bar)
 	if !equalStrings(submenuLabels, dockLabels) {
 		t.Fatalf("Open Recent labels = %v, want exactly the dock menu's %v", submenuLabels, dockLabels)
+	}
+	for _, l := range submenuLabels {
+		if l == "scan-never" {
+			t.Fatalf("the never-opened scanned repository is in the Open Recent submenu: %v", submenuLabels)
+		}
 	}
 }
 
@@ -534,5 +547,28 @@ func TestOpenRecentMenuRebuildsOnRepoRev(t *testing.T) {
 	}
 	if rec.calls != 3 {
 		t.Fatalf("quiet frames after the settings write rebuilt the menu bar: sink calls = %d, want unchanged 3", rec.calls)
+	}
+}
+
+// A repository scanned in but never opened lists in neither menu: the skip
+// is part of the shared list, not a side effect of the cap. The fixture is
+// small enough that the entry would show inside the cap if the skip were
+// missing.
+func TestOpenRecentSkipsNeverOpened(t *testing.T) {
+	h := newTestApp(t)
+	seedDockRepo(t, h, store.Repo{Kind: store.Local, Path: filepath.Join(t.TempDir(), "skip-opened"), Name: "skip-opened"})
+	if _, err := h.store.AddRepos([]store.Repo{{Kind: store.Local, Path: filepath.Join(t.TempDir(), "skip-scan"), Name: "skip-scan"}}); err != nil {
+		t.Fatalf("seed scanned repository: %v", err)
+	}
+
+	bar := appMenuBar(func() *app { return h.app })
+	labels := openRecentLabels(t, bar)
+	if !equalStrings(labels, []string{"skip-opened"}) {
+		t.Fatalf("Open Recent labels = %v, want exactly [skip-opened] — the scanned-in repository must not list", labels)
+	}
+	for _, l := range labels {
+		if l == "skip-scan" {
+			t.Fatalf("the never-opened scanned repository is in the Open Recent submenu: %v", labels)
+		}
 	}
 }
