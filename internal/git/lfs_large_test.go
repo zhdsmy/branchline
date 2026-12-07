@@ -251,14 +251,32 @@ func TestStagedLargeFilesTypechange(t *testing.T) {
 }
 
 // A staged submodule — the gitlink, mode 160000 — is no blob of this
-// repository: it never sizes into the listing whatever its content.
+// repository: it is filtered out before cat-file ever runs and never sizes
+// into the listing even if its hash resolves to an object over the threshold.
 func TestStagedLargeFilesSkipsSubmodules(t *testing.T) {
 	dir := newLargeFilesTestRepo(t)
-	largeFilesTestGit(t, dir, "update-index", "--add", "--cacheinfo", "160000,4b825dc642cb6eb9a060e54bf8d69288fbee4904,vendor/lib")
-	stageFile(t, dir, "data.bin", 5000)
+	writeLargeFile(t, dir, "tmp-obj.bin", 5000)
+	largeObj := largeFilesTestGit(t, dir, "hash-object", "-w", filepath.Join(dir, "tmp-obj.bin"))
+	if err := os.Remove(filepath.Join(dir, "tmp-obj.bin")); err != nil {
+		t.Fatal(err)
+	}
+	largeFilesTestGit(t, dir, "update-index", "--add", "--cacheinfo", "160000,"+largeObj+",vendor/lib")
 
-	r := New(&LocalExecutor{Dir: dir})
+	counting := &largeFilesCountingExecutor{real: &LocalExecutor{Dir: dir}}
+	r := New(counting)
 	got, err := r.StagedLargeFiles(largeFilesFixtureThreshold)
+	if err != nil {
+		t.Fatalf("StagedLargeFiles (gitlink only): %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("StagedLargeFiles with only a gitlink = %+v, want nothing", got)
+	}
+	if counting.diff != 1 || counting.cat != 0 {
+		t.Fatalf("gitlink-only scan ran diff=%d cat-file=%d, want 1 and 0", counting.diff, counting.cat)
+	}
+
+	stageFile(t, dir, "data.bin", 5000)
+	got, err = r.StagedLargeFiles(largeFilesFixtureThreshold)
 	if err != nil {
 		t.Fatalf("StagedLargeFiles: %v", err)
 	}
