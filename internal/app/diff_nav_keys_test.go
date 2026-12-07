@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -219,5 +220,183 @@ func TestDiffNavKeysEditorBindings(t *testing.T) {
 	tt.Frame()
 	if got, want := still.CursorPos().Line, still.New.LineCount()-1; got != want {
 		t.Fatalf("⇧⌘↓ moved the bare editor's caret to line %d, want the document's last line %d", got, want)
+	}
+}
+
+// The Changes page's diff answers ⌘↓ and ⌘↑ the same way the History
+// page's does: the navigation is the shared diff panel's, wherever it
+// renders.
+func TestDiffNavKeysChangesPage(t *testing.T) {
+	_, h := openNavRowsDiff(t, "diffnavkeys-changes", "rows.txt", 40, 10, 30)
+	requireDiffNavCounter(t, h, "– / 2")
+
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "1 / 2")
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "2 / 2")
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "2 / 2")
+	pressNavKey(h, ui.KeyUp)
+	requireDiffNavCounter(t, h, "1 / 2")
+}
+
+// Text input keeps ⌘↑ and ⌘↓ for its own caret: with the commit message
+// box focused and two lines typed, ⌘↑ moves the caret to the start of the
+// text — typing there prepends — and the diff on the page does not walk.
+func TestDiffNavKeysInCommitMessageInput(t *testing.T) {
+	_, h := openNavRowsDiff(t, "diffnavkeys-input", "rows.txt", 40, 10, 30)
+	requireDiffNavCounter(t, h, "– / 2")
+
+	mustClick(t, h, "Commit message")
+	h.ui.Type("first line")
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Type("second line")
+	h.ui.Frame()
+	if got, want := h.app.changesView.message, "first line\nsecond line"; got != want {
+		t.Fatalf("setup: commit message = %q, want %q", got, want)
+	}
+
+	h.ui.Key(ui.Cmd, ui.KeyUp)
+	h.ui.Frame()
+	requireDiffNavCounter(t, h, "– / 2")
+	// The caret answering ⌘↑ is what the key is for: typing lands at the
+	// start of the text now, not at the end where typing left it.
+	h.ui.Type("X")
+	h.ui.Frame()
+	if got, want := h.app.changesView.message, "Xfirst line\nsecond line"; got != want {
+		t.Fatalf("commit message after typing = %q, want %q: ⌘↑ did not reach the input's caret", got, want)
+	}
+
+	h.ui.Key(ui.Cmd, ui.KeyDown)
+	h.ui.Frame()
+	requireDiffNavCounter(t, h, "– / 2")
+}
+
+// While a dialog is open the navigation's window shortcuts wait behind it:
+// pressing ⌘↓ with the discard confirmation up moves nothing in the diff,
+// and closing the dialog hands the keys back. The modal hides the page
+// from the accessibility tree, counter included, so the diff's state
+// itself is the record of the keys doing nothing.
+func TestDiffNavKeysWhileDialogOpen(t *testing.T) {
+	_, h := openNavRowsDiff(t, "diffnavkeys-dialog", "rows.txt", 40, 10, 30)
+	requireDiffNavCounter(t, h, "– / 2")
+	st := h.app.changesView.diff.state
+	if st == nil {
+		t.Fatal("diff state missing")
+	}
+	requireUnmovedDiff := func() {
+		t.Helper()
+		if i, inside := st.CurrentHunk(); i != -1 || inside {
+			t.Fatalf("the diff moved behind the dialog: hunk (%d, inside %v), want untouched (-1, false)", i, inside)
+		}
+	}
+
+	mustClick(t, h, "Discard All")
+	h.ui.Frame()
+	if !h.ui.HasText("Discard changes?") {
+		t.Fatalf("the discard confirmation did not open; texts=%q", h.ui.Texts())
+	}
+
+	pressNavKey(h, ui.KeyDown)
+	requireUnmovedDiff()
+	pressNavKey(h, ui.KeyDown)
+	requireUnmovedDiff()
+
+	// Cancelling the dialog reopens the keys to the page behind it.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "1 / 2")
+}
+
+// A diff without changes of its own — the navigation does not render for
+// it — leaves ⌘↓ free to fall wherever it falls, and nothing visible
+// answers it: no count appears, and the page is exactly as before.
+func TestDiffNavKeysWithoutNavigation(t *testing.T) {
+	repo := newGitRepo(t, "diffnavkeys-nonav")
+	commitImageFile(t, repo, "logo.png", pngImageBytes(t, 32, 32, diffImgRed), "add logo")
+	writeImageFile(t, repo, "logo.png", pngImageBytes(t, 32, 32, diffImgBlue))
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Unstaged logo.png")
+	h.drain()
+	requireNoDiffNav(t, h)
+	textsBefore := h.ui.Texts()
+
+	pressNavKey(h, ui.KeyDown)
+	pressNavKey(h, ui.KeyUp)
+	requireNoDiffNav(t, h)
+	if got := h.ui.Texts(); !slices.Equal(got, textsBefore) {
+		t.Fatalf("the page changed with no navigation to answer the keys: before %q after %q", textsBefore, got)
+	}
+}
+
+// Only one diff panel ever renders in a frame — every page renders its own
+// in place of every other, the file inspector in place of its origin
+// page's split, and the inspector's modes share the one panel of the
+// inspector — so no two change navigations ever race for the keys. The pin
+// for it: with the inspector open over the page's diff, ⌘↓ walks the
+// inspector's diff, and the page's own diff state — kept, though unrendered
+// — does not move.
+func TestDiffNavKeysOnlyInspectorAnswers(t *testing.T) {
+	repo := newGitRepo(t, "diffnavkeys-inspector")
+	repo.CommitFile("rows.txt", navRowsContent(40, nil), "base rows")
+	edited := repo.CommitFile("rows.txt", navRowsContent(40, map[int]string{
+		10: "row 10 edited",
+		30: "row 30 edited",
+	}), "edit rows")
+	// The working tree's own edit of two other rows is the page's diff.
+	repo.WriteFile("rows.txt", navRowsContent(40, map[int]string{
+		10: "row 10 edited",
+		20: "row 20 edited again",
+		30: "row 30 edited",
+		35: "row 35 edited again",
+	}))
+
+	h := openChangesHarness(t, repo)
+
+	// The page's own diff: the unstaged edit of the rows file, walked once.
+	mustClick(t, h, "Unstaged rows.txt")
+	h.drain()
+	pageState := h.app.changesView.diff.state
+	if pageState == nil {
+		t.Fatal("the page's diff state missing")
+	}
+	requireDiffNavCounter(t, h, "– / 2")
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "1 / 2")
+	pageHunk, pageInside := pageState.CurrentHunk()
+
+	// The inspector opens over the page for the same file: its own diff of
+	// the file's history commit renders instead of the page's.
+	chooseFileMenuItem(t, h, "Unstaged rows.txt", "File History…")
+	h.drain()
+	st := h.app.fileInspectorUI()
+	if !st.open || st.originPage != pageChanges {
+		t.Fatalf("inspector did not open over the changes page: open=%v origin=%v", st.open, st.originPage)
+	}
+	inspectorState := h.app.fileInspectorUI().diff.state
+	if inspectorState == nil {
+		t.Fatal("the inspector's diff state missing")
+	}
+	if inspectorState == pageState {
+		t.Fatal("setup flaw: the inspector and the page share one diff state")
+	}
+	if len(inspectorState.Hunks()) == 0 {
+		t.Fatalf("the inspector's diff of commit %s has no changes", short7(edited))
+	}
+	requireDiffNavCounter(t, h, "– / 2")
+
+	// ⌘↓ walks the inspector's diff; the page's diff state does not move.
+	pressNavKey(h, ui.KeyDown)
+	requireDiffNavCounter(t, h, "1 / 2")
+	if i, inside := inspectorState.CurrentHunk(); i != 0 || !inside {
+		t.Fatalf("the inspector's diff hunk after ⌘↓ = (%d, inside %v), want inside the first change (0, true)", i, inside)
+	}
+	if i, inside := pageState.CurrentHunk(); i != pageHunk || inside != pageInside {
+		t.Fatalf("the page's diff moved behind the inspector: hunk (%d, inside %v) became (%d, inside %v)",
+			pageHunk, pageInside, i, inside)
 	}
 }
