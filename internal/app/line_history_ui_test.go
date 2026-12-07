@@ -745,8 +745,19 @@ func TestLineHistoryCloseCancelsRead(t *testing.T) {
 	ex.awaitEntered(t)
 
 	closeInspector(t, h)
-	// The cancellation reaches the blocked command: the worker returns and
-	// its completion drains without erroring or re-opening anything.
+	// The cancellation must end the blocked command's context immediately,
+	// without waiting for unblock to release it.
+	ex.mu.Lock()
+	firstCtx := ex.firstCtx
+	ex.mu.Unlock()
+	if firstCtx == nil {
+		t.Fatal("the blocker never saw the line-history command")
+	}
+	select {
+	case <-firstCtx.Done():
+	case <-time.After(queueTimeout):
+		t.Fatal("closing the inspector did not cancel the in-flight line-history command's context")
+	}
 	ex.unblock()
 	h.drain()
 	st := h.app.fileInspectorUI()
@@ -804,6 +815,19 @@ func TestLineHistoryRepoSwitchClosesAndCancels(t *testing.T) {
 		t.Fatalf("select lh-swap-b: %v", err)
 	}
 	h.ui.Frame()
+	// Switching repositories must cancel the old session's in-flight line
+	// history command before unblock releases it.
+	ex.mu.Lock()
+	firstCtx := ex.firstCtx
+	ex.mu.Unlock()
+	if firstCtx == nil {
+		t.Fatal("the blocker never saw the line-history command")
+	}
+	select {
+	case <-firstCtx.Done():
+	case <-time.After(queueTimeout):
+		t.Fatal("switching repositories did not cancel the in-flight line-history command's context")
+	}
 	ex.unblock()
 	h.drain()
 
