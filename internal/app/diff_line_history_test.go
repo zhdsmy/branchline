@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -279,6 +281,11 @@ func TestDiffLineHistoryEntryHoverOpens(t *testing.T) {
 	if st.originPage != pageHistory {
 		t.Fatalf("origin page = %d, want pageHistory", st.originPage)
 	}
+	for _, seg := range []string{"File History", "Blame", "Line History"} {
+		if _, ok := h.ui.AccessByRole(ui.RoleRadio, seg); !ok {
+			t.Fatalf("segment %q missing; texts=%q", seg, h.ui.Texts())
+		}
+	}
 	if seg, ok := h.ui.AccessByRole(ui.RoleRadio, "Line History"); !ok || !seg.Checked {
 		t.Fatalf("Line History segment = %+v (found %v), want checked", seg, ok)
 	}
@@ -328,19 +335,33 @@ func TestDiffLineHistoryEntrySelectionRange(t *testing.T) {
 	clickCommitRow(t, h, fx.c2, "revise demo")
 	h.drain()
 
-	// Two added lines selected on the new side: the button reads the
-	// selection's range, not the whole change's — the same numbers here,
-	// so the proof comes from the deletions below.
-	clickDiffLineGutter(t, h, ui.RoleInsertion, "line 05 v2a", false)
-	clickDiffLineGutter(t, h, ui.RoleInsertion, "line 05 v2b", true)
+	// Select context line 4 through the first added line (file lines 4–5) on
+	// the new side: the range differs from the change itself (5–6), proving
+	// an overlapping new-side selection overrides the hunk's own span.
+	node := diffAccessNode(t, h, ui.RoleText, "line 04", true)
+	h.ui.ClickAt(node.Bounds.X-3, node.Bounds.Y+node.Bounds.H/2)
+	h.ui.Frame()
+	clickDiffLineGutter(t, h, ui.RoleInsertion, "line 05 v2a", true)
 	hoverDiffLine(t, h, ui.RoleInsertion, "line 05 v2a", true)
-	info := lineHistoryButton(t, h, "Show History of Lines 5–6")
+	info := lineHistoryButton(t, h, "Show History of Lines 4–5")
 	if info.Disabled {
 		t.Fatal("history entry disabled over an overlapping new-side selection")
 	}
-	mustClick(t, h, "Show History of Lines 5–6")
+
+	// Hovering a separate change that does not overlap the 4–5 selection
+	// falls back to that change's own range (file line 38) rather than
+	// acting on the unrelated selection.
+	hoverDiffLine(t, h, ui.RoleInsertion, "line 40 v2", true)
+	if other := lineHistoryButton(t, h, "Show History of Line 38"); other.Disabled {
+		t.Fatal("history entry disabled over a non-overlapping change")
+	}
+
+	// Returning to the overlapped change restores the 4–5 selection range
+	// and opens its line history.
+	hoverDiffLine(t, h, ui.RoleInsertion, "line 05 v2a", true)
+	mustClick(t, h, "Show History of Lines 4–5")
 	h.drain()
-	assertLineHistoryState(t, h, repo, "demo.txt", fx.c2, 5, 6)
+	assertLineHistoryState(t, h, repo, "demo.txt", fx.c2, 4, 5)
 
 	closeInspector(t, h)
 	h.ui.Frame()
@@ -512,8 +533,18 @@ func TestDiffLineHistoryEntryFromInspectorFileHistory(t *testing.T) {
 	h.drain()
 
 	assertLineHistoryState(t, h, repo, "renamed.txt", fx.c3, 9, 9)
-	if after := diffLHCount(rec); after.lreads-before.lreads != 1 {
+	if st.histCommits != nil {
+		t.Fatalf("reopening into Line History left %d File History commits behind", len(st.histCommits))
+	}
+	after := diffLHCount(rec)
+	if after.lreads-before.lreads != 1 {
 		t.Fatalf("git log -L invocations = %d, want exactly 1", after.lreads-before.lreads)
+	}
+	if after.logs-before.logs != 0 {
+		t.Fatalf("git log invocations = %d, want none", after.logs-before.logs)
+	}
+	if after.blames-before.blames != 0 {
+		t.Fatalf("git blame invocations = %d, want none", after.blames-before.blames)
 	}
 
 	// Switching to Blame reads the same revision: the file at the commit
@@ -530,6 +561,41 @@ func TestDiffLineHistoryEntryFromInspectorFileHistory(t *testing.T) {
 	}
 	if len(st.blameLines) == 0 || st.blameErr != nil {
 		t.Fatalf("blame at the entry's revision: lines=%d err=%v", len(st.blameLines), st.blameErr)
+	}
+
+	// Switch back to File History and click the pure deletion in the rename
+	// commit: both path (demo.txt) and revision (c2) change from the
+	// inspector's previous (renamed.txt, c3), proving the reopen updates the
+	// inspector's path and blame revision rather than keeping stale ones.
+	if err := h.ui.Click("File History"); err != nil {
+		t.Fatalf("click File History segment: %v", err)
+	}
+	h.drain()
+	hoverDiffLine(t, h, ui.RoleText, "line 34", true)
+	info = lineHistoryButton(t, h, "Show History of Line 31")
+	if info.Disabled {
+		t.Fatal("history entry disabled over pure deletion in inspector File History diff")
+	}
+	before = diffLHCount(rec)
+	mustClick(t, h, "Show History of Line 31")
+	h.drain()
+	assertLineHistoryState(t, h, repo, "demo.txt", fx.c2, 31, 31)
+	if st.histCommits != nil {
+		t.Fatalf("reopening on old side left %d File History commits behind", len(st.histCommits))
+	}
+	after = diffLHCount(rec)
+	if after.lreads-before.lreads != 1 || after.logs-before.logs != 0 || after.blames-before.blames != 0 {
+		t.Fatalf("reopen on old side invocations = %+v (before %+v), want 1 log -L and 0 log/blame", after, before)
+	}
+	if err := h.ui.Click("Blame"); err != nil {
+		t.Fatalf("click Blame segment after old-side reopen: %v", err)
+	}
+	h.drain()
+	if st.mode != inspectorModeBlame || st.path != "demo.txt" || st.blameRev != fx.c2 {
+		t.Fatalf("after Blame click: mode=%d path=%q rev=%q, want blame demo.txt@%q", st.mode, st.path, st.blameRev, fx.c2)
+	}
+	if len(st.blameLines) == 0 || st.blameErr != nil {
+		t.Fatalf("blame at reopened old revision: lines=%d err=%v", len(st.blameLines), st.blameErr)
 	}
 }
 
@@ -623,6 +689,73 @@ func TestDiffLineHistoryEntryAbsentElsewhere(t *testing.T) {
 		h.ui.Frame()
 		assertNoLineHistoryButton(t, h, "the binary diff")
 	})
+
+	t.Run("mode change with edits", func(t *testing.T) {
+		repo := newGitRepo(t, "lh-absent-mode")
+		repo.CommitFile("script.sh", "echo one\necho two\n", "add script")
+		repo.WriteFile("script.sh", "echo one\necho two updated\n")
+		repo.Git("add", "--chmod=+x", "--", "script.sh")
+		repo.Git("commit", "-m", "chmod and edit")
+		hash := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+		h, _ := openRecordingHistoryHarness(t, repo)
+		clickCommitRow(t, h, hash, "chmod and edit")
+		h.drain()
+		if h.app.historyView.diff.state == nil {
+			t.Fatal("fixture: mode-change-with-edits diff did not render a text diff state")
+		}
+		hoverDiffLine(t, h, ui.RoleInsertion, "echo two updated", true)
+		assertNoLineHistoryButton(t, h, "the mode-change commit diff")
+	})
+
+	t.Run("symlink change", func(t *testing.T) {
+		repo := newGitRepo(t, "lh-absent-link")
+		repo.CommitFile("base.txt", "base\n", "initial")
+		link := filepath.Join(repo.Path(), "link1")
+		if err := os.Symlink("base.txt", link); err != nil {
+			t.Fatal(err)
+		}
+		repo.Git("add", "--", "link1")
+		repo.Git("commit", "-m", "add symlink")
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("other-target", link); err != nil {
+			t.Fatal(err)
+		}
+		repo.Git("add", "--", "link1")
+		repo.Git("commit", "-m", "retarget symlink")
+		hash := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+		h, _ := openRecordingHistoryHarness(t, repo)
+		clickCommitRow(t, h, hash, "retarget symlink")
+		h.drain()
+		if h.app.historyView.diff.state == nil {
+			t.Fatal("fixture: symlink diff did not render a diff state")
+		}
+		hoverDiffLine(t, h, ui.RoleInsertion, "other-target", true)
+		assertNoLineHistoryButton(t, h, "the symlink commit diff")
+	})
+
+	t.Run("submodule change", func(t *testing.T) {
+		repo := newGitRepo(t, "lh-absent-sub")
+		c1 := repo.CommitFile("base.txt", "one\n", "first")
+		c2 := repo.CommitFile("base.txt", "two\n", "second")
+		repo.Git("update-index", "--add", "--cacheinfo", "160000,"+c1+",sub")
+		repo.Git("commit", "-m", "add sub")
+		repo.Git("update-index", "--cacheinfo", "160000,"+c2+",sub")
+		repo.Git("commit", "-m", "move sub")
+		hash := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+		h, _ := openRecordingHistoryHarness(t, repo)
+		clickCommitRow(t, h, hash, "move sub")
+		h.drain()
+		if h.app.historyView.diff.state == nil {
+			t.Fatal("fixture: submodule diff did not render a diff state")
+		}
+		hoverDiffLine(t, h, ui.RoleInsertion, "Subproject commit "+c2, true)
+		assertNoLineHistoryButton(t, h, "the submodule commit diff")
+	})
 }
 
 // A fresh diff replaces the viewer wholesale: lines selected in one
@@ -669,4 +802,28 @@ func TestDiffLineHistoryEntryRootCommit(t *testing.T) {
 	mustClick(t, h, "Show History of Lines 1–45")
 	h.drain()
 	assertLineHistoryState(t, h, repo, "demo.txt", fx.c1, 1, 45)
+}
+
+// Steady frames on a commit diff must not allocate per frame to wire the line
+// history action bar: once the panel caches its renderer closure, repeated
+// syncLineActions calls do zero heap allocations.
+func TestDiffLineHistoryEntrySyncAllocatesNothing(t *testing.T) {
+	repo, fx := lineHistoryDiffFixture(t, "lh-entry-sync-alloc")
+	h, _ := openRecordingHistoryHarness(t, repo)
+
+	clickCommitRow(t, h, fx.c2, "revise demo")
+	h.drain()
+
+	d := &h.app.historyView.diff
+	if d.state == nil || !diffLineHistoryEntryEligible(d) {
+		t.Fatal("fixture: commit diff is not eligible for line history actions")
+	}
+	// Warm the panel's cached renderer once, as the first rendered frame does.
+	d.syncLineActions(h.app.session, "history-diff", h.app.pal)
+	allocs := testing.AllocsPerRun(100, func() {
+		d.syncLineActions(h.app.session, "history-diff", h.app.pal)
+	})
+	if allocs != 0 {
+		t.Fatalf("syncLineActions allocates %.1f per frame on a commit diff, want 0", allocs)
+	}
 }

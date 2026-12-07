@@ -260,6 +260,12 @@ type diffPanel struct {
 	// remade. The hook carries the page it was built for, so installing
 	// it costs one closure per panel rather than an allocation a frame.
 	lineHistoryHook func(path, rev string, start, end int)
+	// historyActionText and historyActionRender back the commit-diff line
+	// history action bar without allocating a new closure or escaping the
+	// palette struct on every frame. syncLineActions refreshes the color
+	// from the frame's palette and initializes the closure once per panel.
+	historyActionText   ui.Color
+	historyActionRender func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions)
 }
 
 func (d *diffPanel) limit() int {

@@ -138,8 +138,12 @@ func (d *diffPanel) syncLineActions(s *repoSession, scope string, p palette) {
 		st.LineSelection = true
 		st.OnLineSelection = nil
 	case diffLineHistoryEntryEligible(d):
+		d.historyActionText = p.text
+		if d.historyActionRender == nil {
+			d.historyActionRender = d.renderHistoryLineActions()
+		}
 		st.HunkActions = true
-		st.RenderHunkActions = d.renderHistoryLineActions(p)
+		st.RenderHunkActions = d.historyActionRender
 		st.LineSelection = true
 		st.OnLineSelection = nil
 	default:
@@ -249,13 +253,14 @@ func (d *diffPanel) diffHistoryTarget(hk editor.DiffHunk) diffHistoryTarget {
 // frame, so it only compares and maps ranges; nothing of git runs before
 // the button is clicked, and the click captures its target before opening
 // the inspector, which may close the panel rendering it.
-func (d *diffPanel) renderHistoryLineActions(p palette) func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+func (d *diffPanel) renderHistoryLineActions() func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 	return func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 		target := d.diffHistoryTarget(a.Hunk)
 		if !target.ok {
 			return
 		}
 		hook := d.lineHistoryHook
+		textColor := d.historyActionText
 		label := lineHistoryItemLabel(target.start, target.end)
 		t := c.Theme()
 		bar.Row().Gap(t.Space(1))
@@ -268,7 +273,7 @@ func (d *diffPanel) renderHistoryLineActions(p palette) func(c *ui.Context, bar 
 				Border(1, t.Border).
 				Label(label)
 			btn.Children(func() {
-				ui.Text(c, label).FontSize(max(11, t.FontSize-2)).TextColor(p.text)
+				ui.Text(c, label).FontSize(max(11, t.FontSize-2)).TextColor(textColor)
 			})
 			if btn.Disabled(!target.contiguous).Clicked() {
 				hook(target.path, target.rev, target.start, target.end)
