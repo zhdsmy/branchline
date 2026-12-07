@@ -289,8 +289,9 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 			}
 			// Space acts on the row the selection rests on: a folder row
 			// activates as its click does, a file row previews as its Quick
-			// Look menu entry does. The keyboard focus never leaves the list
-			// for a row here, so the key always arrives.
+			// Look menu entry does. Focus rests on the list for file rows or
+			// on a folder button inside it, so the list stays in the focus
+			// chain and its non-yielding shortcut always receives Space.
 			if resolve != nil && fileList.Shortcut(c, 0, ui.KeySpace) && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
 				if row := cache.rows[tv.treeRowSel]; row.folder {
 					a.activateHistoryTreeFolder(tv, row)

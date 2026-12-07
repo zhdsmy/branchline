@@ -612,9 +612,10 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 			}
 			// Space acts on the row the selection rests on: a folder row
 			// activates as its click does, a file row previews its version
-			// at the commit exactly as its Quick Look menu entry does. The
-			// keyboard focus never leaves the list for a file row — the
-			// rows only draw — so the key always arrives here.
+			// at the commit exactly as its Quick Look menu entry does. Focus
+			// rests on the list for file rows or on a folder button inside
+			// it, so the list stays in the focus chain and its non-yielding
+			// shortcut always receives Space.
 			if st.treeList.Shortcut(c, 0, ui.KeySpace) && st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
 				if row := cache.rows[st.treeRowSel]; row.folder {
 					a.activateHistoryAllFilesFolder(row)
@@ -885,8 +886,8 @@ func (a *app) historyAllFilesFileMenu(m *ui.Menu, entry git.TreeEntry) {
 	rev := hv.sel
 	path := entry.Path
 	submodule := entry.Mode == "160000"
-	_, startOpen := historyAllFilesOpenTarget(a, entry)
-	a.openFileMenuItems(m, submodule, startOpen)
+	openDisabled, startOpen := historyAllFilesOpenTarget(a, entry)
+	a.openFileMenuItems(m, openDisabled, startOpen)
 	if m.Item("File History…").ID("file-history").Disabled(submodule).Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
 	}

@@ -33,11 +33,24 @@ func pressSpaceQuickLook(t *testing.T, h *testHarness, rowLabel string) {
 	h.drain()
 }
 
-// Space on a file row of the History detail's flat list previews exactly the
-// version the commit holds for the file — the same pipeline the row's Quick
-// Look menu entry runs.
-func TestSpaceQuickLookHistoryFlatRow(t *testing.T) {
-	repo, _, second := openFileHistoryFixture(t, "sql-history-flat")
+// Space in the History detail flat list previews the selected row's committed
+// version — matching the Quick Look menu entry byte for byte and falling back
+// to the first parent for deleted files — while leaving the commit list, the
+// sidebar filter, commit search, and open dialogs untouched.
+func TestSpaceQuickLookHistoryFlatAndMenuParity(t *testing.T) {
+	repo := newGitRepo(t, "sql-history-flat")
+	repo.WriteFile("doomed.txt", "last words\n")
+	repo.WriteFile("file.txt", "v1 line\n")
+	repo.Git("add", "doomed.txt", "file.txt")
+	repo.Git("commit", "-m", "first seed")
+	first := headOf(t, repo)
+
+	repo.Git("rm", "-q", "doomed.txt")
+	repo.WriteFile("file.txt", "v1 line\nv2 line\n")
+	repo.WriteFile("other.txt", "other line\n")
+	repo.Git("add", "file.txt", "other.txt")
+	repo.Git("commit", "-m", "second grow")
+	second := headOf(t, repo)
 
 	h := newTestApp(t)
 	capture, snapParent := installOpenFileSeams(t, h)
@@ -45,46 +58,105 @@ func TestSpaceQuickLookHistoryFlatRow(t *testing.T) {
 	clickCommitRow(t, h, second, "second grow")
 	h.drain()
 
+	if len(h.app.historyView.files) != 3 || h.app.historyView.files[0].Path != "doomed.txt" || h.app.historyView.files[1].Path != "file.txt" || h.app.historyView.files[2].Path != "other.txt" {
+		t.Fatalf("fixture: files = %+v, want doomed.txt, file.txt, other.txt", h.app.historyView.files)
+	}
+
+	// Commit list holds focus right after clicking the commit row: Space
+	// must stay silent rather than previewing the detail pane's file.
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+	assertNoOpens(t, capture)
+	assertNoOpenToast(t, h, "doomed.txt")
+
+	// Menu Quick Look and Space on the same file row run the same pipeline
+	// and write byte-identical snapshots of the commit's version.
+	chooseFileMenuItem(t, h, fileRowLabel("file.txt"), "Quick Look")
+	h.drain()
 	pressSpaceQuickLook(t, h, fileRowLabel("file.txt"))
 
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, second, "file.txt", "space preview")
-	assertNoOpenExtras(t, capture, "preview")
-}
+	previewed := capture.previewedPaths()
+	if len(previewed) != 2 {
+		t.Fatalf("previews = %q, want menu and keyboard previews", previewed)
+	}
+	if previewed[0] == previewed[1] {
+		t.Fatalf("both previews landed in the same snapshot %q, want one per preview", previewed[0])
+	}
+	assertSnapshotCopy(t, previewed[:1], snapParent, repo, second, "file.txt", "menu preview")
+	assertSnapshotCopy(t, previewed[1:2], snapParent, repo, second, "file.txt", "space preview")
 
-// Space on the row of a file the shown commit deleted previews the version
-// of the commit's first parent — the last version that exists — exactly as
-// the menu entry does.
-func TestSpaceQuickLookHistoryDeletedRowReadsParent(t *testing.T) {
-	repo := newGitRepo(t, "sql-history-deleted")
-	repo.CommitFile("doomed.txt", "last words\n", "create doomed")
-	repo.Git("rm", "-q", "doomed.txt")
-	repo.Git("commit", "-m", "remove doomed")
-	head := headOf(t, repo)
-	parent := strings.TrimSpace(repo.Git("rev-parse", head+"^"))
+	// Only the focused list answers arrow navigation: Down moving the
+	// selection from file.txt (1) to other.txt (2) proves focus rests on
+	// the virtual list itself rather than on its bare rows.
+	if h.app.historyView.fileSel != 1 {
+		t.Fatalf("fileSel = %d after clicking file.txt, want 1", h.app.historyView.fileSel)
+	}
+	h.ui.Key(0, ui.KeyDown)
+	h.ui.Frame()
+	if h.app.historyView.fileSel != 2 {
+		t.Fatalf("fileSel = %d after Down, want 2 — the file list did not hold focus", h.app.historyView.fileSel)
+	}
 
-	h := newTestApp(t)
-	capture, snapParent := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, head, "remove doomed")
-	h.drain()
-
+	// Deleted file in the commit falls back to the first parent's version.
 	pressSpaceQuickLook(t, h, fileRowLabel("doomed.txt"))
-
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, parent, "doomed.txt", "space preview")
+	previewed = capture.previewedPaths()
+	if len(previewed) != 3 {
+		t.Fatalf("previews after deleted row = %q, want 3", previewed)
+	}
+	assertSnapshotCopy(t, previewed[2:3], snapParent, repo, first, "doomed.txt", "deleted row preview")
 	assertNoOpenExtras(t, capture, "preview")
+
+	// A modal dialog opened while the file list holds focus swallows Space.
+	mustClick(t, h, "New Branch")
+	h.ui.Frame()
+	if !h.ui.HasText("New Branch") {
+		t.Fatalf("New Branch dialog did not open; texts=%q", h.ui.Texts())
+	}
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	h.drain()
+	if got := len(capture.previewedPaths()); got != 3 {
+		t.Fatalf("previews while New Branch dialog open = %d, want 3", got)
+	}
+	h.ui.Key(0, ui.KeyEscape)
+	h.ui.Frame()
+
+	// Text inputs mounted alongside the file list (sidebar filter) and the
+	// History commit search box still type spaces and never trigger preview.
+	mustClick(t, h, "Filter Sidebar")
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	h.drain()
+	if got := h.app.refsView.sidebarFilter; got != " " {
+		t.Fatalf("sidebar filter = %q after typing space, want %q", got, " ")
+	}
+	if got := len(capture.previewedPaths()); got != 3 {
+		t.Fatalf("previews while typing in sidebar filter = %d, want 3", got)
+	}
+
+	openSearchView(t, h)
+	mustClick(t, h, "Search query")
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	h.drain()
+	if got := h.app.searchUI().query; got != " " {
+		t.Fatalf("search query = %q after typing space, want %q", got, " ")
+	}
+	if got := len(capture.previewedPaths()); got != 3 {
+		t.Fatalf("previews while typing in History search = %d, want 3", got)
+	}
 }
 
-// Space on a file row of the History detail's tree list previews the same
-// committed version as the flat list does.
-func TestSpaceQuickLookHistoryTreeRow(t *testing.T) {
-	repo := newGitRepo(t, "sql-history-tree")
-	repo.CommitFile("dir/sub.txt", "nested v1\n", "seed nested")
-	second := repo.CommitFile("dir/sub.txt", "nested v1\nnested v2\n", "grow nested")
-
+// Space in the History detail tree previews a selected file row at the shown
+// commit and keeps expanding and collapsing a selected folder row without
+// opening anything.
+func TestSpaceQuickLookHistoryTreeFileAndFolder(t *testing.T) {
+	repo, one, _ := historyTreeFixture(t, "sql-history-tree")
 	h := newTestApp(t)
 	capture, snapParent := installOpenFileSeams(t, h)
 	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, second, "grow nested")
+	clickCommitRow(t, h, one, "tree commit one")
 	h.drain()
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
@@ -92,26 +164,12 @@ func TestSpaceQuickLookHistoryTreeRow(t *testing.T) {
 		t.Fatal("clicking Show as Tree did not switch the view state")
 	}
 
-	pressSpaceQuickLook(t, h, fileRowLabel("dir/sub.txt"))
-
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, second, "dir/sub.txt", "space preview")
+	alpha := "chain/deep/down/alpha.txt"
+	pressSpaceQuickLook(t, h, fileRowLabel(alpha))
+	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, one, alpha, "tree file preview")
 	assertNoOpenExtras(t, capture, "preview")
-}
-
-// Space on a folder row of the History detail's tree still expands and
-// collapses the folder, never opening anything.
-func TestSpaceQuickLookHistoryTreeFolderToggles(t *testing.T) {
-	repo, one, _ := historyTreeFixture(t, "sql-history-folder")
-	h := newTestApp(t)
-	capture, _ := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, one, "tree commit one")
-	h.drain()
-	mustClick(t, h, "Show as Tree")
-	h.ui.Frame()
 
 	chain := "Folder chain/deep/down, 2 files"
-	alpha := "chain/deep/down/alpha.txt"
 	expanded := func(want bool) {
 		t.Helper()
 		info, ok := historyFolderShown(h, chain)
@@ -123,8 +181,8 @@ func TestSpaceQuickLookHistoryTreeFolderToggles(t *testing.T) {
 		}
 	}
 
-	// A click on the folder row rests the selection on it while collapsing
-	// it; Space expands it again, exactly as clicking it does.
+	// Clicking the folder row collapses it and rests selection on it; Space
+	// expands and collapses it again with no extra preview.
 	mustClick(t, h, chain)
 	h.ui.Frame()
 	expanded(false)
@@ -135,173 +193,169 @@ func TestSpaceQuickLookHistoryTreeFolderToggles(t *testing.T) {
 		t.Fatalf("chain file missing after Space expanded its folder; texts=%q", h.ui.Texts())
 	}
 
-	// Space on the expanded folder collapses it again.
 	h.ui.Key(0, ui.KeySpace)
 	h.ui.Frame()
 	expanded(false)
 	if historyFileRowShown(h, alpha) {
 		t.Fatal("Space on the folder row left the chain file showing")
 	}
-	assertNoOpens(t, capture)
-}
-
-// Space on a file row of the two-commit comparison's flat list previews the
-// file's version at the comparison's target.
-func TestSpaceQuickLookCompareFlatRow(t *testing.T) {
-	repo, fx := newCompareRepo(t, "sql-compare-flat")
-
-	h := newTestApp(t)
-	capture, snapParent := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	selectComparePair(t, h, fx.c2, "second grow", fx.c1, "first seed")
-	cmp := &h.app.historyView.compare
-	if cmp.base.Hash != fx.c1 || cmp.target.Hash != fx.c2 {
-		t.Fatalf("fixture: base = %q target = %q, want c1 then c2", cmp.base.Hash, cmp.target.Hash)
+	if got := len(capture.previewedPaths()); got != 1 {
+		t.Fatalf("previews after folder Space toggles = %d, want 1", got)
 	}
-
-	pressSpaceQuickLook(t, h, fileRowLabel("alpha.txt"))
-
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, fx.c2, "alpha.txt", "space preview")
-	assertNoOpenExtras(t, capture, "preview")
 }
 
-// Space on a comparison file row the target deleted previews the base
-// version, where the file last existed.
-func TestSpaceQuickLookCompareDeletedInTargetReadsBase(t *testing.T) {
-	repo, fx := newCompareRepo(t, "sql-compare-deleted")
+// Space on a two-commit comparison file row previews the target commit's
+// version in both flat and tree modes, and falls back to the base version for
+// a file the target deleted.
+func TestSpaceQuickLookCompareFlatTreeAndDeleted(t *testing.T) {
+	repo, fx := newCompareRepo(t, "sql-compare")
+	repo.WriteFile("alpha.txt", "alpha v4\n")
+	repo.Git("add", "alpha.txt")
 	repo.Git("rm", "-q", "beta.txt")
-	repo.Git("commit", "-m", "fourth remove beta")
+	repo.Git("commit", "-m", "fourth update alpha and remove beta")
 	c4 := headOf(t, repo)
 
 	h := newTestApp(t)
 	capture, snapParent := installOpenFileSeams(t, h)
 	openHistoryPage(t, h, repo.StoreRepo())
-	selectComparePair(t, h, c4, "fourth remove beta", fx.c3, "third shrink")
+	selectComparePair(t, h, c4, "fourth update alpha and remove beta", fx.c3, "third shrink")
 	cmp := &h.app.historyView.compare
 	if cmp.base.Hash != fx.c3 || cmp.target.Hash != c4 {
 		t.Fatalf("fixture: base = %q target = %q, want c3 then c4", cmp.base.Hash, cmp.target.Hash)
 	}
 
+	pressSpaceQuickLook(t, h, fileRowLabel("alpha.txt"))
 	pressSpaceQuickLook(t, h, fileRowLabel("beta.txt"))
-
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, fx.c3, "beta.txt", "space preview")
-	assertNoOpenExtras(t, capture, "preview")
-}
-
-// Space on a file row of the comparison's tree list previews the target
-// version exactly as the flat list does.
-func TestSpaceQuickLookCompareTreeRow(t *testing.T) {
-	repo, fx := newCompareRepo(t, "sql-compare-tree")
-
-	h := newTestApp(t)
-	capture, snapParent := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	selectComparePair(t, h, fx.c2, "second grow", fx.c1, "first seed")
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
-
 	pressSpaceQuickLook(t, h, fileRowLabel("alpha.txt"))
 
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, fx.c2, "alpha.txt", "space preview")
+	previewed := capture.previewedPaths()
+	if len(previewed) != 3 {
+		t.Fatalf("previews = %q, want flat target, flat deleted base, and tree target", previewed)
+	}
+	assertSnapshotCopy(t, previewed[0:1], snapParent, repo, c4, "alpha.txt", "compare flat target")
+	assertSnapshotCopy(t, previewed[1:2], snapParent, repo, fx.c3, "beta.txt", "compare deleted base")
+	assertSnapshotCopy(t, previewed[2:3], snapParent, repo, c4, "alpha.txt", "compare tree target")
 	assertNoOpenExtras(t, capture, "preview")
 }
 
-// The keyboard shortcut and the menu entry of one row run the same open
-// pipeline: the two previews land in snapshots whose bytes are identical.
-func TestSpaceQuickLookMatchesMenuPreview(t *testing.T) {
-	repo, _, second := openFileHistoryFixture(t, "sql-menu-parity")
-
-	h := newTestApp(t)
-	capture, snapParent := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, second, "second grow")
-	h.drain()
-
-	chooseFileMenuItem(t, h, fileRowLabel("file.txt"), "Quick Look")
-	h.drain()
-	pressSpaceQuickLook(t, h, fileRowLabel("file.txt"))
-
-	previewed := capture.previewedPaths()
-	if len(previewed) != 2 {
-		t.Fatalf("previews = %q, want the menu's and the keyboard's", previewed)
-	}
-	if previewed[0] == previewed[1] {
-		t.Fatalf("both previews landed in the same snapshot %q, want one per preview", previewed[0])
-	}
-	menu := assertSnapshotFile(t, previewed[:1], snapParent, "file.txt", repo.Git("show", second+":file.txt"), "menu preview")
-	keyboard := assertSnapshotFile(t, previewed[1:], snapParent, "file.txt", repo.Git("show", second+":file.txt"), "keyboard preview")
-	if menu == "" || keyboard == "" {
-		t.Fatal("unreachable: the assertions above return the snapshot paths")
-	}
-}
-
-// Space on a file row of Local Changes previews the working-tree file
-// itself — never a snapshot copy — whether the change is staged or not.
-func TestSpaceQuickLookChangesRowsPreviewWorktreeFile(t *testing.T) {
+// Space on Local Changes unstaged and staged file rows focuses the row button
+// and previews the working-tree file directly without creating a snapshot,
+// while staying completely silent on a deleted row.
+func TestSpaceQuickLookChangesRowsDeletedAndFocus(t *testing.T) {
 	repo := newGitRepo(t, "sql-changes-local")
 	repo.CommitFile("mod.txt", "base mod\n", "initial mod")
 	repo.CommitFile("staged.txt", "base staged\n", "initial staged")
+	repo.CommitFile("gone.txt", "was here\n", "seed gone")
 	repo.WriteFile("mod.txt", "base mod\nunstaged\n")
 	repo.WriteFile("staged.txt", "base staged\nstaged\n")
 	repo.Git("add", "staged.txt")
-
-	h := openChangesHarness(t, repo)
-	capture, snapParent := installOpenFileSeams(t, h)
-
-	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
-	for _, row := range []string{"Unstaged mod.txt", "Staged staged.txt"} {
-		pressSpaceQuickLook(t, h, row)
-	}
-
-	previewed := capture.previewedPaths()
-	if len(previewed) != 2 {
-		t.Fatalf("previews = %q, want one per row", previewed)
-	}
-	for i, want := range []string{filepath.Join(root, "mod.txt"), filepath.Join(root, "staged.txt")} {
-		if previewed[i] != want {
-			t.Fatalf("preview %d = %q, want the working-tree file %q itself, not a copy", i, previewed[i], want)
-		}
-		if strings.HasPrefix(previewed[i], snapParent) {
-			t.Fatalf("preview %d is inside the snapshot parent: a copy was made for a local repository", i)
-		}
-	}
-	if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
-		t.Fatalf("snapshot folders after the space previews = %v, want none", got)
-	}
-	assertNoOpenExtras(t, capture, "preview")
-}
-
-// Space on a row of a file the working tree no longer has does nothing: its
-// open entries are disabled in the menu, so the key is as silent as they
-// are — no preview and no toast.
-func TestSpaceQuickLookChangesDeletedRowSilent(t *testing.T) {
-	repo := newGitRepo(t, "sql-changes-deleted")
-	repo.CommitFile("gone.txt", "was here\n", "seed gone")
 	if err := os.Remove(filepath.Join(repo.Path(), "gone.txt")); err != nil {
 		t.Fatalf("delete gone.txt: %v", err)
 	}
 
 	h := openChangesHarness(t, repo)
-	capture, _ := installOpenFileSeams(t, h)
+	capture, snapParent := installOpenFileSeams(t, h)
 	snap := h.app.session.Snapshot().Status
-	var deleted bool
+	var hasDeleted bool
 	for _, f := range snap.Unstaged {
-		if f.Status == 'D' {
-			deleted = true
+		if f.Path == "gone.txt" && f.Status == 'D' {
+			hasDeleted = true
 		}
 	}
-	if !deleted {
-		t.Fatalf("fixture: unstaged = %+v, want a deletion", snap.Unstaged)
+	if !hasDeleted {
+		t.Fatalf("fixture: unstaged = %+v, want deleted gone.txt", snap.Unstaged)
 	}
 
+	// Clicking a Changes file row focuses its own ButtonBase directly.
+	mustClick(t, h, "Unstaged mod.txt")
+	h.drain()
+	row, ok := h.ui.AccessByRole(ui.RoleButton, "Unstaged mod.txt")
+	if !ok || !row.Focused {
+		t.Fatalf("Unstaged mod.txt button focus = %+v (found=%v), want focused", row, ok)
+	}
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+
+	pressSpaceQuickLook(t, h, "Staged staged.txt")
 	pressSpaceQuickLook(t, h, "Unstaged gone.txt")
 
-	assertNoOpens(t, capture)
+	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
+	previewed := capture.previewedPaths()
+	if len(previewed) != 2 {
+		t.Fatalf("previews = %q, want mod.txt and staged.txt only", previewed)
+	}
+	for i, want := range []string{filepath.Join(root, "mod.txt"), filepath.Join(root, "staged.txt")} {
+		if previewed[i] != want {
+			t.Fatalf("preview %d = %q, want working-tree file %q", i, previewed[i], want)
+		}
+		if strings.HasPrefix(previewed[i], snapParent) {
+			t.Fatalf("preview %d is inside the snapshot parent: a copy was made for a local repo", i)
+		}
+	}
+	if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
+		t.Fatalf("snapshot folders after local previews = %v, want none", got)
+	}
+	assertNoOpenExtras(t, capture, "preview")
 	assertNoOpenToast(t, h, "gone.txt")
 }
 
-// Space on a conflicted file's row previews exactly what the row's Quick
-// Look menu entry previews: the working-tree file the conflict left behind.
+// Space typed into the Changes filter box, the commit message box, or a modal
+// dialog opened over a focused file row inserts text as usual and never
+// triggers a preview.
+func TestSpaceQuickLookChangesInputsAndDialogSilent(t *testing.T) {
+	repo := newGitRepo(t, "sql-changes-inputs")
+	repo.CommitFile("mod.txt", "base\n", "initial mod")
+	repo.WriteFile("mod.txt", "base\ndirty\n")
+
+	h := openChangesHarness(t, repo)
+	capture, _ := installOpenFileSeams(t, h)
+	mustClick(t, h, "Unstaged mod.txt")
+	h.drain()
+
+	// Changes filter input.
+	mustClick(t, h, "Filter Changes")
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	if got := h.app.changesView.filter; got != " " {
+		t.Fatalf("changes filter = %q after typing space, want %q", got, " ")
+	}
+	mustClick(t, h, "Clear Filter")
+	h.ui.Frame()
+
+	// Commit message box.
+	typeCommitMessage(t, h, "wip")
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	if got := h.app.changesView.message; got != "wip " {
+		t.Fatalf("commit message = %q after typing space, want %q", got, "wip ")
+	}
+
+	// Open a modal dialog while a file row holds focus.
+	mustClick(t, h, "Unstaged mod.txt")
+	h.drain()
+	mustClick(t, h, "Save Stash")
+	h.ui.Frame()
+	if !h.ui.HasText("Save Stash") {
+		t.Fatalf("Save Stash dialog did not open; texts=%q", h.ui.Texts())
+	}
+	h.ui.TypeKey(0, ui.KeySpace, " ")
+	h.ui.Frame()
+	h.drain()
+
+	assertNoOpens(t, capture)
+	if got := h.app.stashUI().saveMessage; got != " " {
+		t.Fatalf("stash message = %q after typing space, want a single space", got)
+	}
+	if !h.ui.HasText("Save Stash") {
+		t.Fatal("the Save Stash dialog closed on Space")
+	}
+}
+
+// Space on a conflicted file row previews the exact same working-tree file
+// that its Quick Look context menu entry opens.
 func TestSpaceQuickLookConflictRow(t *testing.T) {
 	repo := newGitRepo(t, "sql-conflict")
 	repo.CommitFile("conflict.txt", "base\n", "initial conflict")
@@ -319,20 +373,23 @@ func TestSpaceQuickLookConflictRow(t *testing.T) {
 		t.Fatal("fixture broken: no conflicted files in the snapshot")
 	}
 
+	chooseFileMenuItem(t, h, "Conflicted conflict.txt", "Quick Look")
+	h.drain()
 	pressSpaceQuickLook(t, h, "Conflicted conflict.txt")
 
 	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
-	previewed := capture.previewedPaths()
 	want := filepath.Join(root, "conflict.txt")
-	if len(previewed) != 1 || previewed[0] != want {
-		t.Fatalf("previews = %q, want exactly the working-tree file %q", previewed, want)
+	previewed := capture.previewedPaths()
+	if len(previewed) != 2 || previewed[0] != want || previewed[1] != want {
+		t.Fatalf("previews = %q, want [%q %q]", previewed, want, want)
 	}
 	assertNoOpenExtras(t, capture, "preview")
 }
 
-// Space on a file row of the all-files tree previews the file's version at
-// the commit the tree lists.
-func TestSpaceQuickLookAllFilesRow(t *testing.T) {
+// Space in the All Files tree previews both root and nested files at the shown
+// commit while keeping Space on folder rows toggling expansion without opening
+// anything.
+func TestSpaceQuickLookAllFilesTreeRows(t *testing.T) {
 	repo, one, _ := historyFilesFixture(t, "sql-allfiles")
 	h := newTestApp(t)
 	capture, snapParent := installOpenFileSeams(t, h)
@@ -344,22 +401,6 @@ func TestSpaceQuickLookAllFilesRow(t *testing.T) {
 
 	pressSpaceQuickLook(t, h, fileRowLabel("root.txt"))
 
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, one, "root.txt", "space preview")
-	assertNoOpenExtras(t, capture, "preview")
-}
-
-// Space on a file nested in the tree's folders previews the same committed
-// version once its folder shows it.
-func TestSpaceQuickLookAllFilesNestedRow(t *testing.T) {
-	repo, one, _ := historyFilesFixture(t, "sql-allfiles-nested")
-	h := newTestApp(t)
-	capture, snapParent := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, one, "files commit one")
-	h.drain()
-	clickHistoryFilesView(t, h, "All Files")
-	h.drain()
-
 	for _, folder := range []string{"Folder chain", "Folder chain/deep", "Folder chain/deep/down"} {
 		mustClick(t, h, folder)
 		h.ui.Frame()
@@ -367,16 +408,33 @@ func TestSpaceQuickLookAllFilesNestedRow(t *testing.T) {
 	if !historyFileRowShown(h, "chain/deep/down/alpha.txt") {
 		t.Fatalf("alpha.txt missing with every level expanded; texts=%q", h.ui.Texts())
 	}
-
 	pressSpaceQuickLook(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
 
-	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, one, "chain/deep/down/alpha.txt", "space preview")
+	// Folder row Space still collapses/expands and never previews.
+	mustClick(t, h, "Folder chain/deep/down")
+	h.ui.Frame()
+	if historyFileRowShown(h, "chain/deep/down/alpha.txt") {
+		t.Fatal("clicking Folder chain/deep/down did not collapse it")
+	}
+	h.ui.Key(0, ui.KeySpace)
+	h.ui.Frame()
+	h.drain()
+	if !historyFileRowShown(h, "chain/deep/down/alpha.txt") {
+		t.Fatalf("Space on Folder chain/deep/down did not expand it; texts=%q", h.ui.Texts())
+	}
+
+	previewed := capture.previewedPaths()
+	if len(previewed) != 2 {
+		t.Fatalf("previews = %q, want root.txt and nested alpha.txt only", previewed)
+	}
+	assertSnapshotCopy(t, previewed[0:1], snapParent, repo, one, "root.txt", "all-files root preview")
+	assertSnapshotCopy(t, previewed[1:2], snapParent, repo, one, "chain/deep/down/alpha.txt", "all-files nested preview")
 	assertNoOpenExtras(t, capture, "preview")
 }
 
-// Space on a submodule row of the all-files tree does nothing: the entry is
-// a commit object, not a blob, so its open entries are disabled and the key
-// is as silent as they are.
+// Space on a submodule row of the All Files tree does nothing: the entry is a
+// commit object, not a blob, so its open entries are disabled and Space stays
+// silent with no preview and no toast.
 func TestSpaceQuickLookAllFilesSubmoduleSilent(t *testing.T) {
 	src := newGitRepo(t, "sql-allfiles-sub-src")
 	src.CommitFile("inner.txt", "inner\n", "inner commit")
@@ -400,134 +458,4 @@ func TestSpaceQuickLookAllFilesSubmoduleSilent(t *testing.T) {
 
 	assertNoOpens(t, capture)
 	assertNoOpenToast(t, h, "sub")
-}
-
-// Space with the focus in the History commit list previews nothing: the
-// shortcut belongs to the file lists alone, and a commit row has no Quick
-// Look at all.
-func TestSpaceQuickLookCommitListSilent(t *testing.T) {
-	repo, _, second := openFileHistoryFixture(t, "sql-commitlist")
-
-	h := newTestApp(t)
-	capture, _ := installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, second, "second grow")
-	h.drain()
-
-	// The commit list holds the focus after its row's click; Space there
-	// must not reach the file the detail shows.
-	h.ui.Key(0, ui.KeySpace)
-	h.ui.Frame()
-	h.drain()
-
-	assertNoOpens(t, capture)
-	assertNoOpenToast(t, h, "file.txt")
-}
-
-// Space typed into the commit message box is text, exactly as before the
-// file rows learned their shortcut: the box gains a space and nothing
-// previews.
-func TestSpaceQuickLookCommitMessageTypesSpace(t *testing.T) {
-	repo := newGitRepo(t, "sql-message")
-	repo.CommitFile("mod.txt", "base\n", "initial mod")
-	repo.WriteFile("mod.txt", "base\ndirty\n")
-
-	h := openChangesHarness(t, repo)
-	capture, _ := installOpenFileSeams(t, h)
-	typeCommitMessage(t, h, "wip")
-	h.ui.TypeKey(0, ui.KeySpace, " ")
-	h.ui.Frame()
-
-	if got := h.app.changesView.message; got != "wip " {
-		t.Fatalf("commit message = %q after typing a space, want %q", got, "wip ")
-	}
-	h.drain()
-	assertNoOpens(t, capture)
-}
-
-// Space pressed while a dialog is open never reaches the file rows behind
-// it: nothing previews, and the dialog's own input takes the key as text.
-func TestSpaceQuickLookDialogOpenSilent(t *testing.T) {
-	repo := newGitRepo(t, "sql-dialog")
-	repo.CommitFile("mod.txt", "base\n", "initial mod")
-	repo.WriteFile("mod.txt", "base\ndirty\n")
-
-	h := openChangesHarness(t, repo)
-	capture, _ := installOpenFileSeams(t, h)
-	// Focus rests on a file row before the dialog opens: if the key could
-	// slip past the dialog at all, this is the shape it would slip through.
-	mustClick(t, h, "Unstaged mod.txt")
-	h.drain()
-
-	h.app.openSaveStashDialog()
-	h.ui.Frame()
-	if !h.ui.HasText("Save Stash") {
-		t.Fatalf("the Save Stash dialog did not open; texts=%q", h.ui.Texts())
-	}
-
-	// The dialog's message field is focused, so the space lands in it as
-	// text; behind the dialog nothing may answer the key either way.
-	h.ui.TypeKey(0, ui.KeySpace, " ")
-	h.ui.Frame()
-	h.drain()
-
-	assertNoOpens(t, capture)
-	st := h.app.stashUI()
-	if st.saveMessage != " " {
-		t.Fatalf("stash message = %q after typing a space, want a single space", st.saveMessage)
-	}
-	if !h.ui.HasText("Save Stash") {
-		t.Fatal("the dialog closed on Space")
-	}
-}
-
-// The focus the file rows' shortcut answers really is what the tests click:
-// a click on a History flat-list row leaves the keyboard focus on the file
-// list itself — the list's own arrow keys move the selection afterwards,
-// which only the focused list answers — and a click on a Changes row
-// focuses its button, whose accessibility node reports the focus itself
-// rather than through the rows a list describes.
-func TestSpaceQuickLookFocusRestsWhereRowsAnswer(t *testing.T) {
-	repo := newGitRepo(t, "sql-focus")
-	repo.CommitFile("base.txt", "base\n", "base commit")
-	pair := historyTreeCommit(repo, "seed pair", map[string]string{
-		"one.txt": "one v1\n",
-		"two.txt": "two v1\n",
-	})
-
-	h := newTestApp(t)
-	installOpenFileSeams(t, h)
-	openHistoryPage(t, h, repo.StoreRepo())
-	clickCommitRow(t, h, pair, "seed pair")
-	h.drain()
-	if len(h.app.historyView.files) != 2 || h.app.historyView.files[0].Path != "one.txt" || h.app.historyView.files[1].Path != "two.txt" {
-		t.Fatalf("fixture: files = %+v, want one.txt then two.txt", h.app.historyView.files)
-	}
-
-	mustClick(t, h, fileRowLabel("one.txt"))
-	h.ui.Frame()
-	if h.app.historyView.fileSel != 0 {
-		t.Fatalf("fileSel = %d after the click, want 0", h.app.historyView.fileSel)
-	}
-	// Only the focused list answers its navigation keys: Down moving the
-	// selection to the next row proves the focus is the list's, since its
-	// rows are bare text and can never take it.
-	h.ui.Key(0, ui.KeyDown)
-	h.ui.Frame()
-	if h.app.historyView.fileSel != 1 {
-		t.Fatalf("fileSel = %d after Down, want 1 — the list did not hold the focus", h.app.historyView.fileSel)
-	}
-
-	repo.WriteFile("one.txt", "one v1\ndirty\n")
-	h2 := openChangesHarness(t, repo)
-	installOpenFileSeams(t, h2)
-	mustClick(t, h2, "Unstaged one.txt")
-	h2.ui.Frame()
-	row, ok := h2.ui.AccessByRole(ui.RoleButton, "Unstaged one.txt")
-	if !ok {
-		t.Fatalf("the changes row is missing; texts=%q", h2.ui.Texts())
-	}
-	if !row.Focused {
-		t.Fatalf("the changes row's button does not hold the focus after its click; info=%+v", row)
-	}
 }

@@ -553,12 +553,10 @@ type fileOpenResolver func(a *app, f git.FileChange) (disabled bool, start func(
 // History detail shows: the file's version at the commit, or the version of
 // the commit's first parent when the commit deleted the file. It is never
 // disabled for the row itself — the versions of a commit always exist — and
-// it clones the commit's parents into the start closure, so neither the
-// menu's re-run nor a key press after the detail pane moved on can read the
-// mutable commit.
+// it captures the resolved revision and path by value, so neither a menu
+// re-run nor a later key press can observe a mutated commit.
 func historyFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)) {
 	commit := a.historyView.commit
-	commit.Parents = append([]string(nil), commit.Parents...)
 	rev := commit.Hash
 	if f.Status == 'D' && len(commit.Parents) > 0 {
 		rev = commit.Parents[0]
@@ -591,8 +589,8 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 		}
 	}
 	path := f.Path
-	_, startOpen := historyFileOpenTarget(a, f)
-	a.openFileMenuItems(m, false, startOpen)
+	disabled, startOpen := historyFileOpenTarget(a, f)
+	a.openFileMenuItems(m, disabled, startOpen)
 	a.historyExternalDiffMenuItem(m, commit, f)
 	if m.Item("File History…").ID("file-history").Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)

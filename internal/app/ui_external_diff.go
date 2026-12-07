@@ -192,7 +192,7 @@ func compareFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)
 // commit, not to a range.
 func (a *app) compareFileContextMenu(m *ui.Menu, f git.FileChange) {
 	hv := &a.historyView
-	_, startOpen := compareFileOpenTarget(a, f)
-	a.openFileMenuItems(m, false, startOpen)
+	disabled, startOpen := compareFileOpenTarget(a, f)
+	a.openFileMenuItems(m, disabled, startOpen)
 	a.compareExternalDiffMenuItem(m, hv.compare.base, hv.compare.target, f)
 }
