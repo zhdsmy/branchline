@@ -610,6 +610,18 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 					}
 				}
 			}
+			// Space acts on the row the selection rests on: a folder row
+			// activates as its click does, a file row previews its version
+			// at the commit exactly as its Quick Look menu entry does. The
+			// keyboard focus never leaves the list for a file row — the
+			// rows only draw — so the key always arrives here.
+			if st.treeList.Shortcut(c, 0, ui.KeySpace) && st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
+				if row := cache.rows[st.treeRowSel]; row.folder {
+					a.activateHistoryAllFilesFolder(row)
+				} else {
+					a.quickLookFileRow(historyAllFilesOpenTarget(a, row.entry))
+				}
+			}
 		})
 }
 
@@ -678,9 +690,18 @@ func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, r
 		a.historyAllFilesFolderMenu(m, row.fullPath)
 	})
 	if b.Clicked() {
-		st.focusFolder = row.fullPath
-		a.setHistoryFilesFolderExpanded(row.fullPath, !expanded)
+		a.activateHistoryAllFilesFolder(row)
 	}
+}
+
+// activateHistoryAllFilesFolder is the activation of a folder row of the
+// all-files tree: the focus rests on it and its expansion toggles. The
+// row's click and the Space the selection reaches it through share the one
+// act.
+func (a *app) activateHistoryAllFilesFolder(row historyFilesRow) {
+	st := &a.historyView.filesView
+	st.focusFolder = row.fullPath
+	a.setHistoryFilesFolderExpanded(row.fullPath, !st.expanded[row.fullPath])
 }
 
 // historyAllFilesFileRow renders one entry of the tree: an icon for the
@@ -841,6 +862,19 @@ func (a *app) historyFileContentLineRow(c *ui.Context, p palette, index int, tex
 		})
 }
 
+// historyAllFilesOpenTarget is the open target of a file row of the
+// all-files tree: the file's version at the commit the tree lists. A
+// submodule entry is a commit object, not a blob — there is no file version
+// to open — so its rows are disabled.
+func historyAllFilesOpenTarget(a *app, entry git.TreeEntry) (bool, func(openFileAction)) {
+	rev := a.historyView.sel
+	path := entry.Path
+	submodule := entry.Mode == "160000"
+	return submodule, func(action openFileAction) {
+		a.openCommittedFile(action, rev, path)
+	}
+}
+
 // historyAllFilesFileMenu is the context menu of a file row of the tree:
 // the open entries acting on the file's version at the tree's commit, then
 // File History and Blame pinned at that commit, then Copy Path. A submodule
@@ -851,9 +885,8 @@ func (a *app) historyAllFilesFileMenu(m *ui.Menu, entry git.TreeEntry) {
 	rev := hv.sel
 	path := entry.Path
 	submodule := entry.Mode == "160000"
-	a.openFileMenuItems(m, submodule, func(action openFileAction) {
-		a.openCommittedFile(action, rev, path)
-	})
+	_, startOpen := historyAllFilesOpenTarget(a, entry)
+	a.openFileMenuItems(m, submodule, startOpen)
 	if m.Item("File History…").ID("file-history").Disabled(submodule).Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
 	}

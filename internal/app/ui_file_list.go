@@ -26,8 +26,11 @@ import (
 // menu is the context menu of a row (nil for none) and selectFile the
 // action of choosing one. What differs between the three views — the diff
 // they load and whether rows carry a menu at all — stays in those handlers;
-// the rows themselves are identical.
-func changedFileList(c *ui.Context, state *ui.ListState, files []git.FileChange, p palette, sel *int, menu func(m *ui.Menu, f git.FileChange), selectFile func(i int, f git.FileChange)) {
+// the rows themselves are identical. resolve is the open target of a row,
+// nil where the rows offer no opening at all: with it, Space on the list
+// previews the selected row exactly as the row's Quick Look menu entry
+// does, while nothing in the row needs opening stays silent.
+func (a *app) changedFileList(c *ui.Context, state *ui.ListState, files []git.FileChange, p palette, sel *int, menu func(m *ui.Menu, f git.FileChange), selectFile func(i int, f git.FileChange), resolve fileOpenResolver) {
 	keys := fileRowKeys(files)
 	state.Key = func(row int) any { return keys[row] }
 	state.Label = func(row int) string { return "File " + files[row].Path }
@@ -52,6 +55,9 @@ func changedFileList(c *ui.Context, state *ui.ListState, files []git.FileChange,
 				})
 			if list.Changed() && *sel >= 0 && *sel < len(files) {
 				selectFile(*sel, files[*sel])
+			}
+			if resolve != nil && state.Shortcut(c, 0, ui.KeySpace) && *sel >= 0 && *sel < len(files) {
+				a.quickLookFileRow(resolve(a, files[*sel]))
 			}
 		})
 }

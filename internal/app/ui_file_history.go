@@ -542,6 +542,33 @@ func (a *app) retryFileBlameLoad() {
 	a.startFileBlameLoad()
 }
 
+// fileOpenResolver answers, for one file row, whether the row's open
+// entries are unavailable for the row's own reason — deleted in the working
+// tree, a submodule entry — and the way the row starts opening its file.
+// The same answer drives the row's context menu entries and the Quick Look
+// its keyboard shortcut asks for, so the two can never disagree.
+type fileOpenResolver func(a *app, f git.FileChange) (disabled bool, start func(openFileAction))
+
+// historyFileOpenTarget is the open target of a file of the commit the
+// History detail shows: the file's version at the commit, or the version of
+// the commit's first parent when the commit deleted the file. It is never
+// disabled for the row itself — the versions of a commit always exist — and
+// it clones the commit's parents into the start closure, so neither the
+// menu's re-run nor a key press after the detail pane moved on can read the
+// mutable commit.
+func historyFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)) {
+	commit := a.historyView.commit
+	commit.Parents = append([]string(nil), commit.Parents...)
+	rev := commit.Hash
+	if f.Status == 'D' && len(commit.Parents) > 0 {
+		rev = commit.Parents[0]
+	}
+	path := f.Path
+	return false, func(action openFileAction) {
+		a.openCommittedFile(action, rev, path)
+	}
+}
+
 // historyFileContextMenu is the context menu of a changed-file row in the
 // commit detail of the History page: File History walks HEAD for the file,
 // Blame pins the file at the shown commit, falling back to its first parent
@@ -564,9 +591,8 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 		}
 	}
 	path := f.Path
-	a.openFileMenuItems(m, false, func(action openFileAction) {
-		a.openCommittedFile(action, rev, path)
-	})
+	_, startOpen := historyFileOpenTarget(a, f)
+	a.openFileMenuItems(m, false, startOpen)
 	a.historyExternalDiffMenuItem(m, commit, f)
 	if m.Item("File History…").ID("file-history").Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
@@ -578,14 +604,23 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 	a.historyFileResetMenuItems(m, commit, f)
 }
 
+// changesFileOpenTarget is the open target of a file row of Local Changes,
+// the conflicted rows included: the working-tree file itself — or its copy
+// read over the connection for a repository on a server. A file the working
+// tree no longer has has nothing to open, so a deletion is disabled.
+func changesFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)) {
+	return f.Status == 'D', func(action openFileAction) {
+		a.openLocalChangeFile(action, f)
+	}
+}
+
 // changesFileContextMenu is the context menu of a file row of the Local
 // Changes page. Files that never entered a commit — untracked, ignored or
 // newly added ones, and every file before the first commit — have neither
 // history nor a revision to blame at, so both entries are disabled for them.
 func (a *app) changesFileContextMenu(m *ui.Menu, f git.FileChange) {
-	a.openFileMenuItems(m, f.Status == 'D', func(action openFileAction) {
-		a.openLocalChangeFile(action, f)
-	})
+	deleted, startOpen := changesFileOpenTarget(a, f)
+	a.openFileMenuItems(m, deleted, startOpen)
 	unborn := a.session.Snapshot().Status.Head == ""
 	noHistory := unborn || f.Status == '?' || f.Status == '!' || f.Status == 'A'
 	path := f.Path

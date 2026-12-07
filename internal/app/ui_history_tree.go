@@ -190,7 +190,8 @@ func (a *app) historyFileTree(c *ui.Context, p palette) {
 			if hv.sel != "" {
 				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, f))
 			}
-		})
+		},
+		historyFileOpenTarget)
 }
 
 // historyFileTreeList renders one changed-file list grouped in folders, as
@@ -208,7 +209,12 @@ func (a *app) historyFileTree(c *ui.Context, p palette) {
 // showing. Up and Down move between the rows through the list itself;
 // landing on a file row loads its diff, landing on a folder row moves only
 // the focus.
-func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView, listID string, files []git.FileChange, fileSel *int, fileList *ui.ListState, menu func(m *ui.Menu, f git.FileChange), loadDiff func(f git.FileChange)) {
+//
+// resolve is the open target of a file row, nil where rows offer no opening:
+// Space on the list previews the selected file row exactly as its Quick Look
+// menu entry does, while on a folder row it activates the folder exactly as
+// a click does.
+func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView, listID string, files []git.FileChange, fileSel *int, fileList *ui.ListState, menu func(m *ui.Menu, f git.FileChange), loadDiff func(f git.FileChange), resolve fileOpenResolver) {
 	hv := &a.historyView
 	cache := tv.treeRows.lookup(listID, files, hv.treeCollapseRev, hv.treeCollapsed)
 	if tv.treeListID != listID {
@@ -281,6 +287,17 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 					}
 				}
 			}
+			// Space acts on the row the selection rests on: a folder row
+			// activates as its click does, a file row previews as its Quick
+			// Look menu entry does. The keyboard focus never leaves the list
+			// for a row here, so the key always arrives.
+			if resolve != nil && fileList.Shortcut(c, 0, ui.KeySpace) && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
+				if row := cache.rows[tv.treeRowSel]; row.folder {
+					a.activateHistoryTreeFolder(tv, row)
+				} else {
+					a.quickLookFileRow(resolve(a, row.file))
+				}
+			}
 		})
 }
 
@@ -317,6 +334,14 @@ func (a *app) historyTreeRowChosen(tv *historyTreeView, cache *historyTreeCache,
 		*fileSel = flat
 	}
 	loadDiff(r.file)
+}
+
+// activateHistoryTreeFolder is the activation of a folder row: the focus
+// rests on it and its collapse toggles. The row's click and the Space the
+// selection reaches it through share the one act.
+func (a *app) activateHistoryTreeFolder(tv *historyTreeView, row changesTreeRow) {
+	tv.treeFocus = row.fullPath
+	a.setHistoryFolderCollapsed(row.fullPath, !a.historyView.treeCollapsed[row.fullPath])
 }
 
 // historyTreeRow builds one row of a changed-file tree, dispatching on the
@@ -378,7 +403,6 @@ func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, tv *h
 		ui.Text(c, fmt.Sprintf("%d %s", row.count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 	})
 	if b.Clicked() {
-		tv.treeFocus = row.fullPath
-		a.setHistoryFolderCollapsed(row.fullPath, !collapsed)
+		a.activateHistoryTreeFolder(tv, row)
 	}
 }

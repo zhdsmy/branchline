@@ -430,9 +430,10 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 					if cmp.base.Hash != "" {
 						hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(cmp.base, cmp.target, f))
 					}
-				})
+				},
+				compareFileOpenTarget)
 		default:
-			changedFileList(c.Key("compare-files"), &cmp.fileList, cmp.files, p, &cmp.fileSel,
+			a.changedFileList(c.Key("compare-files"), &cmp.fileList, cmp.files, p, &cmp.fileSel,
 				func(m *ui.Menu, f git.FileChange) {
 					a.compareFileContextMenu(m, f)
 				},
@@ -440,7 +441,8 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 					if cmp.base.Hash != "" {
 						hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(cmp.base, cmp.target, f))
 					}
-				})
+				},
+				compareFileOpenTarget)
 		}
 	})
 }

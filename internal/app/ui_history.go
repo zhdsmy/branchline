@@ -755,7 +755,7 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 		case hv.treeMode:
 			a.historyFileTree(c.Key("history-files"), p)
 		default:
-			changedFileList(c.Key("history-files"), &hv.fileList, hv.files, p, &hv.fileSel,
+			a.changedFileList(c.Key("history-files"), &hv.fileList, hv.files, p, &hv.fileSel,
 				func(m *ui.Menu, f git.FileChange) {
 					a.historyFileContextMenu(m, hv.commit, f)
 				},
@@ -763,7 +763,8 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 					if hv.sel != "" {
 						hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, f))
 					}
-				})
+				},
+				historyFileOpenTarget)
 		}
 	})
 }

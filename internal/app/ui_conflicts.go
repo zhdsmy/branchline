@@ -216,6 +216,12 @@ func (a *app) changesConflictRow(c *ui.Context, f git.FileChange, cache *changes
 		if b.Clicked() {
 			a.selectConflict(f)
 		}
+		// As on the ordinary file rows, Space on the focused row previews
+		// the file exactly as its Quick Look menu entry — the conflicted
+		// rows share the changes entries through conflictRowMenu.
+		if b.Shortcut(0, ui.KeySpace) {
+			a.quickLookFileRow(changesFileOpenTarget(a, f))
+		}
 
 		if f.Conflict == "DD" {
 			if ui.Button(c.Key("conflict-accept-deletion-"+f.Path), "Accept Deletion").Label("Accept Deletion "+f.Path).FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
