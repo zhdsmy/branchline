@@ -139,6 +139,43 @@ func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
 	return out
 }
 
+// commitWebMenuItem appends the commit row's hosted web entry to the
+// History commit context menu: View on '<service>' opens the page of the
+// commit the click landed on — captured here by value, never read back
+// from the selection — on the preferred hosted remote. The group hides
+// entirely, separator included, when no remote is hosted, and the entry
+// never disables: opening a web page touches nothing of the repository,
+// so neither a write in flight nor an operation in progress greys it.
+func (a *app) commitWebMenuItem(m *ui.Menu, cm git.Commit) {
+	snap := a.session.Snapshot()
+	remote, ok := preferredHostedRemote(hostedRemotes(snap.Refs, snap.RemoteURLs))
+	if !ok {
+		return
+	}
+	// hostedRemotes lists only remotes whose URL parses, so the re-parse
+	// of the same verified URL cannot fail.
+	repo, _ := parseHostedRepo(remote.url)
+	m.Separator()
+	if m.Item("View on '" + repo.service + "'").Chosen() {
+		a.openRemoteWebURL(repo.commitPage(cm.Hash))
+	}
+}
+
+// preferredHostedRemote is the hosted remote a web entry targets by
+// default: origin when origin itself is hosted, the first hosted remote of
+// the snapshot's order otherwise, and false when no remote is hosted.
+func preferredHostedRemote(remotes []pushPRRemote) (pushPRRemote, bool) {
+	if len(remotes) == 0 {
+		return pushPRRemote{}, false
+	}
+	for _, r := range remotes {
+		if r.name == "origin" {
+			return r, true
+		}
+	}
+	return remotes[0], true
+}
+
 // upstreamRemote splits the branch's upstream into its remote and the branch
 // name there by the longest remote prefix, as remote names can contain
 // slashes themselves. known is false when no remote of the snapshot names it.
@@ -244,13 +281,8 @@ func (a *app) openPushPRDialog(br git.Branch) {
 	st.pushBranch = br.Name
 	st.pushExpectHash = br.Hash
 	st.pushRemotes = remotes
-	st.pushSelText = pushPRRemoteDisplay(remotes[0])
-	for _, r := range remotes {
-		if r.name == "origin" {
-			st.pushSelText = pushPRRemoteDisplay(r)
-			break
-		}
-	}
+	preferred, _ := preferredHostedRemote(remotes)
+	st.pushSelText = pushPRRemoteDisplay(preferred)
 }
 
 // pushPRSelected is the remote the dialog's choice currently names, false

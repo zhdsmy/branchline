@@ -128,3 +128,20 @@ func (r hostedRepo) pullRequestPage(branch string) string {
 		return r.home() + "/pull/new/" + escapeBranchPath(branch)
 	}
 }
+
+// commitPage is the page of the commit hash on the hosting service, the
+// target of View on '<service>' of a History commit row. The hash goes in
+// whole — a SHA-1 is 40 hex digits and a SHA-256 is 64 — because every
+// service resolves the full commit and nothing would be gained by
+// shortening it.
+func (r hostedRepo) commitPage(hash string) string {
+	switch r.service {
+	case "GitLab":
+		return r.home() + "/-/commit/" + hash
+	case "Bitbucket":
+		return r.home() + "/commits/" + hash
+	default:
+		// GitHub and Gitea share the plain /commit/ path.
+		return r.home() + "/commit/" + hash
+	}
+}
