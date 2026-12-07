@@ -1,8 +1,10 @@
 package git_test
 
-// The SSH legs of the merged filter-configuration matrix: the same cases as
-// the local leg run against repositories of a loopback sshd, proving the
-// merged read and the worktree-scope skip are transport-independent.
+// The SSH leg of the merged filter-configuration matrix: transport-sensitive
+// cases run against repositories of a loopback sshd — skipping --worktree on
+// a multi-worktree repo, reading a linked worktree's config.worktree, and
+// propagating a configuration error verbatim — while the local leg covers
+// the full boolean and include spelling matrix.
 
 import (
 	"path"
@@ -62,9 +64,18 @@ func serverFilterMergeOps(srv *sshtest.Target) filterMergeOps {
 	}
 }
 
-// TestFilterMergeMatrixLoopbackSSH runs the merged filter-configuration
-// matrix against repositories of a loopback sshd.
+// TestFilterMergeMatrixLoopbackSSH runs the transport-sensitive cases of the
+// merged filter-configuration matrix against repositories of a loopback sshd.
 func TestFilterMergeMatrixLoopbackSSH(t *testing.T) {
 	srv := sshtest.StartLoopback(t)
-	runFilterMergeMatrix(t, serverFilterMergeOps(srv))
+	ops := serverFilterMergeOps(srv)
+	t.Run("MultiWorktreeNoExtension", func(t *testing.T) {
+		runFilterMergeMultiWorktreeNoExtension(t, ops)
+	})
+	t.Run("LinkedWorktreeFilterFound", func(t *testing.T) {
+		runFilterMergeLinkedWorktreeFilterFound(t, ops)
+	})
+	t.Run("UnparseableExtensionErrors", func(t *testing.T) {
+		runFilterMergeUnparseableExtensionErrors(t, ops)
+	})
 }

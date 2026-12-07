@@ -1,9 +1,9 @@
 package git_test
 
-// The loopback SSH leg of the CommitBoxConfig matrix: the same cases run
-// against repositories of a loopback sshd, proving the merged read is
-// transport-independent, plus the HOME-shaped template case with the
-// server's HOME under the test's control.
+// The loopback SSH leg of the CommitBoxConfig matrix: transport-sensitive
+// cases run against repositories of a loopback sshd — ~/ expansion under the
+// server's HOME, remote include resolution, and broken-config fallback —
+// while the local leg covers the full spelling and parsing matrix.
 
 import (
 	"path"
@@ -78,16 +78,22 @@ func assertCommitBoxTildeTemplate(t *testing.T, ops commitBoxOps, homeDir string
 	}
 }
 
-// TestCommitBoxConfigMatrixLoopbackSSH runs the CommitBoxConfig matrix
-// against repositories of a loopback sshd, with the server's HOME under the
-// test's control so the ~/ template case runs there too.
+// TestCommitBoxConfigMatrixLoopbackSSH runs the transport-sensitive cases of
+// the CommitBoxConfig matrix against repositories of a loopback sshd, with
+// the server's HOME under the test's control so the ~/ template case runs
+// there too.
 func TestCommitBoxConfigMatrixLoopbackSSH(t *testing.T) {
 	home := t.TempDir()
 	srv := sshtest.StartLoopback(t, sshtest.WithServerEnv("HOME", home))
 	ops := serverCommitBoxOps(srv)
-	runCommitBoxMatrix(t, ops)
 	t.Run("TildeTemplate", func(t *testing.T) {
 		assertCommitBoxTildeTemplate(t, ops, home)
+	})
+	t.Run("TemplateThroughInclude", func(t *testing.T) {
+		runCommitBoxTemplateThroughInclude(t, ops)
+	})
+	t.Run("BrokenConfigFallsBack", func(t *testing.T) {
+		runCommitBoxBrokenConfigFallsBack(t, ops)
 	})
 }
 

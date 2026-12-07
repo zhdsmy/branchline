@@ -138,20 +138,11 @@ func runFilterMergeMatrix(t *testing.T, ops filterMergeOps) {
 	})
 
 	t.Run("MultiWorktreeNoExtension", func(t *testing.T) {
-		dir := ops.initRepo(t, "fm-multi")
-		ops.appendConfig(t, dir, "[filter \"x\"]\n\tclean = cat\n")
-		ops.addLinkedWorktree(t, dir, "fm-multi-side")
-		assertFilterMerge(t, ops, dir, true, 0)
+		runFilterMergeMultiWorktreeNoExtension(t, ops)
 	})
 
 	t.Run("LinkedWorktreeFilterFound", func(t *testing.T) {
-		dir := ops.initRepo(t, "fm-linked")
-		ops.appendConfig(t, dir, "[extensions]\n\tworktreeConfig = true\n")
-		linked := ops.addLinkedWorktree(t, dir, "fm-linked-side")
-		// The filter lives only in the linked worktree's config.worktree; the
-		// write goes through git itself because extensions.worktreeConfig is on.
-		writeWorktreeFilter(t, ops, linked, "wt")
-		assertFilterMerge(t, ops, linked, true, 1)
+		runFilterMergeLinkedWorktreeFilterFound(t, ops)
 	})
 
 	t.Run("TruthyValues", func(t *testing.T) {
@@ -221,10 +212,34 @@ func runFilterMergeMatrix(t *testing.T, ops filterMergeOps) {
 	// repository's configuration, before and after the merge: both sides
 	// report the identical failure.
 	t.Run("UnparseableExtensionErrors", func(t *testing.T) {
-		dir := ops.initRepo(t, "fm-maybe")
-		ops.appendConfig(t, dir, "[extensions]\n\tworktreeConfig = maybe\n")
-		assertFilterMerge(t, ops, dir, false, 0)
+		runFilterMergeUnparseableExtensionErrors(t, ops)
 	})
+}
+
+func runFilterMergeMultiWorktreeNoExtension(t *testing.T, ops filterMergeOps) {
+	t.Helper()
+	dir := ops.initRepo(t, "fm-multi")
+	ops.appendConfig(t, dir, "[filter \"x\"]\n\tclean = cat\n")
+	ops.addLinkedWorktree(t, dir, "fm-multi-side")
+	assertFilterMerge(t, ops, dir, true, 0)
+}
+
+func runFilterMergeLinkedWorktreeFilterFound(t *testing.T, ops filterMergeOps) {
+	t.Helper()
+	dir := ops.initRepo(t, "fm-linked")
+	ops.appendConfig(t, dir, "[extensions]\n\tworktreeConfig = true\n")
+	linked := ops.addLinkedWorktree(t, dir, "fm-linked-side")
+	// The filter lives only in the linked worktree's config.worktree; the
+	// write goes through git itself because extensions.worktreeConfig is on.
+	writeWorktreeFilter(t, ops, linked, "wt")
+	assertFilterMerge(t, ops, linked, true, 1)
+}
+
+func runFilterMergeUnparseableExtensionErrors(t *testing.T, ops filterMergeOps) {
+	t.Helper()
+	dir := ops.initRepo(t, "fm-maybe")
+	ops.appendConfig(t, dir, "[extensions]\n\tworktreeConfig = maybe\n")
+	assertFilterMerge(t, ops, dir, false, 0)
 }
 
 // TestFilterMergeMatrixLocal runs the merged filter-configuration matrix

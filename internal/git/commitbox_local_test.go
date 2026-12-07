@@ -128,12 +128,40 @@ func runCommitBoxMatrix(t *testing.T, ops commitBoxOps) {
 	})
 
 	t.Run("TemplateThroughInclude", func(t *testing.T) {
-		dir := ops.initRepo(t, "cb-include")
+		runCommitBoxTemplateThroughInclude(t, ops)
+	})
+
+	// Typed --path reads validate every occurrence of commit.template while
+	// scanning: a valueless entry followed by a valid path makes --path fail,
+	// which CommitTemplateText treats as no template, so the merged read must
+	// fall back instead of answering the last occurrence alone.
+	t.Run("TemplateValuelessEarlierValidLater", func(t *testing.T) {
+		dir := ops.initRepo(t, "cb-tpl-bad-earlier")
 		scratch := ops.scratchDir(t)
-		ops.writeFile(t, filepath.Join(scratch, "inc.tpl"), "# inc\nincluded subject\n")
-		inc := ops.writeInclude(t, "cb.inc", "[commit]\n\ttemplate = "+filepath.Join(scratch, "inc.tpl")+"\n")
-		ops.appendConfig(t, dir, "[include]\n\tpath = "+inc+"\n")
+		tpl := filepath.Join(scratch, "valid.txt")
+		ops.writeFile(t, tpl, "# comment\nvalid subject\n")
+		ops.appendConfig(t, dir, "[commit]\n\ttemplate\n\ttemplate = "+tpl+"\n")
 		assertCommitBox(t, ops, dir, 2)
+		product, _ := ops.newCountedRepo(t, dir)
+		got := product.CommitBoxConfig()
+		if got.Template != "" || got.TemplateErr != nil {
+			t.Fatalf("valueless-then-valid template = (%q, %v), want (\"\", nil)", got.Template, got.TemplateErr)
+		}
+	})
+
+	// Typed --bool reads validate every occurrence of commit.gpgsign while
+	// scanning: an invalid boolean followed by true makes --bool fail, which
+	// CommitGPGSign answers as false, so the merged read must fall back
+	// instead of accepting the last occurrence alone.
+	t.Run("SignBadEarlierValidLater", func(t *testing.T) {
+		dir := ops.initRepo(t, "cb-sign-bad-earlier")
+		ops.configWrite(t, dir, "config", "--unset", "commit.gpgsign")
+		ops.appendConfig(t, dir, "[commit]\n\tgpgsign = maybe\n\tgpgsign = true\n")
+		assertCommitBox(t, ops, dir, 2)
+		product, _ := ops.newCountedRepo(t, dir)
+		if product.CommitBoxConfig().GPGSign {
+			t.Fatal("invalid-then-true gpgsign answered true, want false")
+		}
 	})
 
 	t.Run("SignValues", func(t *testing.T) {
@@ -180,14 +208,13 @@ func runCommitBoxMatrix(t *testing.T, ops commitBoxOps) {
 
 	t.Run("CommentChars", func(t *testing.T) {
 		cases := []struct {
-			name      string
-			value     string // empty means the empty-value form
-			valueless bool
+			name  string
+			value string // empty means the empty-value form
 		}{
-			{"auto", "auto", false},
-			{"two-chars", "ab", false},
-			{"section-sign", "§", false},
-			{"empty", "", false},
+			{"auto", "auto"},
+			{"two-chars", "ab"},
+			{"section-sign", "§"},
+			{"empty", ""},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -241,10 +268,25 @@ func runCommitBoxMatrix(t *testing.T, ops commitBoxOps) {
 	// pipeline did — no template, no signing, no error — costing the merged
 	// read plus the two failed single lookups.
 	t.Run("BrokenConfigFallsBack", func(t *testing.T) {
-		dir := ops.initRepo(t, "cb-broken")
-		ops.writeFile(t, filepath.Join(dir, ".git", "config"), "[broken\n")
-		assertCommitBox(t, ops, dir, 3)
+		runCommitBoxBrokenConfigFallsBack(t, ops)
 	})
+}
+
+func runCommitBoxTemplateThroughInclude(t *testing.T, ops commitBoxOps) {
+	t.Helper()
+	dir := ops.initRepo(t, "cb-include")
+	scratch := ops.scratchDir(t)
+	ops.writeFile(t, filepath.Join(scratch, "inc.tpl"), "# inc\nincluded subject\n")
+	inc := ops.writeInclude(t, "cb.inc", "[commit]\n\ttemplate = "+filepath.Join(scratch, "inc.tpl")+"\n")
+	ops.appendConfig(t, dir, "[include]\n\tpath = "+inc+"\n")
+	assertCommitBox(t, ops, dir, 2)
+}
+
+func runCommitBoxBrokenConfigFallsBack(t *testing.T, ops commitBoxOps) {
+	t.Helper()
+	dir := ops.initRepo(t, "cb-broken")
+	ops.writeFile(t, filepath.Join(dir, ".git", "config"), "[broken\n")
+	assertCommitBox(t, ops, dir, 3)
 }
 
 // TestCommitBoxConfigMatrixLocal runs the CommitBoxConfig matrix against

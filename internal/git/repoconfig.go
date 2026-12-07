@@ -153,7 +153,7 @@ func (r *Repo) CommitBoxConfig() CommitBoxConfig {
 	switch {
 	case !templateSet:
 		// No template.
-	case !template.hasValue || templateNeedsTypedRead(template.value):
+	case template.needsFallback || !template.hasValue || templateNeedsTypedRead(template.value):
 		cfg.Template, cfg.TemplateErr = r.CommitTemplateText()
 	default:
 		path := strings.TrimSpace(template.value)
@@ -170,6 +170,8 @@ func (r *Repo) CommitBoxConfig() CommitBoxConfig {
 
 	if sign, ok := values["commit.gpgsign"]; ok {
 		switch {
+		case sign.needsFallback:
+			cfg.GPGSign = r.CommitGPGSign()
 		case !sign.hasValue:
 			cfg.GPGSign = true
 		case isTrueConfigValue(sign.value):
@@ -192,26 +194,44 @@ func (r *Repo) commitBoxConfigFallback() CommitBoxConfig {
 	return out
 }
 
-// commitBoxValue is one key of the merged commit box read: its final value
-// and whether that value exists at all. A key written without '=' — the
-// valueless form — carries no value; a key with several values answers its
-// last, as --get does.
+// commitBoxValue is one key of the merged commit box read: its final value,
+// whether that value exists at all, and whether any earlier or final
+// occurrence requires the typed single-key read. Typed reads (--path,
+// --bool) validate every matching occurrence as git scans the configuration,
+// so an earlier invalid or special value still fails --get even when a later
+// occurrence is plain.
 type commitBoxValue struct {
-	value    string
-	hasValue bool
+	value         string
+	hasValue      bool
+	needsFallback bool
 }
 
 // parseCommitBoxValues reads the -z get-regexp output of the commit box
 // keys: NUL-separated records, each the key, a newline and the value, the
 // newline missing on the valueless form. The final occurrence of a key
 // wins, matching the order git prints the configuration in and the value
-// --get would answer.
+// --get would answer, while needsFallback stays sticky across occurrences
+// for typed keys.
 func parseCommitBoxValues(out string) map[string]commitBoxValue {
 	values := map[string]commitBoxValue{}
 	for _, record := range strings.Split(out, "\x00") {
 		key, value, hasValue := strings.Cut(record, "\n")
 		switch key {
-		case "commit.template", "commit.gpgsign", "core.commentchar":
+		case "commit.template":
+			prev := values[key]
+			values[key] = commitBoxValue{
+				value:         value,
+				hasValue:      hasValue,
+				needsFallback: prev.needsFallback || !hasValue || templateNeedsTypedRead(value),
+			}
+		case "commit.gpgsign":
+			prev := values[key]
+			values[key] = commitBoxValue{
+				value:         value,
+				hasValue:      hasValue,
+				needsFallback: prev.needsFallback || (hasValue && !isTrueConfigValue(value) && !falseConfigValue(value)),
+			}
+		case "core.commentchar":
 			values[key] = commitBoxValue{value: value, hasValue: hasValue}
 		}
 	}
@@ -372,7 +392,7 @@ func (r *Repo) CommitGPGSign() bool {
 	if err != nil {
 		return false
 	}
-	return strings.TrimSpace(string(out)) == "true"
+	return isTrueConfigValue(strings.TrimSpace(string(out)))
 }
 
 // ReadFile returns a file of the working tree, relative to its top, or
