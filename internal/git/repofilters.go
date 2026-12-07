@@ -49,13 +49,16 @@ func passiveFilterArgs(names []string) []string {
 // command the repository itself defines or rewrites, reading the four
 // scopes of this repository. The comparison itself is filterNamesDefinedByRepo.
 func (r *Repo) repoDefinedFilters() ([]string, error) {
-	local, err := r.filterConfigValues("--local")
+	local, worktreeConfig, err := r.localFilterConfig()
 	if err != nil {
 		return nil, err
 	}
-	worktree, err := r.filterConfigValues("--worktree")
-	if err != nil {
-		return nil, err
+	worktree := map[string]string(nil)
+	if worktreeConfig {
+		worktree, err = r.filterConfigValues("--worktree")
+		if err != nil {
+			return nil, err
+		}
 	}
 	repo := local
 	if repo == nil && len(worktree) > 0 {
@@ -88,8 +91,12 @@ func (r *Repo) repoDefinedFilters() ([]string, error) {
 // which would mistake the user's inherited keys and executor-level
 // overrides for the repository's own — and every scope is read with include
 // and includeIf directives resolved, so a filter hidden behind [include] is
-// found. The worktree scope is the local file unless the repository opts
-// into extensions.worktreeConfig, so the merged union never duplicates it.
+// found. The worktree scope is read only when the repository opts into
+// extensions.worktreeConfig: without the extension, the scope is another
+// name for the local file — one already read — in a repository with a
+// single working tree, and git refuses it with multiple working trees,
+// which the reading below already answered as empty. Neither outcome can
+// name a filter the local read did not, so the read is skipped then.
 func filterNamesDefinedByRepo(repo, global, system map[string]string) []string {
 	defined := map[string]bool{}
 	for key, value := range repo {
@@ -139,7 +146,10 @@ func splitFilterKey(key string) (string, bool) {
 // scope refuses to answer at all in a repository with several working
 // trees that never opted into extensions.worktreeConfig — but that is the
 // case where the scope is only another name for the local file, so the
-// refusal is an empty answer too.
+// refusal is an empty answer too. Callers read the worktree scope only
+// when the repository opted into the extension: with a single working tree
+// the scope is the local file read again, and the refusal is the other
+// case's empty answer, so neither outcome adds a filter.
 func (r *Repo) filterConfigValues(scope ...string) (map[string]string, error) {
 	args := []string{"config", "--includes", "--null"}
 	args = append(args, scope...)
@@ -157,6 +167,60 @@ func (r *Repo) filterConfigValues(scope ...string) (map[string]string, error) {
 		return nil, err
 	}
 	return parseNullConfigValues(out), nil
+}
+
+// localFilterConfig is the local scope of the repository's filter
+// configuration plus whether the repository opted into
+// extensions.worktreeConfig, read in one invocation: the same read lists
+// the extension key beside the filter keys. The extension never enters the
+// filter map. The boolean follows the safe direction: the key is opted in
+// when any occurrence — wherever includes resolve it from — is not a false
+// value, where the valueless form means true as git parses it. Reading the
+// worktree scope once too often costs a process; missing it would hide a
+// filter git itself applies.
+func (r *Repo) localFilterConfig() (values map[string]string, worktreeConfig bool, err error) {
+	out, err := r.run(quick, "config", "--includes", "--null", "--local", "--get-regexp", `^(filter\..*\.(clean|process)|extensions\.worktreeconfig)$`)
+	if ExitCode(err) == 1 {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	values = map[string]string{}
+	for _, record := range strings.Split(string(out), "\x00") {
+		key, value, hasValue := strings.Cut(record, "\n")
+		if key == "" {
+			continue
+		}
+		if key == "extensions.worktreeconfig" {
+			if !hasValue || !falseConfigValue(value) {
+				worktreeConfig = true
+			}
+			continue
+		}
+		if !hasValue {
+			continue
+		}
+		values[key] = value
+	}
+	if len(values) == 0 {
+		values = nil
+	}
+	return values, worktreeConfig, nil
+}
+
+// falseConfigValue reports whether value is one of the spellings git reads
+// as a false boolean: the case-insensitive false, no, off and 0, and the
+// empty value.
+func falseConfigValue(value string) bool {
+	if value == "" {
+		return true
+	}
+	switch strings.ToLower(value) {
+	case "false", "no", "off", "0":
+		return true
+	}
+	return false
 }
 
 // parseNullConfigValues reads git config --null output: records separated

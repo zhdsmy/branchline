@@ -535,19 +535,22 @@ func TestRepoSettingsTabWidthLiveUpdateAndSharedErrNonBlocking(t *testing.T) {
 	}
 }
 
-// commitBoxCommandCounter counts the four git invocations of the
-// commit-box-defaults read — commit.template, commit.gpgsign, the clone-local
-// tracker rules script and the shared tracker rules script — directly at the
-// executor, with no capacity bound. Counting through a shared CommandLog
-// instead silently loses them: the log keeps at most 64 records, and the
-// reload fan-out racing the post-commit defaults read fills the rest, so the
-// last invocation of the read — the shared script — went missing whenever the
-// race ran long.
+// commitBoxCommandCounter counts the git invocations of the
+// commit-box-defaults read — the merged configuration read of the commit
+// box keys, the leftover single-key reads the merged read replaced, and the
+// clone-local and shared tracker rules scripts — directly at the executor,
+// with no capacity bound. Counting through a shared CommandLog instead
+// silently loses them: the log keeps at most 64 records, and the reload
+// fan-out racing the post-commit defaults read fills the rest, so the last
+// invocation of the read — the shared script — went missing whenever the
+// race ran long. The merged read is recognized by its regexp argument, the
+// one argument no other configuration call of the application carries.
 type commitBoxCommandCounter struct {
 	real git.Executor
 
 	template atomic.Int64
 	gpgSign  atomic.Int64
+	merged   atomic.Int64
 	clone    atomic.Int64
 	shared   atomic.Int64
 }
@@ -558,6 +561,9 @@ func (e *commitBoxCommandCounter) Run(ctx context.Context, stdin []byte, args ..
 	}
 	if slices.Contains(args, "commit.gpgsign") {
 		e.gpgSign.Add(1)
+	}
+	if slices.Contains(args, `^(commit\.(template|gpgsign)|core\.commentchar)$`) {
+		e.merged.Add(1)
 	}
 	joined := strings.Join(args, " ")
 	if strings.Contains(joined, "rev-parse --git-path issuetracker") {
@@ -571,15 +577,15 @@ func (e *commitBoxCommandCounter) Run(ctx context.Context, stdin []byte, args ..
 
 func (e *commitBoxCommandCounter) Describe() string { return e.real.Describe() }
 
-// counts returns the four counters in the commit-box-defaults read order.
-func (e *commitBoxCommandCounter) counts() (template, gpgSign, clone, shared int64) {
-	return e.template.Load(), e.gpgSign.Load(), e.clone.Load(), e.shared.Load()
+// counts returns the five counters in the commit-box-defaults read order.
+func (e *commitBoxCommandCounter) counts() (template, gpgSign, merged, clone, shared int64) {
+	return e.template.Load(), e.gpgSign.Load(), e.merged.Load(), e.clone.Load(), e.shared.Load()
 }
 
 // total returns every commit-box-defaults invocation counted so far.
 func (e *commitBoxCommandCounter) total() int64 {
-	template, gpgSign, clone, shared := e.counts()
-	return template + gpgSign + clone + shared
+	template, gpgSign, merged, clone, shared := e.counts()
+	return template + gpgSign + merged + clone + shared
 }
 
 // drainCommitBoxCommandsSettled drains the UI queue until a full drain —
@@ -634,15 +640,18 @@ func TestCommitBoxDefaultsTrackerCommandCount(t *testing.T) {
 		t.Fatalf("initial snapshot load failed: %v", err)
 	}
 
-	t0, g0, c0, s0 := counter.counts()
+	t0, g0, m0, c0, s0 := counter.counts()
 	if c0 != 1 || s0 != 1 {
 		t.Fatalf("initial load tracker reads = (clone=%d, shared=%d), want (1, 1)", c0, s0)
 	}
-	// The initial load runs all four commit-box-defaults git invocations once
-	// each: commit.template, commit.gpgsign, clone tracker rules, shared
-	// tracker rules.
-	if t0 != 1 || g0 != 1 {
-		t.Fatalf("initial commit-box-defaults config reads = (template=%d, gpgsign=%d), want (1, 1)", t0, g0)
+	// The initial load runs the commit box keys in the single merged read
+	// once — never the per-key single reads of before, this repository sets
+	// neither a template nor a signing override the fallback would reach for.
+	if m0 != 1 {
+		t.Fatalf("initial merged commit-box-defaults read = %d, want 1", m0)
+	}
+	if t0 != 0 || g0 != 0 {
+		t.Fatalf("initial single-key commit-box-defaults reads = (template=%d, gpgsign=%d), want (0, 0)", t0, g0)
 	}
 
 	// Make a commit through the real Changes UI and verify the post-commit
@@ -656,11 +665,14 @@ func TestCommitBoxDefaultsTrackerCommandCount(t *testing.T) {
 	mustClick(t, h, "Commit")
 	drainCommitBoxCommandsSettled(t, h, counter)
 
-	t1, g1, c1, s1 := counter.counts()
+	t1, g1, m1, c1, s1 := counter.counts()
 	if c1-c0 != 1 || s1-s0 != 1 {
 		t.Fatalf("post-commit tracker reads delta = (clone=%d, shared=%d), want (1, 1)", c1-c0, s1-s0)
 	}
-	if t1-t0 != 1 || g1-g0 != 1 {
-		t.Fatalf("post-commit commit-box-defaults config reads delta = (template=%d, gpgsign=%d), want (1, 1)", t1-t0, g1-g0)
+	if m1-m0 != 1 {
+		t.Fatalf("post-commit merged commit-box-defaults read delta = %d, want 1", m1-m0)
+	}
+	if t1-t0 != 0 || g1-g0 != 0 {
+		t.Fatalf("post-commit single-key commit-box-defaults reads delta = (template=%d, gpgsign=%d), want (0, 0)", t1-t0, g1-g0)
 	}
 }
