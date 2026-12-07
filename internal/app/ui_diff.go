@@ -39,6 +39,10 @@ const (
 	// diffWorktreeFile compares one file in Commit against the working tree,
 	// as git diff <commit> -- <file>, with untracked files read as new.
 	diffWorktreeFile
+	// diffLineHistory is no comparison at all: the patch text is already
+	// known — git log -L printed it when the line history was read — and the
+	// load only parses Patch without running git.
+	diffLineHistory
 )
 
 // diffRequest describes one file diff to load asynchronously via sessionRead.
@@ -67,6 +71,11 @@ type diffRequest struct {
 	// diff -U; it applies where EntireFile does not cover them all. Load
 	// copies it from the session's choice as IgnoreSpace.
 	ContextLines int
+	// Patch is the patch text of a diffLineHistory request: the patch of
+	// the tracked lines one commit of the line history made, read ahead of
+	// time by git log -L. It is part of the request key: the same commit of
+	// the same file patches differently for another range.
+	Patch string
 }
 
 func commitFileDiffRequest(commit git.Commit, file git.FileChange) diffRequest {
@@ -133,6 +142,13 @@ func (r diffRequest) valid() bool {
 		if r.Commit.Hash == "" || r.Base == "" {
 			return false
 		}
+	case diffLineHistory:
+		// The patch may be empty: git log -L lists a merge commit whose
+		// resolution touched the tracked lines without printing a patch for
+		// it, and the panel then shows its empty state.
+		if r.Commit.Hash == "" {
+			return false
+		}
 	}
 	return true
 }
@@ -153,7 +169,8 @@ func (r diffRequest) key() string {
 		r.Revision + "\x00" +
 		strconv.FormatBool(r.IgnoreSpace) + "\x00" +
 		strconv.FormatBool(r.EntireFile) + "\x00" +
-		strconv.Itoa(r.ContextLines)
+		strconv.Itoa(r.ContextLines) + "\x00" +
+		r.Patch
 }
 
 func (r diffRequest) title() string {
@@ -165,7 +182,7 @@ func (r diffRequest) title() string {
 
 func (r diffRequest) badge() string {
 	switch r.Kind {
-	case diffCommitFile:
+	case diffCommitFile, diffLineHistory:
 		return r.Commit.Short()
 	case diffRangeFile:
 		return diffShortHash(r.Base) + "…" + r.Commit.Short()
@@ -431,6 +448,9 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 		raw, err = repo.RangeFileDiffOpts(req.Base, req.Commit.Hash, req.File, opts)
 	case diffWorktreeFile:
 		raw, err = repo.WorktreeFileDiffOpts(req.Commit.Hash, req.File, opts)
+	case diffLineHistory:
+		// The patch was read with the line history: nothing runs here.
+		raw = req.Patch
 	default:
 		return diffLoadResult{}, fmt.Errorf("unsupported diff kind %d", req.Kind)
 	}
