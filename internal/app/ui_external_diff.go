@@ -167,6 +167,24 @@ func (a *app) compareExternalDiffMenuItem(m *ui.Menu, base, target git.Commit, f
 	}
 }
 
+// compareFileOpenTarget is the open target of a file row of the two-commit
+// comparison: the file's version at the comparison's target — the newer
+// commit — or its version at the base when the target deleted the file,
+// where it last existed. It resolves the revision where it is called, so
+// the menu freezes the comparison the menu built against exactly as before,
+// while a key press reads the comparison the row shows at that frame.
+func compareFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)) {
+	hv := &a.historyView
+	openRev := hv.compare.target.Hash
+	if f.Status == 'D' {
+		openRev = hv.compare.base.Hash
+	}
+	path := f.Path
+	return false, func(action openFileAction) {
+		a.openCommittedFile(action, openRev, path)
+	}
+}
+
 // compareFileContextMenu is the context menu the comparison's file rows
 // carry: the open entries of the comparison's target version — a file the
 // target deleted reading its base version instead, where it last existed —
@@ -174,12 +192,7 @@ func (a *app) compareExternalDiffMenuItem(m *ui.Menu, base, target git.Commit, f
 // commit, not to a range.
 func (a *app) compareFileContextMenu(m *ui.Menu, f git.FileChange) {
 	hv := &a.historyView
-	openRev := hv.compare.target.Hash
-	if f.Status == 'D' {
-		openRev = hv.compare.base.Hash
-	}
-	a.openFileMenuItems(m, false, func(action openFileAction) {
-		a.openCommittedFile(action, openRev, f.Path)
-	})
+	_, startOpen := compareFileOpenTarget(a, f)
+	a.openFileMenuItems(m, false, startOpen)
 	a.compareExternalDiffMenuItem(m, hv.compare.base, hv.compare.target, f)
 }

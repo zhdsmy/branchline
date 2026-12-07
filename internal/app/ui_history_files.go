@@ -841,6 +841,19 @@ func (a *app) historyFileContentLineRow(c *ui.Context, p palette, index int, tex
 		})
 }
 
+// historyAllFilesOpenTarget is the open target of a file row of the
+// all-files tree: the file's version at the commit the tree lists. A
+// submodule entry is a commit object, not a blob — there is no file version
+// to open — so its rows are disabled.
+func historyAllFilesOpenTarget(a *app, entry git.TreeEntry) (bool, func(openFileAction)) {
+	rev := a.historyView.sel
+	path := entry.Path
+	submodule := entry.Mode == "160000"
+	return submodule, func(action openFileAction) {
+		a.openCommittedFile(action, rev, path)
+	}
+}
+
 // historyAllFilesFileMenu is the context menu of a file row of the tree:
 // the open entries acting on the file's version at the tree's commit, then
 // File History and Blame pinned at that commit, then Copy Path. A submodule
@@ -851,9 +864,8 @@ func (a *app) historyAllFilesFileMenu(m *ui.Menu, entry git.TreeEntry) {
 	rev := hv.sel
 	path := entry.Path
 	submodule := entry.Mode == "160000"
-	a.openFileMenuItems(m, submodule, func(action openFileAction) {
-		a.openCommittedFile(action, rev, path)
-	})
+	_, startOpen := historyAllFilesOpenTarget(a, entry)
+	a.openFileMenuItems(m, submodule, startOpen)
 	if m.Item("File History…").ID("file-history").Disabled(submodule).Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeHistory, path, rev)
 	}
