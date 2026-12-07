@@ -169,6 +169,14 @@ func (a *app) openInspectorFresh(page pageKind, mode int, path, blameRev string,
 	st.mode = mode
 	st.path = path
 	st.blameRev = blameRev
+	// The inspector's own diff panel offers the history entry as the
+	// History page's does: the opening of it is the same close-and-open
+	// this one performs, with the page the inspector was opened from. The
+	// closing resets the whole inspector state, panel included, so the
+	// hook is rebuilt with every opening — never within a frame.
+	st.diff.lineHistoryHook = func(path, rev string, start, end int) {
+		a.openLineHistoryAt(page, path, rev, start, end)
+	}
 	if mode == inspectorModeLines && linesStart >= 1 {
 		st.lines.active = true
 		st.lines.rev = blameRev
