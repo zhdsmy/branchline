@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strconv"
 
 	"github.com/egoist/mygo"
@@ -17,6 +18,7 @@ const (
 	menuIDClone              = "menu.file.clone"
 	menuIDAddLocalRepository = "menu.file.add-local-repository"
 	menuIDAddSSHRepository   = "menu.file.add-ssh-repository"
+	menuIDOpenRecent         = "menu.file.open-recent"
 	menuIDScanRepositories   = "menu.file.scan-repositories"
 	menuIDQuickLaunch        = "menu.file.quick-launch"
 	menuIDLocalChanges       = "menu.view.local-changes"
@@ -52,6 +54,12 @@ const (
 	// the submenu — never the command name, which commands may share — is
 	// what keeps the IDs unique.
 	menuIDCustomCommandPrefix = "menu.repository.custom-command."
+
+	// menuIDOpenRecentPrefix starts the ID of every repository item of the
+	// Open Recent submenu: the store ID after it identifies the repository
+	// the item stands for, so a click reaching a stale item re-checks the
+	// list rather than trust the frame the menu was built in.
+	menuIDOpenRecentPrefix = "menu.file.open-recent."
 )
 
 // appMenuBar builds the whole application menu bar: the application menu with
@@ -86,6 +94,14 @@ const (
 // start enabled, and the per-frame syncMenuBarEnabled applies the real
 // state once the menu is attached.
 func appMenuBar(getApp func() *app) *mygo.Menu {
+	var recent []recentRepoEntry
+	if a := getApp(); a != nil && a.store != nil {
+		recent = recentRepoEntries(a.store.Repos())
+	}
+	return buildMenuBar(getApp, recent)
+}
+
+func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 	click := func(entry *appCommand) func(*mygo.MenuItem, *mygo.Window) {
 		return func(_ *mygo.MenuItem, _ *mygo.Window) {
 			a := getApp()
@@ -130,6 +146,7 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 			cmd(menuIDClone),
 			cmd(menuIDAddLocalRepository),
 			cmd(menuIDAddSSHRepository),
+			openRecentMenuItem(getApp, recent),
 			cmd(menuIDScanRepositories),
 			cmd(menuIDQuickLaunch),
 			mygo.Separator(),
@@ -178,6 +195,37 @@ func appMenuBar(getApp func() *app) *mygo.Menu {
 		}},
 		{Role: mygo.RoleWindowMenu},
 	})
+}
+
+// openRecentMenuItem builds the Open Recent submenu of the File menu: the
+// recent list the Dock menu shows, computed by the shared recentRepoEntries
+// so the two menus always agree — or exactly one disabled placeholder when
+// no repository was ever opened, so the menu's shape never depends on the
+// list. Choosing an item takes the same path a Dock menu choice takes, so
+// the dialog gate and the stale-item toast behave exactly alike; the app
+// resolves at click time, and a click arriving before startup assigned it
+// does nothing. mygo submenus cannot be mutated in place, so a change of
+// the list reaches the menu bar through the same rebuild the settings
+// drive; every item remembers the repository it stands for because the
+// click re-checks the list rather than trust the frame it was built in.
+func openRecentMenuItem(getApp func() *app, entries []recentRepoEntry) *mygo.MenuItem {
+	items := make([]*mygo.MenuItem, 0, len(entries)+1)
+	if len(entries) == 0 {
+		items = append(items, &mygo.MenuItem{Label: "No Recent Repositories", Disabled: true})
+	}
+	for _, e := range entries {
+		id := e.id
+		items = append(items, &mygo.MenuItem{
+			ID:    menuIDOpenRecentPrefix + id,
+			Label: e.label,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				if a := getApp(); a != nil {
+					a.openRecentRepo(id)
+				}
+			},
+		})
+	}
+	return &mygo.MenuItem{ID: menuIDOpenRecent, Label: "Open Recent", Submenu: items}
 }
 
 // customCommandsMenuItem builds the Custom Commands submenu of the
@@ -239,27 +287,47 @@ func (a *app) menuCustomCommandChosen(name string) {
 	a.redraw()
 }
 
-// syncCustomCommandsMenuBar rebuilds the menu bar when the settings moved
-// past the revision the installed one was built at. mygo menus mutate only
-// at their own layer — a submenu's items cannot be swapped in place — so the
-// whole bar is built again, as the Dock menu's revision sync reinstalls the
-// Dock menu. The comparison reads the revision alone, never the settings:
-// the clone of them happens exactly once per rebuild, in appMenuBar. The
-// rebuilt items start enabled by template, so the enabled-state memory is
-// cleared and the frame's syncMenuBarEnabled applies every state again.
-// menubarRev is the revision the installed bar was built at, advanced by
-// one so the zero value can never match — the first frame with a sink
-// always rebuilds, replacing the startup bar the app was not yet part of.
-func (a *app) syncCustomCommandsMenuBar() {
+// syncMenuBarRebuild rebuilds the menu bar when the settings moved past the
+// revision the installed bar was built at (for Custom Commands), or when a
+// repository-list save changed the Open Recent entries (ID or label). mygo
+// menus mutate only at their own layer — a submenu's items cannot be swapped
+// in place — so the whole bar is built again, as the Dock menu's revision
+// sync reinstalls the Dock menu. Quiet frames compare the two revisions
+// alone and allocate nothing. Because store saves unrelated to Open Recent
+// (appearance, tab sessions, update-check timestamps) also advance
+// ReposRev, a ReposRev change without a settings change computes the recent
+// list once and skips the rebuild whenever the entries still match the
+// installed bar, advancing menubarReposRev so subsequent frames stay quiet.
+// The rebuilt items start enabled by template, so the enabled-state memory
+// is cleared and the frame's syncMenuBarEnabled applies every state again.
+// menubarRev and menubarReposRev are each advanced by one so the zero value
+// can never match — the first frame with a sink always rebuilds, replacing
+// the startup bar the app was not yet part of.
+func (a *app) syncMenuBarRebuild() {
 	if a.menubarSink == nil || a.store == nil || a.menubarAppFn == nil {
 		return
 	}
-	rev := a.store.SettingsRev()
-	if rev+1 == a.menubarRev {
+	settingsRev := a.store.SettingsRev()
+	reposRev := a.store.ReposRev()
+	settingsChanged := settingsRev+1 != a.menubarRev
+	reposChanged := reposRev+1 != a.menubarReposRev
+	if !settingsChanged && !reposChanged {
 		return
 	}
-	a.menubarRev = rev + 1
-	bar := appMenuBar(a.menubarAppFn)
+	recent := a.menubarRecentRepos
+	if reposChanged {
+		var repos []store.Repo
+		repos, reposRev = a.store.ReposWithRev()
+		recent = recentRepoEntries(repos)
+		if !settingsChanged && slices.Equal(recent, a.menubarRecentRepos) {
+			a.menubarReposRev = reposRev + 1
+			return
+		}
+	}
+	a.menubarRev = settingsRev + 1
+	a.menubarReposRev = reposRev + 1
+	a.menubarRecentRepos = recent
+	bar := buildMenuBar(a.menubarAppFn, recent)
 	a.menubar = bar
 	a.menubarEnabled = nil
 	a.menubarSink(bar)
@@ -374,6 +442,17 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 				}
 			}
 		}
+		// The repository items of the Open Recent submenu join the table
+		// enabled: switching the repository is never the busy side of an
+		// operation, exactly as the Dock menu answers the same choices at
+		// any time, so the dialog gate alone greys them.
+		if parent := a.menubar.ItemByID(menuIDOpenRecent); parent != nil {
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					states[it.ID] = true
+				}
+			}
+		}
 	}
 	if a.dialogOpen {
 		for id := range states {
@@ -434,6 +513,23 @@ func (a *app) syncMenuBarEnabled() {
 		}
 		if got, ok := a.menubarEnabled[menuIDCustomCommands]; !ok || got != want {
 			a.menubarEnabled[menuIDCustomCommands] = want
+			for _, it := range parent.Submenu {
+				if it.Click != nil {
+					apply(it, want)
+				}
+			}
+		}
+	}
+
+	// The repository items of the Open Recent submenu share their enabled
+	// state the same way: nothing but the dialog gate greys them, so one
+	// memory keyed by the parent item's constant ID applies a change to
+	// every item — and quiet frames, or a list change under an unchanged
+	// gate, apply nothing.
+	if parent := a.menubar.ItemByID(menuIDOpenRecent); parent != nil {
+		want := !a.dialogOpen
+		if got, ok := a.menubarEnabled[menuIDOpenRecent]; !ok || got != want {
+			a.menubarEnabled[menuIDOpenRecent] = want
 			for _, it := range parent.Submenu {
 				if it.Click != nil {
 					apply(it, want)

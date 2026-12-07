@@ -335,12 +335,15 @@ func TestCustomCommandRepositoryMenuShapeAndOrder(t *testing.T) {
 	}
 }
 
-// The Custom Commands submenu rebuilds only when the settings change: adding,
-// renaming and deleting a command through the store each rebuild it exactly
-// once with the new content, quiet frames never rebuild, and a store write
-// outside the settings leaves it alone. After a rebuild the enabled state of
-// the menu items is applied again — the rebuilt items start enabled by
-// template and must not stay so with no repository open.
+// The Custom Commands submenu updates with the settings: adding, renaming and
+// deleting a command through the store each rebuild the menu bar exactly once
+// per frame with the new content, quiet frames never rebuild, and a store
+// write outside the settings that leaves Open Recent unchanged — such as the
+// appearance — leaves the menu bar alone. Opening the repository adds it to
+// the Open Recent submenu and rebuilds the bar once, so the counts step over
+// that rebuild as well. After a rebuild the enabled state of the menu items
+// is applied again — the rebuilt items start enabled by template and must not
+// stay so with no repository open.
 func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	repo := newGitRepo(t, "cc-menu-updates")
 	repo.CommitFile("a.txt", "one\n", "initial commit")
@@ -361,9 +364,13 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	}
 
 	// With no repository open the placeholder is there and no command items
-	// exist to mis-enable; open the repository and seed nothing yet.
+	// exist to mis-enable. Opening the repository advances the repository
+	// list's revision, so the bar rebuilds once on the frame of the open.
 	h.openRepo(repo.StoreRepo())
 	h.drain()
+	if rec.calls != 2 {
+		t.Fatalf("opening the repository rebuilt the menu bar %d time(s), want exactly 2 in total", rec.calls)
+	}
 
 	// Adding a command rebuilds once and the item shows, enabled with the
 	// idle repository.
@@ -371,8 +378,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		store.CustomCommand{Name: "Sweep one", Command: "config branchline.one ${repo}", Kind: "git", Target: "repository"},
 	)
 	h.ui.Frame()
-	if rec.calls != 2 {
-		t.Fatalf("adding a command rebuilt the menu bar %d time(s), want exactly 1 more than 1", rec.calls-1)
+	if rec.calls != 3 {
+		t.Fatalf("adding a command rebuilt the menu bar %d time(s), want exactly 1 more than 2", rec.calls-2)
 	}
 	if it := customCommandMenuItem(t, h, "Sweep one"); it == nil {
 		t.Fatal("Sweep one missing after its add")
@@ -387,8 +394,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ui.Frame()
-	if rec.calls != 3 {
-		t.Fatalf("renaming a command rebuilt the menu bar %d time(s), want exactly 3", rec.calls)
+	if rec.calls != 4 {
+		t.Fatalf("renaming a command rebuilt the menu bar %d time(s), want exactly 4", rec.calls)
 	}
 	if customCommandMenuItem(t, h, "Sweep renamed") == nil {
 		t.Fatal("Sweep renamed missing after the rename")
@@ -402,8 +409,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		store.CustomCommand{Name: "Sweep two", Command: "config branchline.two ${repo}", Kind: "git", Target: "repository"},
 	)
 	h.ui.Frame()
-	if rec.calls != 4 {
-		t.Fatalf("adding the second command rebuilt the menu bar %d time(s), want exactly 4", rec.calls)
+	if rec.calls != 5 {
+		t.Fatalf("adding the second command rebuilt the menu bar %d time(s), want exactly 5", rec.calls)
 	}
 	items := customCommandsSubmenuItems(t, h)
 	if len(items) != 2 || items[0].Label != "Sweep renamed" || items[1].Label != "Sweep two" {
@@ -414,13 +421,14 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		t.Fatalf("submenu after the second add = %q, want [Sweep renamed Sweep two]", labels)
 	}
 
-	// A store write outside the settings — the appearance — rebuilds nothing.
+	// A store write outside the settings that leaves the Open Recent list
+	// unchanged — the appearance — rebuilds nothing.
 	if err := h.store.SetAppearance("dark"); err != nil {
 		t.Fatal(err)
 	}
 	h.ui.Frame()
-	if rec.calls != 4 {
-		t.Fatalf("an appearance write rebuilt the menu bar: sink calls = %d, want unchanged 4", rec.calls)
+	if rec.calls != 5 {
+		t.Fatalf("an appearance write rebuilt the menu bar: sink calls = %d, want unchanged 5", rec.calls)
 	}
 
 	// Deleting the commands rebuilds once and the placeholder returns.
@@ -430,8 +438,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ui.Frame()
-	if rec.calls != 5 {
-		t.Fatalf("deleting the commands rebuilt the menu bar %d time(s), want exactly 5", rec.calls)
+	if rec.calls != 6 {
+		t.Fatalf("deleting the commands rebuilt the menu bar %d time(s), want exactly 6", rec.calls)
 	}
 	items = customCommandsSubmenuItems(t, h)
 	if len(items) != 1 || items[0].Label != "No Custom Commands" {
@@ -440,8 +448,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	if items[0].IsEnabled() || items[0].Click != nil {
 		t.Errorf("placeholder after delete with an idle repository open: enabled=%v click=%v, want disabled with no Click", items[0].IsEnabled(), items[0].Click != nil)
 	}
-	if allocs := testing.AllocsPerRun(50, h.app.syncCustomCommandsMenuBar); allocs != 0 {
-		t.Fatalf("syncCustomCommandsMenuBar on a quiet frame allocates %.2f, want 0", allocs)
+	if allocs := testing.AllocsPerRun(50, h.app.syncMenuBarRebuild); allocs != 0 {
+		t.Fatalf("syncMenuBarRebuild on a quiet frame allocates %.2f, want 0", allocs)
 	}
 
 	// The enabled state is re-applied after a rebuild: turning the session
@@ -452,8 +460,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		store.CustomCommand{Name: "Sweep three", Command: "config branchline.three ${repo}", Kind: "git", Target: "repository"},
 	)
 	h.ui.Frame()
-	if rec.calls != 6 {
-		t.Fatalf("seeding the third command rebuilt the menu bar %d time(s), want exactly 6", rec.calls)
+	if rec.calls != 7 {
+		t.Fatalf("seeding the third command rebuilt the menu bar %d time(s), want exactly 7", rec.calls)
 	}
 	h.app.session.busy = true
 	h.app.session.busyLabel = "Busy for test"
@@ -467,8 +475,8 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.ui.Frame()
-	if rec.calls != 7 {
-		t.Fatalf("the busy-time rename rebuilt the menu bar %d time(s), want exactly 7", rec.calls)
+	if rec.calls != 8 {
+		t.Fatalf("the busy-time rename rebuilt the menu bar %d time(s), want exactly 8", rec.calls)
 	}
 	if it := customCommandMenuItem(t, h, "Sweep three renamed"); it == nil {
 		t.Fatal("Sweep three renamed missing after the busy-time rebuild")
@@ -746,8 +754,9 @@ func TestCustomCommandRepositoryMenuLoadingAndNoRepo(t *testing.T) {
 }
 
 // The repository path is taken when the item is clicked, not when the menu is
-// built: a menu built for one repository runs its command against the
-// repository open at click time after a switch.
+// built: an item built for one repository runs its command against the
+// repository open at click time after a switch — even through the very item
+// the rebuild the switch caused left behind.
 func TestCustomCommandRepositoryClickTimeRepoPath(t *testing.T) {
 	alpha := newGitRepo(t, "cc-click-alpha")
 	alpha.CommitFile("a.txt", "one\n", "alpha commit")
@@ -764,18 +773,30 @@ func TestCustomCommandRepositoryClickTimeRepoPath(t *testing.T) {
 	h.drain()
 	h.ui.Frame()
 
-	// Switch to beta: no settings write, so nothing rebuilds the menu bar —
-	// the very items installed while alpha was open are what the click
-	// reaches, and still the path must be beta's.
+	// Capture the menu item built while alpha was open, then switch to beta:
+	// beta moves to the top of Open Recent, so the menu bar rebuilds and the
+	// captured item leaves the menu — exactly the staleness of a menu the
+	// user kept open across the rebuild. Its click must still read beta's
+	// path, never the alpha it was built against.
+	stale := customCommandMenuItem(t, h, "Mark current")
+	if stale == nil {
+		t.Fatal("Mark current missing before the switch; the fixture is broken")
+	}
 	callsBefore := rec.calls
 	h.openRepo(beta.StoreRepo())
 	h.drain()
 	h.ui.Frame()
-	if rec.calls != callsBefore {
-		t.Fatalf("switching the repository rebuilt the menu bar %d time(s); the test cannot prove the click reads the path late", rec.calls-callsBefore)
+	if rec.calls == callsBefore {
+		t.Fatal("switching the repository did not rebuild the menu bar; the captured item is not stale and the test proves nothing")
+	}
+	if customCommandMenuItem(t, h, "Mark current") == stale {
+		t.Fatal("the rebuilt menu still holds the captured item; it is not stale and the test proves nothing")
 	}
 
-	clickCustomCommandsMenuItem(t, h, "Mark current")
+	if stale.Click == nil {
+		t.Fatal("the captured item has no Click handler; the fixture is broken")
+	}
+	stale.Click(stale, nil)
 	h.drain()
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("Mark current failed: %v", err)

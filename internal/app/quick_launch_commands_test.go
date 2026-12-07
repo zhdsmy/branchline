@@ -40,10 +40,11 @@ var menuBarShapeSpec = []struct {
 		"1|normal||menu.file.clone|Clone…|Shift+CmdOrCtrl+N",
 		"2|normal||menu.file.add-local-repository|Add Local Repository…|CmdOrCtrl+O",
 		"3|normal||menu.file.add-ssh-repository|Add SSH Repository…|",
-		"4|normal||menu.file.scan-repositories|Scan for Repositories…|",
-		"5|normal||menu.file.quick-launch|Quick Launch…|CmdOrCtrl+P",
-		"6|separator||||",
-		"7|normal|close||Close Window|CmdOrCtrl+W",
+		"4|submenu||menu.file.open-recent|Open Recent|",
+		"5|normal||menu.file.scan-repositories|Scan for Repositories…|",
+		"6|normal||menu.file.quick-launch|Quick Launch…|CmdOrCtrl+P",
+		"7|separator||||",
+		"8|normal|close||Close Window|CmdOrCtrl+W",
 	}},
 	{menu: "View", lines: []string{
 		"0|normal||menu.view.local-changes|Local Changes|CmdOrCtrl+1",
@@ -273,13 +274,14 @@ func TestQuickLaunchCommandRowsListed(t *testing.T) {
 
 	// Every command row's shortcut matches the exact expected modifiers and
 	// key of the menu specification, and every non-accelerated item draws
-	// none. (Quick Launch… is no row, and the Custom Commands submenu is no
-	// command-table entry — the palette lists the commands inside it under
-	// their own custom: IDs instead.)
+	// none. (Quick Launch… is no row, and neither the Custom Commands nor the
+	// Open Recent submenu is a command-table entry — the palette lists the
+	// custom commands under their own custom: IDs and the recent repositories
+	// not at all.)
 	specAccel := map[string]string{}
 	for _, group := range menuBarSpec {
 		for _, w := range group.items {
-			if w.id == menuIDQuickLaunch || w.id == menuIDCustomCommands {
+			if w.id == menuIDQuickLaunch || w.id == menuIDCustomCommands || w.id == menuIDOpenRecent {
 				continue
 			}
 			specAccel["cmd:"+w.id] = w.accel

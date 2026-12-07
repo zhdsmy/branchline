@@ -92,7 +92,7 @@ func (a *app) view(c *ui.Context) {
 	// memory, and applying the states in the same frame keeps the rebuilt
 	// items honest without a stale frame in between.
 	a.noteResetDialogFrame(c)
-	a.syncCustomCommandsMenuBar()
+	a.syncMenuBarRebuild()
 	a.syncMenuBarEnabled()
 	a.syncDockMenu()
 }
