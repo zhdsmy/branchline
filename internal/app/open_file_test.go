@@ -195,7 +195,7 @@ func TestOpenFileMenuOrder(t *testing.T) {
 	}
 	wantHistory := []string{
 		"Open", "Open With…", "Quick Look", "-",
-		"Open in External Diff Tool", "File History…", "Blame…", "-",
+		"Open in External Diff Tool", "File History…", "Blame…", "Copy as Patch", "-",
 		"Reset File to State at Commit…", "Reset File to State Before Commit…",
 	}
 	if menu := h.ui.Menu(); !slices.Equal(menu, wantHistory) {

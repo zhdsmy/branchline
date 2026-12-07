@@ -114,6 +114,27 @@ func (a *app) copyPatchMenuItem(m *ui.Menu, cm git.Commit) {
 	}
 }
 
+// copyFilePatchMenuItem is the changed-file row's entry copying the commit's
+// patch of exactly this one file. The read is FormatPatchFiles with the
+// file's paths: a rename or a copy passes both the original and the current
+// path, because the path-limited git show spells the change as a rename only
+// when both ends of it are inside the pathspec — the new path alone yields a
+// patch that adds a file rather than moving it. It disables exactly as the
+// commit menu's Copy as Patch does.
+func (a *app) copyFilePatchMenuItem(m *ui.Menu, commit git.Commit, f git.FileChange) {
+	disabled := a.session.Busy() || !a.session.Loaded()
+	if m.Item("Copy as Patch").Disabled(disabled).Chosen() {
+		hash := commit.Hash
+		paths := []string{f.Path}
+		if (f.Status == 'R' || f.Status == 'C') && f.OrigPath != "" && f.OrigPath != f.Path {
+			paths = append(paths, f.OrigPath)
+		}
+		a.copyPatchReader(func(repo *git.Repo) (string, error) {
+			return repo.FormatPatchFiles(hash, paths...)
+		})
+	}
+}
+
 // copyPatchReader reads a patch text through read in the background and
 // copies it onto the clipboard. The read runs through sessionRead like the
 // Save as Patch export's — the same read function for the commit menu's

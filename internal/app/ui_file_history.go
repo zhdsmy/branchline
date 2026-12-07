@@ -548,6 +548,7 @@ func (a *app) historyFileContextMenu(m *ui.Menu, commit git.Commit, f git.FileCh
 	if m.Item("Blame…").ID("file-blame").Disabled(!blameOK).Chosen() {
 		a.openFileInspector(pageHistory, inspectorModeBlame, path, rev)
 	}
+	a.copyFilePatchMenuItem(m, commit, f)
 	a.historyFileResetMenuItems(m, commit, f)
 }
 
