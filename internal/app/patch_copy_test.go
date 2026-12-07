@@ -97,6 +97,7 @@ func TestPatchCopyMenuItemPosition(t *testing.T) {
 	h.ui.CloseMenu()
 	h.ui.Frame()
 }
+
 // While a repository write is in flight Copy as Patch is disabled exactly as
 // Save as Patch… is: the read would race the write.
 func TestPatchCopyMenuItemDisabledWhileBusy(t *testing.T) {
@@ -189,6 +190,7 @@ func TestPatchCopySupersededCopyNeverWrites(t *testing.T) {
 		t.Fatal("the superseded first copy wrote its patch to the clipboard")
 	}
 }
+
 // When git cannot read the commit the copy reports the failure and the
 // clipboard keeps whatever it held.
 func TestPatchCopyReadFailureKeepsClipboard(t *testing.T) {

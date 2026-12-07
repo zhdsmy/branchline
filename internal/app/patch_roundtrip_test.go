@@ -84,6 +84,7 @@ func TestPatchCopyClipboardApplyRoundtrip(t *testing.T) {
 	run := func(args ...string) string { return gitOutTrim(t, cloneDir, args...) }
 	roundtripCommitAssertions(t, run, sourceTree, "Patch Author <patch.author@example.com>", "add the feature")
 }
+
 // The same round trip over a loopback SSH connection: the commit's patch is
 // read with the server's git, the clipboard carries it on this Mac, and a
 // server-side clone at the parent commit applies it as a commit whose tree

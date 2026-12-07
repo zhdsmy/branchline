@@ -100,6 +100,7 @@ func TestClipboardPatchDisabledWithoutRepo(t *testing.T) {
 		t.Fatalf("a click without a repository read the clipboard; texts=%q", h.ui.Texts())
 	}
 }
+
 // An empty, whitespace-only or oversized clipboard never opens the dialog
 // and never runs a single git command: the refusal is the toast alone.
 func TestClipboardPatchRefusalsRunNoGit(t *testing.T) {
@@ -211,6 +212,7 @@ func TestClipboardPatchDialogSourceAndParity(t *testing.T) {
 	}
 	h.ui.Frame()
 }
+
 // worktreeFiles captures the bytes of every file of dir outside .git, so
 // two applications of one patch compare byte-exact.
 func worktreeFiles(t *testing.T, dir string) map[string]string {

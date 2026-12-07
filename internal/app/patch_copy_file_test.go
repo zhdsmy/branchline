@@ -79,6 +79,7 @@ func TestPatchCopyFileRowContent(t *testing.T) {
 		t.Fatalf("missing the copy toast; texts=%q", h.ui.Texts())
 	}
 }
+
 // Copy as Patch of a renamed file copies the patch as a rename — both the
 // old and the new path go into the read — so git apply --check accepts it on
 // a clone checked out at the parent commit.
