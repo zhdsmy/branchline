@@ -100,6 +100,48 @@ func (a *app) startPatchExport(cm git.Commit) {
 	})
 }
 
+// copyPatchMenuItem is the commit context menu entry copying the commit's
+// mailbox patch onto the clipboard. It disables exactly as Save as Patch
+// does — the read is the same one, and it would race a write in flight or
+// answer for a repository whose first snapshot is not in yet.
+func (a *app) copyPatchMenuItem(m *ui.Menu, cm git.Commit) {
+	disabled := a.session.Busy() || !a.session.Loaded()
+	if m.Item("Copy as Patch").Disabled(disabled).Chosen() {
+		hash := cm.Hash
+		a.copyPatchReader(func(repo *git.Repo) (string, error) {
+			return repo.FormatPatch(hash)
+		})
+	}
+}
+
+// copyPatchReader reads a patch text through read in the background and
+// copies it onto the clipboard. The read runs through sessionRead like the
+// Save as Patch export's — the same read function for the commit menu's
+// entry — so a canceled, superseded or repo-switched read never copies
+// anything, and a copy chosen twice keeps only the newer one's result. A
+// patch over the size limit never reaches the clipboard: it would hold the
+// clipboard with megabytes of text the Apply Patch dialog refuses to apply
+// anyway. The write itself cannot happen here — neither the menu's choice
+// nor this completion holds a *ui.Context — so the text is recorded for
+// patchApplyDialog, which every frame of the main window passes, to write
+// with the frame's own context.
+func (a *app) copyPatchReader(read func(*git.Repo) (string, error)) {
+	sessionRead(a.session, "patch-copy", read, func(patch string, err error) {
+		if err != nil {
+			a.toast = "Cannot copy patch: " + strings.TrimSpace(git.RedactText(err.Error()))
+			return
+		}
+		if len(patch) > patchFileSizeLimit {
+			a.toast = "Cannot copy patch: it is larger than 16 MiB"
+			return
+		}
+		clip := patchClipboardUI(a)
+		clip.write = patch
+		clip.writeReady = true
+		a.toast = "Patch copied"
+	})
+}
+
 // exportPatch reads the mailbox patch of hash in the background and writes
 // it to path on this Mac, through the generic patch export of
 // exportPatchReader.

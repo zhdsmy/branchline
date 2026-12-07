@@ -14,11 +14,40 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// patchFileSizeLimit is the largest patch file the Apply Patch dialog reads:
-// a patch bigger than 16 MiB is refused before it is read in, because its
+// patchFileSizeLimit is the largest patch text the patch actions move: the
+// Apply Patch dialog reads no bigger file, Apply Patch from Clipboard takes
+// no bigger clipboard text, and Copy as Patch writes no bigger patch. A
+// patch bigger than 16 MiB is refused before it is read in, because its
 // application through one stdin stream would hold the repository busy for a
-// long time on a file the user most likely picked by mistake.
-const patchFileSizeLimit = 16 << 20
+// long time on what the user most likely picked by mistake. It is a variable
+// rather than a constant so tests can shrink the ceiling instead of building
+// patches of 16 MiB; production never changes it.
+var patchFileSizeLimit = 16 << 20
+
+// patchClipboardUIState is the per-app clipboard queue of the patch actions:
+// the patch text a finished Copy as Patch read is still waiting to write,
+// and the request of an Apply Patch from Clipboard click the next frame
+// reads the clipboard for. Neither a menu's choice nor the completion of a
+// background read holds a *ui.Context, and mygo's clipboard answers only
+// with one, so both directions cross here: the writers record, the readers
+// consume, and patchApplyDialog — mounted on every frame of the main
+// window — moves the text with the frame's own context. The state survives
+// repository switches and dialog openings: the clipboard belongs to the
+// machine, not to a repository or a dialog.
+type patchClipboardUIState struct {
+	write      string
+	writeReady bool
+	readIntent bool
+}
+
+// patchClipboardUI returns the app's clipboard queue of the patch actions,
+// creating it on first use. Unlike the dialog state it never resets: a patch
+// read finishing around a repository switch is dropped by the read itself,
+// and one recorded before the switch is a text like any other the user
+// copies.
+func patchClipboardUI(a *app) *patchClipboardUIState {
+	return featureState(a, func() *patchClipboardUIState { return &patchClipboardUIState{} })
+}
 
 // pickPatchFileFn shows the system open dialog of the Apply Patch menu item:
 // a single file, filtered to patches but accepting any file. It is a
@@ -153,7 +182,7 @@ func readPatchFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, patchFileSizeLimit+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(patchFileSizeLimit)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -253,6 +282,12 @@ func patchCheckText(pred git.PatchPrediction) (string, patchCheckTone) {
 // the user with the outcome nowhere visible.
 func (a *app) patchApplyDialog(c *ui.Context) {
 	p := a.pal
+	clip := patchClipboardUI(a)
+	if clip.writeReady {
+		clip.writeReady = false
+		c.WriteClipboard(clip.write)
+		clip.write = ""
+	}
 	st := patchApplyUI(a)
 	if !st.open {
 		return
