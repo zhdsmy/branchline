@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // rightClickCommitRow opens the context menu of the commit row as a user
@@ -56,10 +58,10 @@ func TestRemoteWebCommitMenuOpensPage(t *testing.T) {
 	menu := h.ui.Menu()
 	viewIdx := slices.Index(menu, "View on 'GitHub'")
 	copyIdx := slices.Index(menu, "Copy as Patch")
-	if copyIdx < 0 || viewIdx != copyIdx+2 || menu[copyIdx+1] != "-" {
+	if copyIdx < 0 || viewIdx != copyIdx+2 || copyIdx+1 >= len(menu) || menu[copyIdx+1] != "-" {
 		t.Fatalf("menu %q: View on 'GitHub' at %d, want one separator after Copy as Patch at %d", menu, viewIdx, copyIdx)
 	}
-	if viewIdx < 0 || menu[viewIdx+1] != "-" || menu[viewIdx+2] != "Copy Commit SHA" {
+	if viewIdx < 0 || viewIdx+2 >= len(menu) || menu[viewIdx+1] != "-" || menu[viewIdx+2] != "Copy Commit SHA" {
 		t.Fatalf("menu %q: View on 'GitHub' not followed by the copy items' separator", menu)
 	}
 
@@ -114,8 +116,9 @@ func TestRemoteWebCommitMenuUnhostedOriginFallsBack(t *testing.T) {
 	}
 }
 
-// With origin and another hosted remote both present the page targets
-// origin, not the first remote of the snapshot's order.
+// With origin and another hosted remote both present, both View on '<service>'
+// and Push and Create Pull Request default to origin, not the first remote of
+// the snapshot's order.
 func TestRemoteWebCommitMenuOriginPreferred(t *testing.T) {
 	repo, _ := hostedRepoFixture(t, "web-commit-origin-pref", "https://github.com/example/demo.git")
 	// aaaa sorts before origin in the reference scan, so the snapshot lists
@@ -126,6 +129,7 @@ func TestRemoteWebCommitMenuOriginPreferred(t *testing.T) {
 	repo.Git("fetch", "-q", "aaaa")
 	repo.Git("remote", "set-url", "aaaa", "https://gitlab.com/example/demo.git")
 	repo.Git("remote", "set-url", "--push", "aaaa", aaaaBare)
+	repo.Git("branch", "feature")
 	c1 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 	h := openHostedRepo(t, repo)
@@ -138,6 +142,15 @@ func TestRemoteWebCommitMenuOriginPreferred(t *testing.T) {
 	if !slices.Equal(*opened, []string{want}) {
 		t.Fatalf("opened = %q, want %q — origin's service, not the first listed remote's", *opened, want)
 	}
+
+	// Push and Create Pull Request shares preferredHostedRemote: with aaaa
+	// sorted before origin, the dialog must still default to origin (GitHub).
+	openPushPRDialog(t, h, "feature")
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Push PR Remote")
+	if !ok || sel.Value != "origin (GitHub)" {
+		t.Fatalf("Push PR Remote default = (%q, ok=%v), want %q", sel.Value, ok, "origin (GitHub)")
+	}
+	clickDialogButton(t, h, "Cancel")
 }
 
 // A repository without a hosted remote offers no web group at all: no item
@@ -156,6 +169,9 @@ func TestRemoteWebCommitMenuHiddenWithoutHostedRemote(t *testing.T) {
 		if strings.HasPrefix(item, "View on ") {
 			t.Fatalf("menu %q offers View on without a hosted remote", menu)
 		}
+	}
+	if len(menu) < 5 {
+		t.Fatalf("menu %q too short to hold Copy as Patch and the copy tail", menu)
 	}
 	tail := menu[len(menu)-4:]
 	if tail[0] != "-" || tail[1] != "Copy Commit SHA" || tail[2] != "Copy Commit Subject" || tail[3] != "Copy Commit Info" {
@@ -255,6 +271,8 @@ func TestRemoteWebCommitPages(t *testing.T) {
 			"https://gitea.example.com/owner/repo/commit/" + hash40},
 		{"github sha256", "https://github.com/owner/repo.git", hash64,
 			"https://github.com/owner/repo/commit/" + hash64},
+		{"github strips credentials", "https://user:s3cr3t@github.com/owner/repo.git?token=x#frag", hash40,
+			"https://github.com/owner/repo/commit/" + hash40},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
