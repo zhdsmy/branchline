@@ -14,11 +14,40 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// patchFileSizeLimit is the largest patch file the Apply Patch dialog reads:
-// a patch bigger than 16 MiB is refused before it is read in, because its
+// patchFileSizeLimit is the largest patch text the patch actions move: the
+// Apply Patch dialog reads no bigger file, Apply Patch from Clipboard takes
+// no bigger clipboard text, and Copy as Patch writes no bigger patch. A
+// patch bigger than 16 MiB is refused before it is read in, because its
 // application through one stdin stream would hold the repository busy for a
-// long time on a file the user most likely picked by mistake.
-const patchFileSizeLimit = 16 << 20
+// long time on what the user most likely picked by mistake. It is a variable
+// rather than a constant so tests can shrink the ceiling instead of building
+// patches of 16 MiB; production never changes it.
+var patchFileSizeLimit = 16 << 20
+
+// patchClipboardUIState is the per-app clipboard queue of the patch actions:
+// the patch text a finished Copy as Patch read is still waiting to write,
+// and the request of an Apply Patch from Clipboard click the next frame
+// reads the clipboard for. Neither a menu's choice nor the completion of a
+// background read holds a *ui.Context, and mygo's clipboard answers only
+// with one, so both directions cross here: the writers record, the readers
+// consume, and patchApplyDialog — mounted on every frame of the main
+// window — moves the text with the frame's own context. The state survives
+// repository switches and dialog openings: the clipboard belongs to the
+// machine, not to a repository or a dialog.
+type patchClipboardUIState struct {
+	write      string
+	writeReady bool
+	readIntent bool
+}
+
+// patchClipboardUI returns the app's clipboard queue of the patch actions,
+// creating it on first use. Unlike the dialog state it never resets: a patch
+// read finishing around a repository switch is dropped by the read itself,
+// and one recorded before the switch is a text like any other the user
+// copies.
+func patchClipboardUI(a *app) *patchClipboardUIState {
+	return featureState(a, func() *patchClipboardUIState { return &patchClipboardUIState{} })
+}
 
 // pickPatchFileFn shows the system open dialog of the Apply Patch menu item:
 // a single file, filtered to patches but accepting any file. It is a
@@ -57,6 +86,10 @@ type patchApplyUIState struct {
 	picking  bool
 	gen      int
 	fileName string
+	// fromClipboard marks a patch read from the clipboard rather than a
+	// file: the dialog's source row reads Clipboard under Source: then,
+	// and the success toast names the clipboard instead of a file name.
+	fromClipboard bool
 	// patch is immutable once stored: the check and apply workers read it
 	// without copying, so nothing may write into the slice afterwards.
 	patch []byte
@@ -153,7 +186,7 @@ func readPatchFile(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, patchFileSizeLimit+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(patchFileSizeLimit)+1))
 	if err != nil {
 		return nil, err
 	}
@@ -171,17 +204,53 @@ func readPatchFile(path string) ([]byte, error) {
 // options, results, errors — carries over. The first prediction starts at
 // once, because the Apply button waits on it.
 func (a *app) openPatchApplyDialog(path string, data []byte) {
+	a.openPatchApplySource(filepath.Base(path), false, data)
+}
+
+// openPatchApplySource is the one opening of the Apply Patch dialog both
+// sources share: name is what the dialog's source row shows — the file's
+// base name under File:, or Clipboard under Source: — and clipboard marks
+// which of the two it is, for the row's label and the success toast.
+func (a *app) openPatchApplySource(name string, clipboard bool, data []byte) {
 	st := patchApplyUI(a)
 	gen := st.gen + 1
 	*st = patchApplyUIState{
-		repoGen:   a.session.Generation(),
-		open:      true,
-		gen:       gen,
-		fileName:  filepath.Base(path),
-		patch:     data,
-		canCommit: git.PatchHasCommitHeader(data),
+		repoGen:       a.session.Generation(),
+		open:          true,
+		gen:           gen,
+		fileName:      name,
+		fromClipboard: clipboard,
+		patch:         data,
+		canCommit:     git.PatchHasCommitHeader(data),
 	}
 	a.startPatchCheck(st)
+}
+
+// startPatchFromClipboard is the Apply Patch from Clipboard menu item. A
+// menu item's Click runs outside any frame, without a *ui.Context — the
+// only voice the clipboard answers — so the click records the request and
+// patchApplyDialog, mounted on every frame of the main window, reads the
+// text with the next frame's own context: what is on the clipboard then,
+// not what was there at the click.
+func (a *app) startPatchFromClipboard() {
+	patchClipboardUI(a).readIntent = true
+}
+
+// openClipboardPatch consumes the clipboard request of the menu item with
+// the frame's clipboard. An empty or whitespace-only clipboard and one over
+// the size limit are refused with a toast before anything opens, so no git
+// command ever runs for them; anything else opens the same Apply Patch
+// dialog a file opens, with Clipboard as its source.
+func (a *app) openClipboardPatch(text string) {
+	if strings.TrimSpace(text) == "" {
+		a.toast = "The clipboard holds no patch"
+		return
+	}
+	if len(text) > patchFileSizeLimit {
+		a.toast = "The clipboard patch is larger than 16 MiB"
+		return
+	}
+	a.openPatchApplySource("Clipboard", true, []byte(text))
 }
 
 // closePatchApplyDialog closes the Apply Patch dialog. The generation
@@ -253,13 +322,27 @@ func patchCheckText(pred git.PatchPrediction) (string, patchCheckTone) {
 // the user with the outcome nowhere visible.
 func (a *app) patchApplyDialog(c *ui.Context) {
 	p := a.pal
+	clip := patchClipboardUI(a)
+	if clip.writeReady {
+		clip.writeReady = false
+		c.WriteClipboard(clip.write)
+		clip.write = ""
+	}
+	if clip.readIntent {
+		clip.readIntent = false
+		a.openClipboardPatch(c.ReadClipboard())
+	}
 	st := patchApplyUI(a)
 	if !st.open {
 		return
 	}
 	applyDisabled := a.session.Busy() || st.applying || !st.checkDone
 	_, cancelled, confirmed := dialogFrame(c, p, "patch-apply-modal", &st.open, "Apply Patch", 480, func() {
-		ui.Field(c, "File:", func() {
+		sourceLabel := "File:"
+		if st.fromClipboard {
+			sourceLabel = "Source:"
+		}
+		ui.Field(c, sourceLabel, func() {
 			ui.Text(c, st.fileName).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
 		})
 		if ui.Checkbox(c.Key("patch-apply-stage"), &st.stage, "Stage changes").Disabled(st.applying).Changed() {
@@ -331,6 +414,7 @@ func (a *app) submitPatchApply(st *patchApplyUIState) {
 		Commit:   st.commit,
 	}
 	name := st.fileName
+	clipboard := st.fromClipboard
 	st.applying = true
 	st.checking = false
 	st.applyErr = ""
@@ -351,7 +435,11 @@ func (a *app) submitPatchApply(st *patchApplyUIState) {
 		}
 		cur.open = false
 		cur.gen++
-		a.toast = "Applied " + name
+		if clipboard {
+			a.toast = "Applied the patch from the clipboard"
+		} else {
+			a.toast = "Applied " + name
+		}
 	})
 	if !started {
 		st.applying = false

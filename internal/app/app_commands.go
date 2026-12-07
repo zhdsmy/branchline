@@ -212,6 +212,11 @@ var appCommands = []appCommand{
 			a.startPatchPicking()
 		}
 	}},
+	{ID: menuIDApplyPatchClipboard, Title: "Apply Patch from Clipboard", Menu: "Repository", Enable: cmdEnableHasRepo, Run: func(a *app) {
+		if a.session.HasRepo() {
+			a.startPatchFromClipboard()
+		}
+	}},
 	{ID: menuIDUpdateSubmodules, Title: "Update Submodules", Menu: "Repository", Enable: cmdEnableUpdateSubmodules, Run: func(a *app) {
 		if a.menuUpdateSubmodulesEnabled() {
 			a.startSubmoduleUpdate(nil, true)

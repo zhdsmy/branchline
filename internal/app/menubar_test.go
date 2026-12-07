@@ -176,6 +176,7 @@ var menuBarSpec = []struct {
 		{menuIDNewTag, "New Tag…", "Shift+CmdOrCtrl+G"},
 		{menuIDNewWorktree, "New Worktree…", ""},
 		{menuIDApplyPatch, "Apply Patch…", ""},
+		{menuIDApplyPatchClipboard, "Apply Patch from Clipboard", ""},
 		{menuIDUpdateSubmodules, "Update Submodules", ""},
 		{menuIDAddSubmodule, "Add Submodule…", ""},
 		{menuIDShowInFinder, "Show in Finder", "Ctrl+CmdOrCtrl+O"},
