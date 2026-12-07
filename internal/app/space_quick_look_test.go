@@ -9,6 +9,18 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+// assertNoOpenToast verifies no failure toast of opening a file shows: the
+// pipeline surfaces every failure as one "Cannot open <name>:" toast, and
+// the frame showing it consumes the app's toast field — so the toast's
+// absence is only provable in the rendered texts, never in the field.
+func assertNoOpenToast(t *testing.T, h *testHarness, name string) {
+	t.Helper()
+	joined := strings.Join(h.ui.Texts(), "\n")
+	if strings.Contains(joined, "Cannot open "+name+":") {
+		t.Fatalf("a failure toast for %q shows; texts=%q", name, joined)
+	}
+}
+
 // pressSpaceQuickLook clicks the file row labeled rowLabel — focusing its
 // list or row exactly as a user does — and presses Space on it, then drains
 // the open pipeline's background read.
@@ -285,9 +297,7 @@ func TestSpaceQuickLookChangesDeletedRowSilent(t *testing.T) {
 	pressSpaceQuickLook(t, h, "Unstaged gone.txt")
 
 	assertNoOpens(t, capture)
-	if h.app.toast != "" {
-		t.Fatalf("toast after space on the deleted row = %q, want silence", h.app.toast)
-	}
+	assertNoOpenToast(t, h, "gone.txt")
 }
 
 // Space on a conflicted file's row previews exactly what the row's Quick
@@ -389,9 +399,7 @@ func TestSpaceQuickLookAllFilesSubmoduleSilent(t *testing.T) {
 	pressSpaceQuickLook(t, h, fileRowLabel("sub"))
 
 	assertNoOpens(t, capture)
-	if h.app.toast != "" {
-		t.Fatalf("toast after space on the submodule row = %q, want silence", h.app.toast)
-	}
+	assertNoOpenToast(t, h, "sub")
 }
 
 // Space with the focus in the History commit list previews nothing: the
@@ -413,9 +421,7 @@ func TestSpaceQuickLookCommitListSilent(t *testing.T) {
 	h.drain()
 
 	assertNoOpens(t, capture)
-	if h.app.toast != "" {
-		t.Fatalf("toast after space in the commit list = %q, want silence", h.app.toast)
-	}
+	assertNoOpenToast(t, h, "file.txt")
 }
 
 // Space typed into the commit message box is text, exactly as before the
