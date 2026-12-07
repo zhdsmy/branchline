@@ -221,6 +221,15 @@ func (a *app) historyPage(c *ui.Context) {
 
 	c.OnWindowShortcut(ui.Cmd, ui.KeyF, a.openHistorySearch)
 
+	// The detail pane's diff of a file in a commit or between two of them
+	// offers the history of the lines a change covers: the hook is the
+	// panel's way into the inspector, built once and reinstalled only when
+	// the panel itself is remade, so no frame allocates for it.
+	if hv.diff.lineHistoryHook == nil {
+		hv.diff.lineHistoryHook = func(path, rev string, start, end int) {
+			a.openLineHistoryAt(pageHistory, path, rev, start, end)
+		}
+	}
 	ui.Column(c.Key("history-page")).Fill().Padding(top, 0, 0, 0).Children(func() {
 		a.startMark(c)
 		a.commitOperationBanner(c, p)

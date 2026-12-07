@@ -250,6 +250,22 @@ type diffPanel struct {
 	// none is. It lives beside the diff rather than in it so a reload of
 	// the diff neither drops nor answers it.
 	discard *diffDiscardState
+	// lineHistoryHook is the panel's way into the file inspector's line
+	// history, set by the page the panel renders on — or never, where no
+	// inspector can open. While it is set, the diff of one file in a
+	// commit or between two commits offers the history of the lines a
+	// change covers on the action bar; every other diff is unaffected.
+	// It is configuration, not content: reloading or clearing the diff
+	// keeps it, and the owner reinstalls it when the panel itself is
+	// remade. The hook carries the page it was built for, so installing
+	// it costs one closure per panel rather than an allocation a frame.
+	lineHistoryHook func(path, rev string, start, end int)
+	// historyActionText and historyActionRender back the commit-diff line
+	// history action bar without allocating a new closure or escaping the
+	// palette struct on every frame. syncLineActions refreshes the color
+	// from the frame's palette and initializes the closure once per panel.
+	historyActionText   ui.Color
+	historyActionRender func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions)
 }
 
 func (d *diffPanel) limit() int {
