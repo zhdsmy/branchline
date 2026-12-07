@@ -331,7 +331,7 @@ func (a *app) stashRow(c *ui.Context, s git.Stash) {
 	key := stashRowKey(s)
 	selected := st.selectedKey == key
 
-	row := ui.ButtonBase(c.Key("stash-"+s.Name)).
+	row := ui.ButtonBase(c.Key("stash-" + s.Name)).
 		Height(26).
 		PaddingX(10).
 		Gap(8).
