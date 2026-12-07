@@ -112,6 +112,11 @@ type screenshotState struct {
 	name  string
 	setup func(t *testing.T) *testHarness
 	crop  screenshotCropMode
+	// freshPerTheme keeps the comparison path on the historical one fixture
+	// per theme for a scene whose captured state does not survive the first
+	// capture unchanged. The default shares one fixture between the light
+	// and the dark capture, since nothing about a capture mutates the app.
+	freshPerTheme bool
 	// region is the rectangle of the main window screenshotCropRegion keeps,
 	// in window points before the backing scale is applied. It is read only
 	// in that crop mode.
@@ -271,13 +276,28 @@ func TestUIScreenshots(t *testing.T) {
 
 	for _, state := range screenshotStates() {
 		t.Run(state.name, func(t *testing.T) {
+			// The light and dark comparisons of one scene share a single
+			// fixture: a capture renders and reads pixels but never mutates
+			// the app, so preparing the scene twice only repeats the same
+			// git and rendering work. The shared harness lives on this
+			// subtest's *testing.T, whose cleanups run after both leaf
+			// themes complete. Scenes pinned to freshPerTheme keep the
+			// historical one fixture per theme instead, matching the
+			// baselines the update path regenerates per theme.
+			var shared *testHarness
+			if !state.freshPerTheme {
+				shared = prepareScreenshotState(t, state.setup)
+			}
 			for _, dark := range []bool{false, true} {
 				theme := "light"
 				if dark {
 					theme = "dark"
 				}
 				t.Run(theme, func(t *testing.T) {
-					h := prepareScreenshotState(t, state.setup)
+					h := shared
+					if state.freshPerTheme {
+						h = prepareScreenshotState(t, state.setup)
+					}
 					compareScreenshotState(t, h, state, theme, dark, baseline, host)
 				})
 			}

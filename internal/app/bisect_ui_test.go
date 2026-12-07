@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,14 +22,49 @@ import (
 // bisectLinearFixture builds a linear main history of n commits modifying
 // f.txt, returning the hashes oldest first: hashes[0] is the commit the
 // tests mark good, hashes[n-1] the tip they start the bisect from as bad.
+// The n commits go into one fast-import stream chaining onto the existing
+// HEAD when the repository already has commits, one reset aligns the
+// worktree and index with the new tip, and one log invocation reads every
+// hash back, so the fixture costs four git processes instead of three per
+// commit.
 func bisectLinearFixture(t *testing.T, repo *gitRepoFixture, n int) []string {
 	t.Helper()
-	hashes := make([]string, 0, n)
-	for i := 1; i <= n; i++ {
-		body := fmt.Sprintf("revision %d\n", i)
-		hashes = append(hashes, repo.CommitFile("f.txt", body, fmt.Sprintf("revision %d", i)))
+	var base string
+	if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "HEAD"); err == nil {
+		base = strings.TrimSpace(out)
 	}
-	return hashes
+	var stream strings.Builder
+	for i := 1; i <= n; i++ {
+		subject := fmt.Sprintf("revision %d", i)
+		content := fmt.Sprintf("revision %d\n", i)
+		fmt.Fprintf(&stream, "commit refs/heads/main\nmark :%d\n", i)
+		fmt.Fprintf(&stream, "author Branchline Test <test@branchline.local> %d +0000\n", 1700000000+i)
+		fmt.Fprintf(&stream, "committer Branchline Test <test@branchline.local> %d +0000\n", 1700000000+i)
+		fmt.Fprintf(&stream, "data %d\n%s\n", len(subject), subject)
+		if i > 1 {
+			fmt.Fprintf(&stream, "from :%d\n", i-1)
+		} else if base != "" {
+			fmt.Fprintf(&stream, "from %s\n", base)
+		}
+		fmt.Fprintf(&stream, "M 100644 inline f.txt\ndata %d\n%s\n", len(content), content)
+	}
+	cmd := exec.Command("git", "fast-import", "--quiet")
+	cmd.Dir = repo.Path()
+	cmd.Env = append(os.Environ(),
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	cmd.Stdin = strings.NewReader(stream.String())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	repo.Git("reset", "--hard", "-q")
+	listed := strings.Fields(repo.Git("log", "--reverse", "--format=%H", "-n", fmt.Sprintf("%d", n), "main"))
+	if len(listed) != n {
+		t.Fatalf("git log -n %d main listed %d commits: %v, want the %d revisions just imported", n, len(listed), listed, n)
+	}
+	return listed
 }
 
 // chooseBisectMenu right-clicks the commit row of hash and chooses the item
