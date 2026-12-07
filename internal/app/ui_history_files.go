@@ -610,6 +610,18 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 					}
 				}
 			}
+			// Space acts on the row the selection rests on: a folder row
+			// activates as its click does, a file row previews its version
+			// at the commit exactly as its Quick Look menu entry does. The
+			// keyboard focus never leaves the list for a file row — the
+			// rows only draw — so the key always arrives here.
+			if st.treeList.Shortcut(c, 0, ui.KeySpace) && st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
+				if row := cache.rows[st.treeRowSel]; row.folder {
+					a.activateHistoryAllFilesFolder(row)
+				} else {
+					a.quickLookFileRow(historyAllFilesOpenTarget(a, row.entry))
+				}
+			}
 		})
 }
 
@@ -678,9 +690,18 @@ func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, r
 		a.historyAllFilesFolderMenu(m, row.fullPath)
 	})
 	if b.Clicked() {
-		st.focusFolder = row.fullPath
-		a.setHistoryFilesFolderExpanded(row.fullPath, !expanded)
+		a.activateHistoryAllFilesFolder(row)
 	}
+}
+
+// activateHistoryAllFilesFolder is the activation of a folder row of the
+// all-files tree: the focus rests on it and its expansion toggles. The
+// row's click and the Space the selection reaches it through share the one
+// act.
+func (a *app) activateHistoryAllFilesFolder(row historyFilesRow) {
+	st := &a.historyView.filesView
+	st.focusFolder = row.fullPath
+	a.setHistoryFilesFolderExpanded(row.fullPath, !st.expanded[row.fullPath])
 }
 
 // historyAllFilesFileRow renders one entry of the tree: an icon for the

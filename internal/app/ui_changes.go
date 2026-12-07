@@ -1161,6 +1161,14 @@ func (a *app) changesFileRow(c *ui.Context, f git.FileChange, staged bool, depth
 		if b.Clicked() {
 			a.selectChange(f, staged)
 		}
+		// The row's button is what a click focuses, so Space arrives here:
+		// it previews the file exactly as the row's Quick Look menu entry
+		// does instead of pressing the button again. Folder rows register
+		// nothing, so their Space keeps clicking — expanding or collapsing
+		// — as it always did.
+		if b.Shortcut(0, ui.KeySpace) {
+			a.quickLookFileRow(changesFileOpenTarget(a, f))
+		}
 		a.remoteEditBadge(c, f)
 
 		if !staged {

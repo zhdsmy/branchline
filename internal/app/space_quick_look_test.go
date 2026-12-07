@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -218,5 +220,176 @@ func TestSpaceQuickLookMatchesMenuPreview(t *testing.T) {
 	keyboard := assertSnapshotFile(t, previewed[1:], snapParent, "file.txt", repo.Git("show", second+":file.txt"), "keyboard preview")
 	if menu == "" || keyboard == "" {
 		t.Fatal("unreachable: the assertions above return the snapshot paths")
+	}
+}
+
+// Space on a file row of Local Changes previews the working-tree file
+// itself — never a snapshot copy — whether the change is staged or not.
+func TestSpaceQuickLookChangesRowsPreviewWorktreeFile(t *testing.T) {
+	repo := newGitRepo(t, "sql-changes-local")
+	repo.CommitFile("mod.txt", "base mod\n", "initial mod")
+	repo.CommitFile("staged.txt", "base staged\n", "initial staged")
+	repo.WriteFile("mod.txt", "base mod\nunstaged\n")
+	repo.WriteFile("staged.txt", "base staged\nstaged\n")
+	repo.Git("add", "staged.txt")
+
+	h := openChangesHarness(t, repo)
+	capture, snapParent := installOpenFileSeams(t, h)
+
+	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
+	for _, row := range []string{"Unstaged mod.txt", "Staged staged.txt"} {
+		pressSpaceQuickLook(t, h, row)
+	}
+
+	previewed := capture.previewedPaths()
+	if len(previewed) != 2 {
+		t.Fatalf("previews = %q, want one per row", previewed)
+	}
+	for i, want := range []string{filepath.Join(root, "mod.txt"), filepath.Join(root, "staged.txt")} {
+		if previewed[i] != want {
+			t.Fatalf("preview %d = %q, want the working-tree file %q itself, not a copy", i, previewed[i], want)
+		}
+		if strings.HasPrefix(previewed[i], snapParent) {
+			t.Fatalf("preview %d is inside the snapshot parent: a copy was made for a local repository", i)
+		}
+	}
+	if got := extSnapshotDirs(t, snapParent); len(got) != 0 {
+		t.Fatalf("snapshot folders after the space previews = %v, want none", got)
+	}
+	assertNoOpenExtras(t, capture, "preview")
+}
+
+// Space on a row of a file the working tree no longer has does nothing: its
+// open entries are disabled in the menu, so the key is as silent as they
+// are — no preview and no toast.
+func TestSpaceQuickLookChangesDeletedRowSilent(t *testing.T) {
+	repo := newGitRepo(t, "sql-changes-deleted")
+	repo.CommitFile("gone.txt", "was here\n", "seed gone")
+	if err := os.Remove(filepath.Join(repo.Path(), "gone.txt")); err != nil {
+		t.Fatalf("delete gone.txt: %v", err)
+	}
+
+	h := openChangesHarness(t, repo)
+	capture, _ := installOpenFileSeams(t, h)
+	snap := h.app.session.Snapshot().Status
+	var deleted bool
+	for _, f := range snap.Unstaged {
+		if f.Status == 'D' {
+			deleted = true
+		}
+	}
+	if !deleted {
+		t.Fatalf("fixture: unstaged = %+v, want a deletion", snap.Unstaged)
+	}
+
+	pressSpaceQuickLook(t, h, "Unstaged gone.txt")
+
+	assertNoOpens(t, capture)
+	if h.app.toast != "" {
+		t.Fatalf("toast after space on the deleted row = %q, want silence", h.app.toast)
+	}
+}
+
+// Space on a conflicted file's row previews exactly what the row's Quick
+// Look menu entry previews: the working-tree file the conflict left behind.
+func TestSpaceQuickLookConflictRow(t *testing.T) {
+	repo := newGitRepo(t, "sql-conflict")
+	repo.CommitFile("conflict.txt", "base\n", "initial conflict")
+	repo.Git("checkout", "-q", "-b", "side")
+	repo.CommitFile("conflict.txt", "side\n", "side change")
+	repo.Git("checkout", "-q", "main")
+	repo.CommitFile("conflict.txt", "main\n", "main change")
+	if _, err := tryGitCommand(repo.Path(), "merge", "side"); err == nil {
+		t.Fatal("fixture broken: the merge of side did not conflict")
+	}
+
+	h := openChangesHarness(t, repo)
+	capture, _ := installOpenFileSeams(t, h)
+	if len(h.app.session.Snapshot().Status.Conflicts) == 0 {
+		t.Fatal("fixture broken: no conflicted files in the snapshot")
+	}
+
+	pressSpaceQuickLook(t, h, "Conflicted conflict.txt")
+
+	root := strings.TrimSpace(repo.Git("rev-parse", "--show-toplevel"))
+	previewed := capture.previewedPaths()
+	want := filepath.Join(root, "conflict.txt")
+	if len(previewed) != 1 || previewed[0] != want {
+		t.Fatalf("previews = %q, want exactly the working-tree file %q", previewed, want)
+	}
+	assertNoOpenExtras(t, capture, "preview")
+}
+
+// Space on a file row of the all-files tree previews the file's version at
+// the commit the tree lists.
+func TestSpaceQuickLookAllFilesRow(t *testing.T) {
+	repo, one, _ := historyFilesFixture(t, "sql-allfiles")
+	h := newTestApp(t)
+	capture, snapParent := installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, one, "files commit one")
+	h.drain()
+	clickHistoryFilesView(t, h, "All Files")
+	h.drain()
+
+	pressSpaceQuickLook(t, h, fileRowLabel("root.txt"))
+
+	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, one, "root.txt", "space preview")
+	assertNoOpenExtras(t, capture, "preview")
+}
+
+// Space on a file nested in the tree's folders previews the same committed
+// version once its folder shows it.
+func TestSpaceQuickLookAllFilesNestedRow(t *testing.T) {
+	repo, one, _ := historyFilesFixture(t, "sql-allfiles-nested")
+	h := newTestApp(t)
+	capture, snapParent := installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, one, "files commit one")
+	h.drain()
+	clickHistoryFilesView(t, h, "All Files")
+	h.drain()
+
+	for _, folder := range []string{"Folder chain", "Folder chain/deep", "Folder chain/deep/down"} {
+		mustClick(t, h, folder)
+		h.ui.Frame()
+	}
+	if !historyFileRowShown(h, "chain/deep/down/alpha.txt") {
+		t.Fatalf("alpha.txt missing with every level expanded; texts=%q", h.ui.Texts())
+	}
+
+	pressSpaceQuickLook(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
+
+	assertSnapshotCopy(t, capture.previewedPaths(), snapParent, repo, one, "chain/deep/down/alpha.txt", "space preview")
+	assertNoOpenExtras(t, capture, "preview")
+}
+
+// Space on a submodule row of the all-files tree does nothing: the entry is
+// a commit object, not a blob, so its open entries are disabled and the key
+// is as silent as they are.
+func TestSpaceQuickLookAllFilesSubmoduleSilent(t *testing.T) {
+	src := newGitRepo(t, "sql-allfiles-sub-src")
+	src.CommitFile("inner.txt", "inner\n", "inner commit")
+	repo := newGitRepo(t, "sql-allfiles-sub")
+	repo.Git("-c", "protocol.file.allow=always", "submodule", "add", "--", src.Path(), "sub")
+	repo.Git("commit", "-m", "add submodule")
+	head := headOf(t, repo)
+
+	h := newTestApp(t)
+	capture, _ := installOpenFileSeams(t, h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, head, "add submodule")
+	h.drain()
+	clickHistoryFilesView(t, h, "All Files")
+	h.drain()
+	if !historyFileRowShown(h, "sub") {
+		t.Fatalf("submodule row missing; texts=%q", h.ui.Texts())
+	}
+
+	pressSpaceQuickLook(t, h, fileRowLabel("sub"))
+
+	assertNoOpens(t, capture)
+	if h.app.toast != "" {
+		t.Fatalf("toast after space on the submodule row = %q, want silence", h.app.toast)
 	}
 }
