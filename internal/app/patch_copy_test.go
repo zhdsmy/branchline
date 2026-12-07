@@ -98,17 +98,37 @@ func TestPatchCopyMenuItemPosition(t *testing.T) {
 	h.ui.Frame()
 }
 
-// While a repository write is in flight Copy as Patch is disabled exactly as
-// Save as Patch… is: the read would race the write.
+// While a repository write is in flight or before the first snapshot loads,
+// Copy as Patch is disabled exactly as Save as Patch… is: the read would race
+// the write or answer for an unloaded repository.
 func TestPatchCopyMenuItemDisabledWhileBusy(t *testing.T) {
 	repo := newGitRepo(t, "patch-copy-busy")
 	c1 := repo.CommitFile("base.txt", "base\n", "base commit")
+	repo.WriteFile("pending.txt", "pending\n")
 
 	h := newTestApp(t)
-	openHistoryPage(t, h, repo.StoreRepo())
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes: %v", err)
+	}
+	h.ui.Frame()
 
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	// Real write in flight: stage a file while workers are paused.
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Stage pending.txt"); err != nil {
+		t.Fatalf("click Stage pending.txt: %v", err)
+	}
+	writeWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if !h.app.session.Busy() {
+		t.Fatal("session not busy while the stage worker is held")
+	}
+
+	if err := h.ui.Click("History"); err != nil {
+		t.Fatalf("click History while busy: %v", err)
+	}
+	h.ui.Frame()
 	row := commitRowLabel(c1, "base commit")
 	if err := h.ui.RightClick(row); err != nil {
 		t.Fatalf("right-click commit row while busy: %v", err)
@@ -118,11 +138,32 @@ func TestPatchCopyMenuItemDisabledWhileBusy(t *testing.T) {
 		t.Fatalf("choosing Copy as Patch while busy = %v, want a disabled error", err)
 	}
 	h.ui.CloseMenu()
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(writeWorker)
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("stage write failed: %v", err)
+	}
+	if got := h.ui.Clipboard(); got != "" {
+		t.Fatalf("a disabled busy copy wrote %d bytes to the clipboard, want none", len(got))
+	}
+
+	// Before the first snapshot is marked loaded the item is disabled too.
+	h.app.session.loaded = false
+	h.ui.Frame()
+	if err := h.ui.RightClick(row); err != nil {
+		t.Fatalf("right-click commit row while unloaded: %v", err)
+	}
+	err = h.ui.ChooseMenuItem("Copy as Patch")
+	if err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("choosing Copy as Patch while unloaded = %v, want a disabled error", err)
+	}
+	h.ui.CloseMenu()
+	h.app.session.loaded = true
 	h.ui.Frame()
 	if got := h.ui.Clipboard(); got != "" {
-		t.Fatalf("a disabled copy wrote %d bytes to the clipboard, want none", len(got))
+		t.Fatalf("a disabled unloaded copy wrote %d bytes to the clipboard, want none", len(got))
 	}
 }
 
@@ -276,4 +317,68 @@ func TestPatchCopyRepoSwitchDropsLateResult(t *testing.T) {
 	if got := h.ui.Clipboard(); got != "sentinel" {
 		t.Fatalf("clipboard after the repo switch = %d bytes, want the untouched sentinel", len(got))
 	}
+}
+
+// Because the clipboard flush runs at the frame root, a finished copy still
+// reaches the clipboard when the user has switched to another page or opened
+// another modal dialog while the background read was in flight.
+func TestPatchCopyFlushesOnOtherPageAndWithDialogOpen(t *testing.T) {
+	repo := newGitRepo(t, "patch-copy-flush")
+	c1 := repo.CommitFile("one.txt", "one\n", "first commit")
+	c2 := repo.CommitFile("two.txt", "two\n", "second commit")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	// Switch to Local Changes while the read is in flight.
+	h.ui.SetClipboard("")
+	h.queue.PauseWorkers()
+	chooseCopyAsPatch(t, h, c1, "first commit")
+	read1 := h.queue.WaitWorker(t)
+	if err := h.ui.Click("Changes"); err != nil {
+		t.Fatalf("click Changes while copy read is out: %v", err)
+	}
+	h.ui.Frame()
+	if h.app.route.page != pageChanges {
+		t.Fatalf("page = %v, want Local Changes before flushing the copy", h.app.route.page)
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(read1)
+	h.drain()
+
+	want1 := gitShowEmail(t, repo.Path(), c1)
+	if got := h.ui.Clipboard(); got != want1 {
+		t.Fatalf("clipboard after flushing on Local Changes = %d bytes, want %d bytes", len(got), len(want1))
+	}
+	if !h.ui.HasText("Patch copied") {
+		t.Fatalf("missing copy toast on Local Changes; texts=%q", h.ui.Texts())
+	}
+
+	// Open another modal dialog (New Branch) while the read is in flight.
+	if err := h.ui.Click("History"); err != nil {
+		t.Fatalf("click History: %v", err)
+	}
+	h.ui.Frame()
+	h.ui.SetClipboard("")
+	h.queue.PauseWorkers()
+	chooseCopyAsPatch(t, h, c2, "second commit")
+	read2 := h.queue.WaitWorker(t)
+	clickMenuItem(t, rig, menuIDNewBranch)
+	h.ui.Frame()
+	if !h.app.branchCreateUI().open || !h.app.dialogOpen {
+		t.Fatal("fixture: New Branch dialog did not open while copy read was out")
+	}
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(read2)
+	h.drain()
+
+	want2 := gitShowEmail(t, repo.Path(), c2)
+	if got := h.ui.Clipboard(); got != want2 {
+		t.Fatalf("clipboard after flushing behind New Branch dialog = %d bytes, want %d bytes", len(got), len(want2))
+	}
+	if !h.app.branchCreateUI().open {
+		t.Fatal("flushing the clipboard closed the open New Branch dialog")
+	}
+	escapeCloses(t, h, func() bool { return !h.app.branchCreateUI().open })
 }

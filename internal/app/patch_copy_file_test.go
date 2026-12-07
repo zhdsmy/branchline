@@ -160,3 +160,63 @@ func TestPatchCopyFileRowWritesClipboardOnce(t *testing.T) {
 		t.Fatalf("clipboard after the second copy = %d bytes, want the %d-byte patch of two.txt", len(got), len(want2))
 	}
 }
+
+// Copy as Patch on a changed-file row is disabled while a repository write is
+// in flight and before the first snapshot loads, matching the commit context
+// menu's guard.
+func TestPatchCopyFileRowDisabledWhileBusyAndUnloaded(t *testing.T) {
+	repo := newGitRepo(t, "patch-copy-file-busy")
+	repo.WriteFile("one.txt", "one\n")
+	repo.Git("add", "--", "one.txt")
+	repo.Git("commit", "-m", "add one")
+	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	repo.AddBareRemote("origin")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	openHistoryPage(t, h, repo.StoreRepo())
+	clickCommitRow(t, h, head, "add one")
+	h.drain()
+
+	// Real write in flight: Quick Fetch held by paused workers while staying on
+	// the History page with the changed-file row visible.
+	h.ui.SetClipboard("")
+	h.queue.PauseWorkers()
+	clickMenuItem(t, rig, menuIDQuickFetch)
+	fetchWorker := h.queue.WaitWorker(t)
+	h.ui.Frame()
+	if !h.app.session.Busy() {
+		t.Fatal("session not busy while Quick Fetch worker is held")
+	}
+
+	if err := h.ui.RightClick(fileRowLabel("one.txt")); err != nil {
+		t.Fatalf("right-click %q while busy: %v", fileRowLabel("one.txt"), err)
+	}
+	if err := h.ui.ChooseMenuItem("Copy as Patch"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("choosing file row Copy as Patch while busy = %v, want a disabled error", err)
+	}
+	h.ui.CloseMenu()
+
+	h.queue.ResumeWorkers()
+	h.queue.ReleaseWorker(fetchWorker)
+	h.drain()
+	if got := h.ui.Clipboard(); got != "" {
+		t.Fatalf("disabled busy file-row copy wrote %d bytes to the clipboard, want none", len(got))
+	}
+
+	// Before the first snapshot is marked loaded the file row's item is disabled too.
+	h.app.session.loaded = false
+	h.ui.Frame()
+	if err := h.ui.RightClick(fileRowLabel("one.txt")); err != nil {
+		t.Fatalf("right-click %q while unloaded: %v", fileRowLabel("one.txt"), err)
+	}
+	if err := h.ui.ChooseMenuItem("Copy as Patch"); err == nil || !strings.Contains(err.Error(), "disabled") {
+		t.Fatalf("choosing file row Copy as Patch while unloaded = %v, want a disabled error", err)
+	}
+	h.ui.CloseMenu()
+	h.app.session.loaded = true
+	h.ui.Frame()
+	if got := h.ui.Clipboard(); got != "" {
+		t.Fatalf("disabled unloaded file-row copy wrote %d bytes to the clipboard, want none", len(got))
+	}
+}

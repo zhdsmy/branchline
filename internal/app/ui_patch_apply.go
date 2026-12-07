@@ -35,9 +35,10 @@ var patchFileSizeLimit = 16 << 20
 // repository switches and dialog openings: the clipboard belongs to the
 // machine, not to a repository or a dialog.
 type patchClipboardUIState struct {
-	write      string
-	writeReady bool
-	readIntent bool
+	write       string
+	writeReady  bool
+	readIntent  bool
+	readRepoGen uint64
 }
 
 // patchClipboardUI returns the app's clipboard queue of the patch actions,
@@ -233,7 +234,9 @@ func (a *app) openPatchApplySource(name string, clipboard bool, data []byte) {
 // text with the next frame's own context: what is on the clipboard then,
 // not what was there at the click.
 func (a *app) startPatchFromClipboard() {
-	patchClipboardUI(a).readIntent = true
+	clip := patchClipboardUI(a)
+	clip.readIntent = true
+	clip.readRepoGen = a.session.Generation()
 }
 
 // openClipboardPatch consumes the clipboard request of the menu item with
@@ -330,7 +333,9 @@ func (a *app) patchApplyDialog(c *ui.Context) {
 	}
 	if clip.readIntent {
 		clip.readIntent = false
-		a.openClipboardPatch(c.ReadClipboard())
+		if a.session.HasRepo() && a.session.Generation() == clip.readRepoGen {
+			a.openClipboardPatch(c.ReadClipboard())
+		}
 	}
 	st := patchApplyUI(a)
 	if !st.open {

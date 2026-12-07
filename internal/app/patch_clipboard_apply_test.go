@@ -315,3 +315,160 @@ func TestClipboardPatchApplyMatchesFileApply(t *testing.T) {
 		t.Fatalf("applied content = %q / %q, want patched / hello", got["f.txt"], got["added.txt"])
 	}
 }
+
+// Apply Patch from Clipboard shares the dialog gate of Apply Patch… in both
+// the menu bar and Quick Launch: another open dialog greys it and blocks its
+// click, opening it from the clipboard greys the menu bar, and Quick Launch
+// disables it without a repository, runs it with one, and blocks it when
+// another dialog draws in the same frame.
+func TestClipboardPatchGatedByDialogAndQuickLaunch(t *testing.T) {
+	repo := newGitRepo(t, "clippatch-gate")
+	repo.CommitFile("f.txt", "line\n", "base commit")
+	repo.AddBareRemote("origin")
+	patch := makeChangePatch(t, repo, "f.txt", "patched\n")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	// Without a repository, Quick Launch disables the clipboard command row.
+	openQuickLaunchThroughMenu(t, h, rig)
+	st := quickLaunchStateOf(h)
+	foundNoRepo := false
+	for _, it := range quickLaunchCommandRows(st.items) {
+		if it.ID == "cmd:"+menuIDApplyPatchClipboard {
+			foundNoRepo = true
+			if !it.Disabled {
+				t.Fatal("Quick Launch enabled Apply Patch from Clipboard without a repository")
+			}
+		}
+	}
+	if !foundNoRepo {
+		t.Fatal("Apply Patch from Clipboard row missing from Quick Launch without a repository")
+	}
+	escapeCloses(t, h, func() bool { return !st.palette.Open })
+
+	// Open the repository and capture the idle menu baseline.
+	openSyncRepo(t, h, repo.StoreRepo())
+	h.ui.Frame()
+	baseline := menuGateStates(rig)
+	if !baseline[menuIDApplyPatchClipboard] {
+		t.Fatal("Apply Patch from Clipboard is disabled at rest with a repository open")
+	}
+
+	// Another modal dialog greys Apply Patch from Clipboard and blocks its click.
+	openPushDialogFromToolbar(t, h)
+	if it := menuItem(t, rig, menuIDApplyPatchClipboard); it.IsEnabled() {
+		t.Fatal("Apply Patch from Clipboard stayed enabled while Push dialog was open")
+	}
+	h.ui.SetClipboard(patch)
+	clickMenuItem(t, rig, menuIDApplyPatchClipboard)
+	h.ui.Frame()
+	if patchDialogOpen(h) {
+		t.Fatal("Apply Patch from Clipboard opened its dialog on top of Push")
+	}
+	if !pushDialogUI(h.app).open {
+		t.Fatal("Push dialog did not survive the gated Apply Patch from Clipboard click")
+	}
+	escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
+	if it := menuItem(t, rig, menuIDApplyPatchClipboard); !it.IsEnabled() {
+		t.Fatal("Apply Patch from Clipboard did not re-enable after Push closed")
+	}
+
+	// Opening Apply Patch from the clipboard gates the menu bar and restores it on close.
+	clickClipboardPatchMenu(t, h, rig)
+	assertMenuGateDisabled(t, rig)
+	escapeCloses(t, h, func() bool { return !patchApplyUI(h.app).open })
+	after := menuGateStates(rig)
+	for _, id := range rig.managedIDs {
+		if after[id] != baseline[id] {
+			t.Errorf("item %q enabled = %v after clipboard Apply Patch closed, want %v", id, after[id], baseline[id])
+		}
+	}
+
+	// Choosing Apply Patch from Clipboard via Quick Launch opens the same dialog.
+	h.ui.SetClipboard(patch)
+	openQuickLaunchThroughMenu(t, h, rig)
+	chooseQuickLaunchQuery(t, h, "apply patch from clipboard")
+	h.ui.Frame()
+	h.drain()
+	if !patchDialogOpen(h) {
+		t.Fatalf("Quick Launch did not open Apply Patch from Clipboard; texts=%q", h.ui.Texts())
+	}
+	if !accessAllHasExact(h.ui, "Source:") || !h.ui.HasText("Clipboard") {
+		t.Fatalf("Quick Launch dialog missing Source: Clipboard; texts=%q", h.ui.Texts())
+	}
+	escapeCloses(t, h, func() bool { return !patchApplyUI(h.app).open })
+
+	// Quick Launch blocks the command if another dialog draws in the same frame.
+	openQuickLaunchThroughMenu(t, h, rig)
+	h.ui.Type("apply patch from clipboard")
+	h.app.openPushDialog()
+	h.ui.Frame()
+	h.ui.Key(0, ui.KeyEnter)
+	h.ui.Frame()
+	h.drain()
+	if patchDialogOpen(h) {
+		t.Fatal("Quick Launch opened Apply Patch from Clipboard while Push drew in the same frame")
+	}
+	if !pushDialogUI(h.app).open {
+		t.Fatal("Push dialog did not survive the blocked Quick Launch choice")
+	}
+	escapeCloses(t, h, func() bool { return !pushDialogUI(h.app).open })
+}
+
+// A clipboard-apply click whose repository switches or closes before the next
+// frame drops its pending read instead of opening a dialog on the wrong or
+// absent repository.
+func TestClipboardPatchDropsReadIntentOnRepoSwitchOrClose(t *testing.T) {
+	repoA := newGitRepo(t, "clippatch-switch-a")
+	repoA.CommitFile("a.txt", "a\n", "commit a")
+	patch := makeChangePatch(t, repoA, "a.txt", "a2\n")
+	repoB := newGitRepo(t, "clippatch-switch-b")
+	repoB.CommitFile("b.txt", "b\n", "commit b")
+
+	h := newTestApp(t, repoA.StoreRepo(), repoB.StoreRepo())
+	rig := installMenuBar(h)
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+
+	// Switch repository before the next frame consumes readIntent.
+	h.ui.SetClipboard(patch)
+	clickMenuItem(t, rig, menuIDApplyPatchClipboard)
+	h.openRepo(repoB.StoreRepo())
+	h.drain()
+	if patchDialogOpen(h) {
+		t.Fatal("switching repository before the frame opened Apply Patch on the new repository")
+	}
+
+	// Close repository before the next frame consumes readIntent.
+	h.ui.SetClipboard(patch)
+	clickMenuItem(t, rig, menuIDApplyPatchClipboard)
+	h.app.session.Close()
+	h.ui.Frame()
+	if patchDialogOpen(h) {
+		t.Fatal("closing repository before the frame still opened Apply Patch without a repository")
+	}
+}
+
+// Non-patch text on the clipboard opens the dialog with Clipboard as its
+// source and lets the existing git apply --check surface git's error.
+func TestClipboardPatchNonPatchShowsGitError(t *testing.T) {
+	repo := newGitRepo(t, "clippatch-garbage")
+	repo.CommitFile("f.txt", "line\n", "base commit")
+
+	h := newTestApp(t)
+	rig := installMenuBar(h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	h.ui.SetClipboard("this is definitely not a unified diff\n")
+	clickClipboardPatchMenu(t, h, rig)
+	if !accessAllHasExact(h.ui, "Source:") || !h.ui.HasText("Clipboard") {
+		t.Fatalf("garbage clipboard dialog missing Source: Clipboard; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("Cannot apply:") {
+		t.Fatalf("garbage clipboard text did not show git's Cannot apply prediction; texts=%q", h.ui.Texts())
+	}
+	escapeCloses(t, h, func() bool { return !patchApplyUI(h.app).open })
+}
