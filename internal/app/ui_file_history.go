@@ -19,12 +19,14 @@ const (
 	fileHistoryLogScope  = "file-history-log"
 	fileHistoryDiffScope = "file-history-diff"
 	fileBlameScope       = "file-blame"
+	lineHistoryScope     = "line-history"
 )
 
 // Inspector modes. The zero value is File History.
 const (
 	inspectorModeHistory = iota
 	inspectorModeBlame
+	inspectorModeLines
 )
 
 const fileHistoryPageSize = 100
@@ -92,6 +94,14 @@ type fileInspectorState struct {
 	blameErr     error
 	blameSel     int
 	blameList    ui.ListState
+	// blameSelection is the multi-selection of the blame list, keyed by line
+	// number as the list's rows are. It belongs to the content it was made
+	// in: a re-read of the blame drops it with the lines.
+	blameSelection ui.Selection[int]
+
+	// lines is the Line History mode's state: the line range and revision
+	// it was entered for and the commits their read produced.
+	lines lineHistoryState
 }
 
 func (a *app) fileInspectorUI() *fileInspectorState {
@@ -123,6 +133,7 @@ func (a *app) closeFileInspector() {
 	st := a.fileInspectorUI()
 	a.session.cancelRead(fileHistoryLogScope)
 	a.session.cancelRead(fileBlameScope)
+	a.session.cancelRead(lineHistoryScope)
 	st.diff.Clear(a.session, fileHistoryDiffScope)
 	layout := st.diff.Layout()
 	split := st.splitSize
@@ -163,9 +174,32 @@ func (a *app) fileInspectorModeEntered() {
 		if st.blameLines == nil && !st.blameLoading && st.blameErr == nil {
 			a.startFileBlameLoad()
 		}
+	case inspectorModeLines:
+		if st.lines.commits == nil && !st.lines.loading && st.lines.err == nil {
+			a.startLineHistoryLoad()
+		}
+		// Data already loaded stays: switching back finds it without a read,
+		// but the shared diff panel must show this mode's chosen patch again
+		// rather than whatever the mode switched away to loaded into it.
+		if len(st.lines.commits) > 0 && st.lines.sel >= 0 && st.lines.sel < len(st.lines.commits) {
+			a.loadLineHistoryDiff(st.lines.commits[st.lines.sel])
+		} else {
+			st.diff.Clear(a.session, fileHistoryDiffScope)
+		}
 	default:
 		if st.histCommits == nil && !st.histLoading && st.histErr == nil {
 			a.startFileHistoryLogLoad()
+		}
+		// Restore File History's diff when returning from Line History (no-op
+		// if the diff panel already shows the selected File History commit),
+		// or clear any stale Line History patch while File History is loading,
+		// empty, or errored.
+		if len(st.histCommits) > 0 && st.histSel >= 0 && st.histSel < len(st.histCommits) {
+			cm := st.histCommits[st.histSel]
+			cm.Parents = append([]string(nil), cm.Parents...)
+			st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
+		} else {
+			st.diff.Clear(a.session, fileHistoryDiffScope)
 		}
 	}
 }
@@ -297,6 +331,11 @@ func (a *app) startFileBlameLoad() {
 	// the background worker never re-reads it.
 	at, cacheable := resolveBlameRevision(rev, a.session.Snapshot().Status.Head)
 
+	// A fresh read (or cached reload) replaces the file's lines: the choice
+	// of lines belongs to the content it was made in, so it does not survive
+	// into the new load.
+	st.blameSelection.Clear()
+
 	if cacheable {
 		if lines, ok := a.fileBlameCache().get(at, path, a.session.Generation()); ok {
 			st.blameLines = lines
@@ -416,6 +455,10 @@ func (a *app) applyFileBlameBatch(batch fileBlameBatch) {
 	if batch.content != nil {
 		st.blameLines = batch.content
 		st.blameCovered = 0
+		// New content means the lines the choice was made in are gone: the
+		// selection belongs to them, not to the line numbers they happened
+		// to share with the new file.
+		st.blameSelection.Clear()
 		if len(batch.content) == 0 {
 			st.blameSel = -1
 		}
@@ -563,11 +606,33 @@ func (a *app) fileInspectorView(c *ui.Context, p palette) {
 			if badge != "HEAD" {
 				badge = shortChangesHash(badge)
 			}
+			if st.mode == inspectorModeLines && st.lines.active {
+				// The line range the mode walks, at the revision the blame
+				// resolved to: Line 7 at abc1234, Lines 3–5 at abc1234.
+				at := st.lines.rev
+				if at != "HEAD" {
+					at = shortChangesHash(at)
+				}
+				if st.lines.start == st.lines.end {
+					badge = "Line " + strconv.Itoa(st.lines.start) + " at " + at
+				} else {
+					badge = "Lines " + strconv.Itoa(st.lines.start) + "–" + strconv.Itoa(st.lines.end) + " at " + at
+				}
+			}
 			ui.Box(c).Padding(2, 6).Radius(5).Background(p.hover).Shrink(0).Children(func() {
 				ui.Text(c, badge).Font("monospace").FontSize(11).FontWeight(500).TextColor(p.muted).SingleLine()
 			})
 			ui.Spacer(c)
-			seg := ui.Segmented(c.Key("file-inspector-mode"), &st.mode, "File History", "Blame").Label("Inspector Mode")
+			// Line History joins the control once it was entered for this
+			// file: before that the choice is the two modes the file always
+			// had, and entering it never takes the third one away again
+			// until the inspector closes or moves to another file.
+			var seg ui.Element
+			if st.lines.active {
+				seg = ui.Segmented(c.Key("file-inspector-mode"), &st.mode, "File History", "Blame", "Line History").Label("Inspector Mode")
+			} else {
+				seg = ui.Segmented(c.Key("file-inspector-mode"), &st.mode, "File History", "Blame").Label("Inspector Mode")
+			}
 			if seg.Changed() {
 				a.fileInspectorModeEntered()
 			}
@@ -582,6 +647,8 @@ func (a *app) fileInspectorView(c *ui.Context, p palette) {
 		switch st.mode {
 		case inspectorModeBlame:
 			a.fileBlameModeView(c, p)
+		case inspectorModeLines:
+			a.lineHistoryModeView(c, p)
 		default:
 			a.fileHistoryModeView(c, p)
 		}
@@ -814,6 +881,13 @@ func (a *app) fileBlameList(c *ui.Context, p palette) {
 		return "Blame Line " + strconv.Itoa(st.blameLines[row].Number)
 	}
 	st.blameList.Selected = &st.blameSel
+	// The list chooses several lines by their line-number keys: a click
+	// chooses one line as it always did, shift-click extends the choice from
+	// the line last chosen, and cmd-click adds a line or takes it out.
+	// MenuKeepsSelection stays off: a right-click on a line outside the
+	// choice collapses the choice to it before its menu opens, so the menu's
+	// line-history item acts on what the user right-clicked.
+	st.blameList.Selection = &st.blameSelection
 
 	listTheme := *c.Theme()
 	listTheme.Accent = p.listSelected
@@ -859,7 +933,7 @@ func (a *app) fileBlameRow(c *ui.Context, p palette, emphasized bool, l git.Blam
 		// leading, never below the default height.
 		rowHeight = max(rowHeight, sz+8.5)
 	}
-	ui.Row(c).
+	row := ui.Row(c).
 		Height(rowHeight).
 		FillWidth().
 		PaddingX(12).
@@ -872,6 +946,25 @@ func (a *app) fileBlameRow(c *ui.Context, p palette, emphasized bool, l git.Blam
 			ui.Text(c, author).FontSize(11.5).TextColor(metaColor).SingleLine().Ellipsis("…").Width(100).Shrink(0)
 			ui.Text(c, l.Text).Font("monospace").FontSize(codeSize).TextColor(textColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).Grow(1)
 		})
+	row.ContextMenu(func(m *ui.Menu) {
+		a.fileBlameRowContextMenu(m, l.Number)
+	})
+}
+
+// fileBlameRowContextMenu is the context menu of one blame line: the line
+// history of the chosen lines — of the one line when nothing else is chosen.
+// A right-click on a line outside the choice collapses the choice to it
+// before the menu opens (the list does not keep the selection for menus),
+// so the range the menu offers is the choice as it stands when it opens.
+// git log -L walks one contiguous range, so a choice with gaps offers the
+// item of its outer lines disabled.
+func (a *app) fileBlameRowContextMenu(m *ui.Menu, number int) {
+	st := a.fileInspectorUI()
+	start, end, contiguous := blameSelectionRange(st, number)
+	label := lineHistoryItemLabel(start, end)
+	if m.Item(label).ID("line-history").Disabled(!contiguous).Chosen() {
+		a.openLineHistory(start, end)
+	}
 }
 
 // fileBlameInfoBar is the bottom bar describing the commit of the chosen

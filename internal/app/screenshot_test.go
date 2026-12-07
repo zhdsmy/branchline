@@ -193,6 +193,7 @@ func screenshotStates() []screenshotState {
 		{name: "squash-commits-dialog", setup: setupScreenshotSquashCommitsDialog, crop: screenshotCropRegion, region: image.Rect(339, 224, 861, 576)},
 		{name: "cherry-pick-commits-dialog", setup: setupScreenshotCherryPickCommitsDialog, crop: screenshotCropRegion, region: image.Rect(348, 265, 852, 535)},
 		{name: "history-all-files", setup: setupScreenshotHistoryAllFiles, crop: screenshotCropRegion, region: image.Rect(232, 508, 1000, 628)},
+		{name: "line-history", setup: setupScreenshotLineHistory, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 275)},
 	}
 }
 
