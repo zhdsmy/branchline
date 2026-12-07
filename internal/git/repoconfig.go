@@ -118,6 +118,136 @@ func (r *Repo) SetLocalUser(name, email string) error {
 	return nil
 }
 
+// CommitBoxConfig is what the commit box seeds itself from.
+type CommitBoxConfig struct {
+	Template    string // processed template text, as CommitTemplateText returns it
+	TemplateErr error  // as CommitTemplateText returns it
+	GPGSign     bool   // as CommitGPGSign returns it
+}
+
+// CommitBoxConfig reads the configuration the commit box seeds itself from
+// — commit.template, core.commentChar and commit.gpgsign — with one
+// invocation instead of the three the single readers would run, and answers
+// exactly what they answer. The one read is a plain listing: anything it
+// cannot answer the way the typed single reads do falls back to those
+// reads, key by key. A value the boolean spelling does not cover, a
+// template path expansion may rewrite, and the whole read failing are the
+// fallback cases; everything else resolves in place.
+func (r *Repo) CommitBoxConfig() CommitBoxConfig {
+	out, err := r.run(quick, "config", "-z", "--get-regexp", `^(commit\.(template|gpgsign)|core\.commentchar)$`)
+	if ExitCode(err) == 1 {
+		return CommitBoxConfig{}
+	}
+	if err != nil {
+		return r.commitBoxConfigFallback()
+	}
+	values := parseCommitBoxValues(string(out))
+
+	var cfg CommitBoxConfig
+	commentChar := "#"
+	if cc, ok := values["core.commentchar"]; ok {
+		commentChar = commentCharOf(cc.value)
+	}
+
+	template, templateSet := values["commit.template"]
+	switch {
+	case !templateSet:
+		// No template.
+	case !template.hasValue || templateNeedsTypedRead(template.value):
+		cfg.Template, cfg.TemplateErr = r.CommitTemplateText()
+	default:
+		path := strings.TrimSpace(template.value)
+		if path == "" {
+			break
+		}
+		raw, readErr := r.readCommitTemplateFile(path)
+		if readErr != nil {
+			cfg.TemplateErr = readErr
+			break
+		}
+		cfg.Template = StripCommitTemplate(raw, commentChar)
+	}
+
+	if sign, ok := values["commit.gpgsign"]; ok {
+		switch {
+		case !sign.hasValue:
+			cfg.GPGSign = true
+		case isTrueConfigValue(sign.value):
+			cfg.GPGSign = true
+		case falseConfigValue(sign.value):
+			// Not signing.
+		default:
+			cfg.GPGSign = r.CommitGPGSign()
+		}
+	}
+	return cfg
+}
+
+// commitBoxConfigFallback answers through the single readers, for the cases
+// the merged read cannot answer at all.
+func (r *Repo) commitBoxConfigFallback() CommitBoxConfig {
+	var out CommitBoxConfig
+	out.Template, out.TemplateErr = r.CommitTemplateText()
+	out.GPGSign = r.CommitGPGSign()
+	return out
+}
+
+// commitBoxValue is one key of the merged commit box read: its final value
+// and whether that value exists at all. A key written without '=' — the
+// valueless form — carries no value; a key with several values answers its
+// last, as --get does.
+type commitBoxValue struct {
+	value    string
+	hasValue bool
+}
+
+// parseCommitBoxValues reads the -z get-regexp output of the commit box
+// keys: NUL-separated records, each the key, a newline and the value, the
+// newline missing on the valueless form. The final occurrence of a key
+// wins, matching the order git prints the configuration in and the value
+// --get would answer.
+func parseCommitBoxValues(out string) map[string]commitBoxValue {
+	values := map[string]commitBoxValue{}
+	for _, record := range strings.Split(out, "\x00") {
+		key, value, hasValue := strings.Cut(record, "\n")
+		switch key {
+		case "commit.template", "commit.gpgsign", "core.commentchar":
+			values[key] = commitBoxValue{value: value, hasValue: hasValue}
+		}
+	}
+	return values
+}
+
+// isTrueConfigValue reports whether value is one of the spellings git reads
+// as a true boolean without arithmetic: the case-insensitive true, yes, on
+// and 1. Other numeric spellings are true to git too, but only git's own
+// parser knows which, so they are not for this spelling.
+func isTrueConfigValue(value string) bool {
+	switch strings.ToLower(value) {
+	case "true", "yes", "on", "1":
+		return true
+	}
+	return false
+}
+
+// templateNeedsTypedRead reports whether a commit.template value must go
+// through the typed --path read: the forms that read expands or treats
+// specially, which the plain listing answers verbatim. Everything else the
+// listing answers exactly as --path would, whitespace trimming included.
+func templateNeedsTypedRead(value string) bool {
+	return strings.Contains(value, "~") || strings.Contains(value, "%(") || strings.Contains(value, ":(")
+}
+
+// commentCharOf interprets a core.commentChar value the way git's strip
+// mode does: empty, auto and anything longer than one character mean '#'.
+func commentCharOf(value string) string {
+	ch := strings.TrimSpace(value)
+	if ch == "" || strings.EqualFold(ch, "auto") || len([]rune(ch)) != 1 {
+		return "#"
+	}
+	return ch
+}
+
 // commitTemplatePath is where git's commit.template points, empty when
 // none is set.
 func (r *Repo) commitTemplatePath() (string, error) {
@@ -150,11 +280,7 @@ func (r *Repo) commentChar() string {
 	if err != nil {
 		return "#"
 	}
-	ch := strings.TrimSpace(string(out))
-	if ch == "" || strings.EqualFold(ch, "auto") || len([]rune(ch)) != 1 {
-		return "#"
-	}
-	return ch
+	return commentCharOf(string(out))
 }
 
 // commitTemplateMaxBytes caps the size of a commit.template file read
