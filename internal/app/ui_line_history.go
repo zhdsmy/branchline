@@ -89,6 +89,7 @@ func (a *app) openLineHistory(start, end int) {
 		lines.loading = false
 		lines.sel = -1
 		lines.list = ui.ListState{}
+		st.diff.Clear(a.session, fileHistoryDiffScope)
 	}
 	lines.active = true
 	st.mode = inspectorModeLines
@@ -137,6 +138,7 @@ func (a *app) startLineHistoryLoad() {
 			st.lines.err = err
 			st.lines.commits = nil
 			st.lines.truncated = false
+			st.diff.Clear(a.session, fileHistoryDiffScope)
 			return
 		}
 		st.lines.err = nil

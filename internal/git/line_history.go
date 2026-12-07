@@ -23,8 +23,8 @@ const lineHistoryDefaultLimit = 200
 // LineHistory returns the commits that changed lines start through end of
 // path at rev — HEAD when rev is empty — newest first, as git log -L walks
 // them: the evolution of exactly those lines, following the file across
-// renames, through merges but never listing them, and past the commits that
-// changed nothing of the range. start counts from 1, and end may reach past
+// renames, through merges, and past the commits that changed nothing of
+// the range. start counts from 1, and end may reach past
 // the file's lines only as far as the git of the repository allows. Invalid
 // input — a start before line 1, an end before the start, an empty path —
 // is refused before git runs.
@@ -53,10 +53,12 @@ func (r *Repo) LineHistory(path string, start, end int, rev string, limit int) (
 	// --end-of-options when it starts with a dash.
 	args := []string{
 		"-c", "diff.noprefix=false",
+		"-c", "diff.mnemonicPrefix=false",
 		"-c", "diff.srcPrefix=a/",
 		"-c", "diff.dstPrefix=b/",
 		"log",
 		"-L" + strconv.Itoa(start) + "," + strconv.Itoa(end) + ":" + path,
+		"--decorate=short",
 		"--no-color",
 		"--no-ext-diff",
 		"--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s",

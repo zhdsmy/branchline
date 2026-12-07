@@ -183,10 +183,23 @@ func (a *app) fileInspectorModeEntered() {
 		// rather than whatever the mode switched away to loaded into it.
 		if len(st.lines.commits) > 0 && st.lines.sel >= 0 && st.lines.sel < len(st.lines.commits) {
 			a.loadLineHistoryDiff(st.lines.commits[st.lines.sel])
+		} else {
+			st.diff.Clear(a.session, fileHistoryDiffScope)
 		}
 	default:
 		if st.histCommits == nil && !st.histLoading && st.histErr == nil {
 			a.startFileHistoryLogLoad()
+		}
+		// Restore File History's diff when returning from Line History (no-op
+		// if the diff panel already shows the selected File History commit),
+		// or clear any stale Line History patch while File History is loading,
+		// empty, or errored.
+		if len(st.histCommits) > 0 && st.histSel >= 0 && st.histSel < len(st.histCommits) {
+			cm := st.histCommits[st.histSel]
+			cm.Parents = append([]string(nil), cm.Parents...)
+			st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
+		} else {
+			st.diff.Clear(a.session, fileHistoryDiffScope)
 		}
 	}
 }
@@ -318,6 +331,11 @@ func (a *app) startFileBlameLoad() {
 	// the background worker never re-reads it.
 	at, cacheable := resolveBlameRevision(rev, a.session.Snapshot().Status.Head)
 
+	// A fresh read (or cached reload) replaces the file's lines: the choice
+	// of lines belongs to the content it was made in, so it does not survive
+	// into the new load.
+	st.blameSelection.Clear()
+
 	if cacheable {
 		if lines, ok := a.fileBlameCache().get(at, path, a.session.Generation()); ok {
 			st.blameLines = lines
@@ -330,9 +348,6 @@ func (a *app) startFileBlameLoad() {
 			return
 		}
 	}
-	// A fresh read replaces the file's lines: the choice of lines belongs to
-	// the content it was made in, so it does not survive into the new read.
-	st.blameSelection.Clear()
 
 	now, wrapHunk := fileBlameNow, fileBlameWrapHunk
 	st.blameLoading = true

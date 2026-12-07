@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -418,7 +419,7 @@ func TestLineHistoryNewlinePath(t *testing.T) {
 	if err != nil {
 		// A git that cannot express the path errors out: the requirement is
 		// only that the error arrives promptly instead of the call hanging.
-		t.Logf("git refuses the newline path, which the card accepts: %v", err)
+		t.Logf("git refuses the newline path, which is an accepted outcome: %v", err)
 		return
 	}
 	oracle := lineHistoryOracle(t, dir, nl, 1, 1, "HEAD")
@@ -440,18 +441,16 @@ func TestLineHistoryNewlinePath(t *testing.T) {
 func TestLineHistoryUserConfig(t *testing.T) {
 	dir, hashes := buildLineHistoryFixture(t)
 
-	bothExecutors(t, dir, func(t *testing.T, r *Repo) {
-		baseline, err := r.LineHistory("moved.txt", 3, 6, "HEAD", 0)
-		if err != nil {
-			t.Fatalf("baseline LineHistory: %v", err)
-		}
-		if len(baseline) == 0 {
-			t.Fatal("baseline empty")
-		}
-	})
+	baseline, err := New(&LocalExecutor{Dir: dir}).LineHistory("moved.txt", 3, 6, "HEAD", 0)
+	if err != nil {
+		t.Fatalf("baseline LineHistory: %v", err)
+	}
+	if len(baseline) == 0 {
+		t.Fatal("baseline empty")
+	}
 
-	// Configure after measuring nothing: the comparison is against one
-	// fresh read per configuration, each pair sharing the fixture.
+	// Configure after measuring the clean baseline: every config variant
+	// must produce byte-identical patches, paths, and parsed refs.
 	configs := []struct {
 		name string
 		key  string
@@ -459,9 +458,11 @@ func TestLineHistoryUserConfig(t *testing.T) {
 	}{
 		{"log.showSignature", "log.showSignature", "true"},
 		{"diff.noprefix", "diff.noprefix", "true"},
+		{"diff.mnemonicPrefix", "diff.mnemonicPrefix", "true"},
 		{"color.ui", "color.ui", "always"},
 		{"diff.srcPrefix", "diff.srcPrefix", "SRC/"},
 		{"diff.dstPrefix", "diff.dstPrefix", "DST/"},
+		{"log.decorate", "log.decorate", "full"},
 	}
 	for _, cfg := range configs {
 		t.Run(cfg.name, func(t *testing.T) {
@@ -475,12 +476,18 @@ func TestLineHistoryUserConfig(t *testing.T) {
 					t.Fatalf("LineHistory under %s=%s: %v", cfg.key, cfg.val, err)
 				}
 				oracle := lineHistoryOracle(t, dir, "moved.txt", 3, 6, "HEAD")
-				if len(got) != len(oracle) {
-					t.Fatalf("commits under %s=%s = %d, oracle = %d", cfg.key, cfg.val, len(got), len(oracle))
+				if len(got) != len(oracle) || len(got) != len(baseline) {
+					t.Fatalf("commits under %s=%s = %d, oracle = %d, baseline = %d", cfg.key, cfg.val, len(got), len(oracle), len(baseline))
 				}
 				for i := range oracle {
 					if got[i].Hash != oracle[i] {
 						t.Fatalf("commit %d under %s=%s = %q, oracle = %q", i, cfg.key, cfg.val, got[i].Hash, oracle[i])
+					}
+					if got[i].Patch != baseline[i].Patch {
+						t.Fatalf("patch of commit %d under %s=%s differs from baseline:\ngot:\n%s\nwant:\n%s", i, cfg.key, cfg.val, got[i].Patch, baseline[i].Patch)
+					}
+					if !reflect.DeepEqual(got[i].Refs, baseline[i].Refs) {
+						t.Fatalf("refs of commit %d under %s=%s = %+v, baseline = %+v", i, cfg.key, cfg.val, got[i].Refs, baseline[i].Refs)
 					}
 					if _, err := editor.ParsePatch(got[i].Patch); err != nil {
 						t.Fatalf("patch of commit %d does not parse under %s=%s: %v\n%s", i, cfg.key, cfg.val, err, got[i].Patch)
@@ -574,4 +581,109 @@ func TestLineHistoryLoopbackSSH(t *testing.T) {
 			t.Errorf("commit %d patch over SSH differs from local:\nSSH:\n%s\nlocal:\n%s", i, got[i].Patch, want[i].Patch)
 		}
 	}
+}
+
+// LineHistory handles merge commits matching git log -L: a clean auto-merge
+// that did not rewrite the tracked lines is skipped, while a merge whose
+// conflict resolution edited the tracked lines matches the oracle (tolerating
+// an empty patch when git emits none) and preserves patches on non-merge
+// commits in the same walk.
+func TestLineHistoryMergeCommits(t *testing.T) {
+	dir := searchFixRepo(t)
+	searchFixCommitFile(t, dir, "f.txt", "a\nb\nc\n", "create f")
+
+	// Clean auto-merge: side edits an unrelated file, main edits f.txt line 2.
+	searchFixGit(t, dir, "checkout", "-q", "-b", "clean-side")
+	searchFixCommitFile(t, dir, "other.txt", "other\n", "side unrelated")
+	searchFixGit(t, dir, "checkout", "-q", "main")
+	if err := writeFileAt(dir, "f.txt", "a\nb1\nc\n"); err != nil {
+		t.Fatal(err)
+	}
+	searchFixGit(t, dir, "add", "--", "f.txt")
+	searchFixGit(t, dir, "commit", "-q", "-m", "main edits line 2")
+	searchFixGit(t, dir, "merge", "--no-ff", "-q", "-m", "clean merge", "clean-side")
+	cleanMergeHash := searchFixGit(t, dir, "rev-parse", "HEAD")
+
+	// Resolution merge: side edits line 2, main appends outside, merge edits line 2.
+	searchFixGit(t, dir, "checkout", "-q", "-b", "res-side")
+	if err := writeFileAt(dir, "f.txt", "a\nb-side\nc\n"); err != nil {
+		t.Fatal(err)
+	}
+	searchFixGit(t, dir, "add", "--", "f.txt")
+	searchFixGit(t, dir, "commit", "-q", "-m", "side edits line 2")
+	searchFixGit(t, dir, "checkout", "-q", "main")
+	if err := writeFileAt(dir, "f.txt", "a\nb1\nc\nd\n"); err != nil {
+		t.Fatal(err)
+	}
+	searchFixGit(t, dir, "add", "--", "f.txt")
+	searchFixGit(t, dir, "commit", "-q", "-m", "main appends line 4")
+	searchFixGit(t, dir, "merge", "--no-ff", "--no-commit", "res-side")
+	if err := writeFileAt(dir, "f.txt", "a\nb-merged\nc\nd\n"); err != nil {
+		t.Fatal(err)
+	}
+	searchFixGit(t, dir, "add", "--", "f.txt")
+	searchFixGit(t, dir, "commit", "-q", "-m", "merge resolves line 2")
+
+	r := New(&LocalExecutor{Dir: dir})
+	got, err := r.LineHistory("f.txt", 2, 2, "HEAD", 0)
+	if err != nil {
+		t.Fatalf("LineHistory across merges: %v", err)
+	}
+	oracle := lineHistoryOracle(t, dir, "f.txt", 2, 2, "HEAD")
+	if len(got) != len(oracle) {
+		t.Fatalf("commits = %d, oracle = %d", len(got), len(oracle))
+	}
+	for i, hash := range oracle {
+		if got[i].Hash != hash {
+			t.Fatalf("commit %d = %q, oracle = %q", i, got[i].Hash, hash)
+		}
+		if got[i].Hash == cleanMergeHash {
+			t.Fatalf("clean auto-merge %s must not appear in line history", cleanMergeHash)
+		}
+		if len(got[i].Parents) < 2 {
+			if got[i].Patch == "" {
+				t.Errorf("non-merge commit %q missing patch", got[i].Subject)
+			} else if _, err := editor.ParsePatch(got[i].Patch); err != nil {
+				t.Errorf("non-merge commit %q patch failed to parse: %v", got[i].Subject, err)
+			}
+		}
+	}
+}
+
+// LineHistory handles repository boundary states cleanly: an unborn HEAD
+// (empty repository) and an out-of-range line spec return errors, while a
+// detached HEAD succeeds and matches git log -L.
+func TestLineHistoryRepoEdgeCases(t *testing.T) {
+	t.Run("unborn HEAD", func(t *testing.T) {
+		dir := searchFixRepo(t)
+		r := New(&LocalExecutor{Dir: dir})
+		if _, err := r.LineHistory("f.txt", 1, 1, "HEAD", 0); err == nil {
+			t.Fatal("LineHistory on empty repository succeeded, want error")
+		}
+	})
+
+	t.Run("detached HEAD and out of range", func(t *testing.T) {
+		dir := searchFixRepo(t)
+		searchFixCommitFile(t, dir, "f.txt", "l1\nl2\nl3\n", "c1")
+		c1 := searchFixGit(t, dir, "rev-parse", "HEAD")
+		if err := writeFileAt(dir, "f.txt", "l1\nl2 edited\nl3\n"); err != nil {
+			t.Fatal(err)
+		}
+		searchFixGit(t, dir, "add", "--", "f.txt")
+		searchFixGit(t, dir, "commit", "-q", "-m", "c2")
+		searchFixGit(t, dir, "checkout", "-q", "--detach", c1)
+
+		r := New(&LocalExecutor{Dir: dir})
+		got, err := r.LineHistory("f.txt", 2, 2, "HEAD", 0)
+		if err != nil {
+			t.Fatalf("LineHistory on detached HEAD: %v", err)
+		}
+		oracle := lineHistoryOracle(t, dir, "f.txt", 2, 2, "HEAD")
+		if len(got) != len(oracle) || len(got) != 1 || got[0].Hash != c1 {
+			t.Fatalf("detached HEAD commits = %+v, oracle = %v", got, oracle)
+		}
+		if _, err := r.LineHistory("f.txt", 50, 60, "HEAD", 0); err == nil {
+			t.Fatal("LineHistory past end of file succeeded, want error")
+		}
+	})
 }

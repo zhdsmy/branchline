@@ -573,8 +573,14 @@ func TestLineHistoryMergeCommitInList(t *testing.T) {
 	if h.ui.HasText("Failed to load diff") {
 		t.Fatal("the merge's empty patch rendered as a diff failure")
 	}
-	if !h.ui.HasText("No diff to display") {
+	if !h.ui.HasText("No diff to display") || !h.ui.HasText("This file has no textual changes.") {
 		t.Fatalf("merge commit diff state missing its empty copy; texts=%q", h.ui.Texts())
+	}
+	for _, txt := range h.ui.Texts() {
+		lower := strings.ToLower(txt)
+		if strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
+			t.Fatalf("merge commit empty diff state contains error-like wording %q; texts=%q", txt, h.ui.Texts())
+		}
 	}
 }
 
@@ -934,4 +940,201 @@ func TestLineHistoryLoopbackSSH(t *testing.T) {
 	if !h.ui.HasText("Lines 2–3 at " + short7(head)) {
 		t.Fatalf("missing the SSH range badge; texts=%q", h.ui.Texts())
 	}
+}
+
+// Opening Blame from History's All Files view pins the blame at that
+// commit rather than HEAD; entering Line History from that blame walks
+// git log -L at that pinned revision (excluding newer commits) and shows
+// its short hash in the top bar. Reopening Blame at a different commit
+// clears any prior line selection.
+func TestLineHistoryFromHistoryAllFilesBlame(t *testing.T) {
+	repo := newGitRepo(t, "lh-all-files")
+	c1 := repo.CommitFile("tracked.txt", "l1\nl2\nl3 v1\nl4\nl5\n", "create tracked")
+	c2 := repo.CommitFile("tracked.txt", "l1\nl2\nl3 v2\nl4\nl5\n", "edit line 3 v2")
+	c3 := repo.CommitFile("tracked.txt", "l1\nl2\nl3 v3\nl4\nl5\n", "edit line 3 v3")
+
+	// Select the older commit c2 in History and switch its detail pane to
+	// All Files, then open Blame on tracked.txt from the tree's row menu.
+	h := openAllFilesAtCommit(t, repo, c2, "edit line 3 v2")
+	if err := h.ui.RightClick(fileRowLabel("tracked.txt")); err != nil {
+		t.Fatalf("right-click tracked.txt in All Files: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Blame…"); err != nil {
+		t.Fatalf("choose Blame… from All Files: %v", err)
+	}
+	h.drain()
+
+	st := h.app.fileInspectorUI()
+	if st.mode != inspectorModeBlame || st.blameRev != c2 {
+		t.Fatalf("inspector mode=%d rev=%q, want blame at %s", st.mode, st.blameRev, c2)
+	}
+
+	// Open Line History of lines 2-4 from this commit-pinned Blame.
+	openBlameLinesHarness(t, h, 2, 4)
+	h.drain()
+
+	if st.mode != inspectorModeLines || st.lines.rev != c2 {
+		t.Fatalf("line history mode=%d rev=%q, want lines at %s", st.mode, st.lines.rev, c2)
+	}
+	if !h.ui.HasText("Lines 2–4 at " + short7(c2)) {
+		t.Fatalf("top bar missing pinned range badge Lines 2–4 at %s; texts=%q", short7(c2), h.ui.Texts())
+	}
+	oracleC2 := lineHistoryOracleApp(t, repo, "tracked.txt", 2, 4, c2)
+	if len(oracleC2) != 2 || oracleC2[0] != c2 || oracleC2[1] != c1 {
+		t.Fatalf("fixture oracle at c2 = %v, want [%s %s]", oracleC2, c2, c1)
+	}
+	if len(st.lines.commits) != len(oracleC2) {
+		t.Fatalf("line history commits at c2 = %d, want %d (must not include newer c3)", len(st.lines.commits), len(oracleC2))
+	}
+	for i, hash := range oracleC2 {
+		if st.lines.commits[i].Hash != hash {
+			t.Fatalf("commit %d at c2 = %q, want %q", i, st.lines.commits[i].Hash, hash)
+		}
+	}
+	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "l3 v2") || containsString(ins, "l3 v3") {
+		t.Fatalf("diff insertions at c2 = %q, want l3 v2 and not l3 v3", ins)
+	}
+
+	// Switching back to Blame still has lines 2-4 chosen; closing and
+	// opening Blame on the newer commit c3 clears the selection and walks
+	// from c3 instead.
+	if err := h.ui.Click("Blame"); err != nil {
+		t.Fatalf("click Blame segment: %v", err)
+	}
+	h.ui.Frame()
+	if got := blameSelectionKeys(st); !keysEqual(got, 2, 3, 4) {
+		t.Fatalf("blame selection before version switch = %s, want 2,3,4", keysString(got))
+	}
+	closeInspector(t, h)
+	if err := h.ui.Click("Commit " + short7(c3) + " edit line 3 v3"); err != nil {
+		t.Fatalf("select commit c3: %v", err)
+	}
+	h.drain()
+	if err := h.ui.RightClick(fileRowLabel("tracked.txt")); err != nil {
+		t.Fatalf("right-click tracked.txt at c3: %v", err)
+	}
+	if err := h.ui.ChooseMenuItem("Blame…"); err != nil {
+		t.Fatalf("choose Blame… at c3: %v", err)
+	}
+	h.drain()
+	if st.blameRev != c3 {
+		t.Fatalf("blameRev after switching commit = %q, want %s", st.blameRev, c3)
+	}
+	if got := blameSelectionKeys(st); len(got) != 0 {
+		t.Fatalf("blame selection survived revision change: %s", keysString(got))
+	}
+	openBlameLinesHarness(t, h, 2, 4)
+	h.drain()
+	if !h.ui.HasText("Lines 2–4 at " + short7(c3)) {
+		t.Fatalf("top bar missing badge Lines 2–4 at %s; texts=%q", short7(c3), h.ui.Texts())
+	}
+	if len(st.lines.commits) != 3 || st.lines.commits[0].Hash != c3 {
+		t.Fatalf("line history commits at c3 = %d (first=%v), want 3 starting at %s", len(st.lines.commits), st.lines.commits, c3)
+	}
+}
+
+// Line History shares the file inspector's diff panel with File History:
+// selecting commits in Line History runs no git command and shows no
+// Stage/Unstage/Discard actions; returning to an already-loaded File History
+// restores File History's diff rather than leaving Line History's patch on
+// screen; and starting a fresh Line History read clears any stale diff while
+// loading.
+func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
+	t.Run("zero git on diff selection, no stage buttons, and File History diff restored", func(t *testing.T) {
+		repo := blameStreamFixture(t, "lh-shared-diff")
+		ex := &lineHistoryCountExec{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+		h := newTestApp(t)
+		h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		// Load File History first so its commits and full-file diff are loaded.
+		chooseFileMenuItem(t, h, "Unstaged code.txt", "File History…")
+		h.drain()
+		st := h.app.fileInspectorUI()
+		if st.diff.req.Kind != diffCommitFile {
+			t.Fatalf("setup: File History diff kind = %d, want diffCommitFile", st.diff.req.Kind)
+		}
+		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 7 tweaked") {
+			t.Fatalf("setup: File History diff insertions = %q, want line 7 tweaked", ins)
+		}
+
+		// Enter Blame, then Line History for lines 3-5.
+		if err := h.ui.Click("Blame"); err != nil {
+			t.Fatalf("click Blame segment: %v", err)
+		}
+		h.drain()
+		openBlameLinesHarness(t, h, 3, 5)
+		h.drain()
+		if st.diff.req.Kind != diffLineHistory {
+			t.Fatalf("Line History diff kind = %d, want diffLineHistory", st.diff.req.Kind)
+		}
+		if st.diff.state == nil || st.diff.state.HunkActions {
+			t.Fatalf("diffLineHistory must not enable HunkActions; state=%+v", st.diff.state)
+		}
+		for _, forbidden := range []string{"Stage Hunk", "Stage Lines", "Unstage Hunk", "Unstage Lines", "Discard Hunk", "Discard Lines"} {
+			if h.ui.HasText(forbidden) {
+				t.Fatalf("diffLineHistory showed forbidden action %q; texts=%q", forbidden, h.ui.Texts())
+			}
+		}
+
+		// Switching between commits in Line History must parse cached patches
+		// without running any git command.
+		before := ex.totalCount()
+		second := st.lines.commits[1]
+		if err := h.ui.Click("Line History Commit " + short7(second.Hash) + " " + second.Subject); err != nil {
+			t.Fatalf("click second Line History commit: %v", err)
+		}
+		h.drain()
+		if after := ex.totalCount(); after != before {
+			t.Fatalf("selecting a Line History commit ran %d git commands, want 0", after-before)
+		}
+		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 3") {
+			t.Fatalf("second Line History commit diff insertions = %q, want line 3", ins)
+		}
+
+		// Returning to the already-loaded File History must restore File
+		// History's commit diff instead of leaving diffLineHistory on screen.
+		if err := h.ui.Click("File History"); err != nil {
+			t.Fatalf("click File History segment: %v", err)
+		}
+		h.drain()
+		if st.diff.req.Kind != diffCommitFile {
+			t.Fatalf("diff kind after returning to File History = %d, want diffCommitFile", st.diff.req.Kind)
+		}
+		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 7 tweaked") {
+			t.Fatalf("File History diff insertions after return = %q, want line 7 tweaked", ins)
+		}
+	})
+
+	t.Run("opening a fresh line range clears stale diff while loading", func(t *testing.T) {
+		repo := blameStreamFixture(t, "lh-clear-diff")
+		h := newTestApp(t)
+		ex := newLineHistoryBlockerExecutor(t, &git.LocalExecutor{Dir: repo.Path()})
+		h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+
+		chooseFileMenuItem(t, h, "Unstaged code.txt", "File History…")
+		h.drain()
+		st := h.app.fileInspectorUI()
+		if st.diff.req.Kind != diffCommitFile {
+			t.Fatalf("setup: File History diff kind = %d, want diffCommitFile", st.diff.req.Kind)
+		}
+		if err := h.ui.Click("Blame"); err != nil {
+			t.Fatalf("click Blame segment: %v", err)
+		}
+		h.drain()
+		openBlameLinesHarness(t, h, 3, 5)
+		ex.awaitEntered(t)
+		h.ui.Frame()
+		if st.diff.req.Kind != diffNone {
+			t.Fatalf("stale diff remained while Line History was loading: kind=%d", st.diff.req.Kind)
+		}
+		ex.unblock()
+		h.drain()
+		if st.diff.req.Kind != diffLineHistory {
+			t.Fatalf("diff kind after load finished = %d, want diffLineHistory", st.diff.req.Kind)
+		}
+	})
 }
