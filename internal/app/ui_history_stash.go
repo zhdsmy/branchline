@@ -244,3 +244,58 @@ func (a *app) historyStashRow(c *ui.Context, p palette, i int, selected, emphasi
 		a.stashMenuItems(m, s)
 	})
 }
+
+// selectHistoryStash chooses the stash row of the entry and starts the
+// detail read, exactly as selecting a commit does: the detail worker reads
+// the stash commit git describes, and the file list is its tracked changes
+// followed by the untracked files its third parent carries. The commit the
+// reads capture is the stash commit with its real parents — the base, the
+// index commit and the untracked one — never the single-parent shape the
+// lane graph saw: diffs and file lists need the true base comparison.
+func (a *app) selectHistoryStash(entry git.Stash) {
+	untracked := ""
+	if len(entry.Parents) >= 3 {
+		untracked = entry.Parents[2]
+	}
+	cm := git.Commit{Hash: entry.Hash, Parents: append([]string(nil), entry.Parents...), Date: entry.Date}
+	a.selectHistoryEntry(cm, entry.Name, untracked)
+}
+
+// historyStashFileTree renders the changed files of a selected stash in
+// folders, as historyFileTree does for a commit: the same rows and the
+// same context menu, except that a file among the untracked additions
+// diffs against the stash's untracked commit instead of the stash commit
+// itself — comparing it against the base through the stash commit would
+// show nothing, because the untracked files are not in the stash commit's
+// tree.
+func (a *app) historyStashFileTree(c *ui.Context, p palette) {
+	hv := &a.historyView
+	a.historyFileTreeList(c, p, &hv.historyTreeView, hv.sel, hv.files, &hv.fileSel, &hv.fileList,
+		func(m *ui.Menu, f git.FileChange) {
+			a.historyFileContextMenu(m, hv.commit, f)
+		},
+		func(f git.FileChange) {
+			if hv.sel != "" {
+				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(historyDetailFileIndex(hv.files, f)), f))
+			}
+		},
+		historyFileOpenTarget)
+}
+
+// historyDetailFileIndex finds the row of f in the detail's file list:
+// its path and status, falling back to the path alone. A path can appear
+// twice in a stash's list — deleted among the tracked changes and added
+// among the untracked files — so the status joins the match first.
+func historyDetailFileIndex(files []git.FileChange, f git.FileChange) int {
+	for i, other := range files {
+		if other.Path == f.Path && other.Status == f.Status {
+			return i
+		}
+	}
+	for i, other := range files {
+		if other.Path == f.Path {
+			return i
+		}
+	}
+	return -1
+}

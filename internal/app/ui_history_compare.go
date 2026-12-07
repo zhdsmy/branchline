@@ -84,6 +84,17 @@ func historySelectionKeysMatch(sel *ui.Selection[string], keys map[string]struct
 // table itself is rebuilt only when the snapshot slice changes, so steady
 // frames of a deep history touch nothing proportional to its length.
 func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit) bool {
+	return deriveHistorySelectionKeeping(c, sel, commits, "")
+}
+
+// deriveHistorySelectionKeeping is deriveHistorySelection with one key
+// exempt from the prune of rows the snapshot does not list: the reflog name
+// of a selected stash row, which is no commit hash but a live row of the
+// list. The exemption never enters the ordered commits — compare, squash,
+// drop and replay only ever see commits — but it survives in the keys the
+// cache records, so the selection keeps its one stash row and steady
+// frames of it still hit the cache.
+func deriveHistorySelectionKeeping(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit, keepKey string) bool {
 	if c.valid && sameBackingSlice(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
 		return false
 	}
@@ -104,6 +115,9 @@ func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string],
 	if sel.Len() > 0 {
 		var gone []string
 		for k := range sel.All() {
+			if k == keepKey {
+				continue
+			}
 			if _, ok := c.index[k]; !ok {
 				gone = append(gone, k)
 			}
@@ -129,6 +143,9 @@ func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string],
 		cm := commits[i]
 		c.ordered = append(c.ordered, cm)
 		c.keys[cm.Hash] = struct{}{}
+	}
+	if keepKey != "" && sel.Has(keepKey) {
+		c.keys[keepKey] = struct{}{}
 	}
 	c.valid = true
 	return true
@@ -162,8 +179,58 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 		cursorCommit = rows.row(hv.listSel).commit
 	}
 
-	rebuilt := deriveHistorySelection(&hv.selCache, &hv.selection, snap.Commits)
+	// Stash rows never join a multi-selection: compare, squash, drop and
+	// the replays only ever act on commits, so every stash key of a
+	// selection of two or more leaves it here, and what survives is a
+	// commit selection alone. One stash row chosen by itself keeps its key
+	// — and is exempted from the prune of rows the snapshot does not list
+	// — so the detail pane can show the stash. A stash key whose row the
+	// list no longer shows — hidden by the filter, or its entry gone —
+	// reads as one key too many and is pruned with the keys of dropped
+	// commits.
+	keepStash := ""
+	keys := make([]string, 0, hv.selection.Len())
+	for k := range hv.selection.All() {
+		keys = append(keys, k)
+	}
+	if len(keys) >= 2 {
+		for _, k := range keys {
+			if rows.stashNames[k] {
+				hv.selection.Remove(k)
+			}
+		}
+	} else if len(keys) == 1 && rows.stashNames[keys[0]] {
+		keepStash = keys[0]
+	}
+
+	rebuilt := deriveHistorySelectionKeeping(&hv.selCache, &hv.selection, snap.Commits, keepStash)
 	ordered := hv.selCache.ordered
+
+	// A single stash row shows the stash in the detail pane, exactly as a
+	// commit shows its own detail.
+	if len(ordered) == 0 && keepStash != "" {
+		for si := range snap.Stashes {
+			if snap.Stashes[si].Name != keepStash {
+				continue
+			}
+			entry := snap.Stashes[si]
+			prevSel := hv.sel
+			hv.sel = entry.Hash
+			if rebuilt {
+				hv.commit = git.Commit{Hash: entry.Hash, Parents: append([]string(nil), entry.Parents...), Date: entry.Date}
+			}
+			untracked := ""
+			if len(entry.Parents) >= 3 {
+				untracked = entry.Parents[2]
+			}
+			if hv.mode != historySingleCommit || prevSel != entry.Hash || hv.stashUntracked != untracked {
+				a.exitHistoryMode()
+				hv.mode = historySingleCommit
+				a.selectHistoryStash(entry)
+			}
+			return
+		}
+	}
 
 	switch len(ordered) {
 	case 0:
@@ -262,6 +329,8 @@ func (a *app) exitHistoryMode() {
 	hv.files = nil
 	hv.fileSel = -1
 	hv.fileList = ui.ListState{}
+	hv.stashUntracked = ""
+	hv.stashUntrackedFrom = 0
 	hv.historyTreeView = historyTreeView{}
 	hv.compare = historyCompareState{fileSel: -1}
 	hv.compareLocal = historyCompareLocalState{fileSel: -1}
