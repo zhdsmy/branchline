@@ -1,12 +1,17 @@
 package app
 
 import (
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/git"
 )
 
 // The pure feasibility rules of the multi-commit replay menu items: both
@@ -653,5 +658,395 @@ func TestMultiReplayDialogClosesOnRepoSwitch(t *testing.T) {
 	h.ui.Frame()
 	if hasExactText(h.ui, "Cherry-pick 2 Commits") {
 		t.Fatal("replay dialog rendered again after the repository switch")
+	}
+}
+
+// --- execution and guards ---
+
+// multiPickSideFixture builds the divergent history the multi-pick tests
+// use: base seeds f.txt on main, the side branch adds s1.txt, rewrites
+// f.txt and adds s3.txt in three commits, and main adds tip.txt on its own
+// — every pick applies cleanly because only the f.txt rewrite touches a
+// shared file and main never edits it. Returns the side commits oldest
+// first and main's tip.
+func multiPickSideFixture(t *testing.T, repo *gitRepoFixture) (side []string, tip string) {
+	t.Helper()
+	repo.CommitFile("f.txt", "line\n", "base commit")
+	repo.CreateBranch("side")
+	repo.Checkout("side")
+	s1 := repo.CommitFile("s1.txt", "side one\n", "s1 add file")
+	repo.WriteFile("f.txt", "side line\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "s2 rewrite f")
+	s2 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	s3 := repo.CommitFile("s3.txt", "side three\n", "s3 add file")
+	repo.Checkout("main")
+	tip = repo.CommitFile("tip.txt", "tip\n", "add tip file")
+	return []string{s1, s2, s3}, tip
+}
+
+// Cherry-picking three selected commits applies them oldest first: the log
+// reads back in the reverse order, every diff lands byte-exact, and the
+// dialog closes with no operation left behind.
+func TestMultiReplayCherryPickThreeCommits(t *testing.T) {
+	repo := newGitRepo(t, "hmr-pick-three")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2, s3 := side[0], side[1], side[2]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s3, s1, s2}, []string{"s3 add file", "s1 add file", "s2 rewrite f"}, "cherry-pick")
+	if !hasExactText(h.ui, "Cherry-pick 3 Commits") {
+		t.Fatalf("dialog title missing; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("multi cherry-pick failed: %v", err)
+	}
+	subjects := irLogSubjects(t, repo.Path(), "main")
+	want := []string{"s3 add file", "s2 rewrite f", "s1 add file", "add tip file", "base commit"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("log after multi cherry-pick = %v, want %v", subjects, want)
+	}
+	// Each pick replays its own diff exactly.
+	for i, src := range side {
+		landed := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD~"+fmt.Sprint(2-i))
+		if got, want := repo.Git("diff", landed+"^", landed), repo.Git("diff", src+"^", src); got != want {
+			t.Fatalf("landed diff of %s differs:\ngot  %q\nwant %q", src, got, want)
+		}
+	}
+	// HEAD is not any of the original side commits: they are new commits.
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head == s3 || head == tip {
+		t.Fatalf("HEAD after multi cherry-pick = %q, want a new commit", head)
+	}
+	assertFileBytes(t, repo, "s1.txt", "side one\n")
+	assertFileBytes(t, repo, "s3.txt", "side three\n")
+	assertFileBytes(t, repo, "f.txt", "side line\n")
+	assertFileBytes(t, repo, "tip.txt", "tip\n")
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after clean multi cherry-pick = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// Reverting two selected commits applies the reversals newest first: the
+// backouts land in that order and the content returns to what preceded the
+// reverted range.
+func TestMultiReplayRevertTwoCommits(t *testing.T) {
+	repo := newGitRepo(t, "hmr-revert-two")
+	repo.CommitFile("f.txt", "v0\n", "c0 v0")
+	repo.WriteFile("f.txt", "v1\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c1 v1")
+	repo.WriteFile("f.txt", "v2\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c2 v2")
+	c2 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	repo.WriteFile("f.txt", "v3\n")
+	repo.Git("add", "--", "f.txt")
+	repo.Git("commit", "-m", "c3 v3")
+	c3 := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{c2, c3}, []string{"c2 v2", "c3 v3"}, "revert")
+	if !hasExactText(h.ui, "Revert 2 Commits") {
+		t.Fatalf("dialog title missing; texts=%q", h.ui.Texts())
+	}
+	if err := h.ui.Click("Confirm Revert"); err != nil {
+		t.Fatalf("click Confirm Revert: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("multi revert failed: %v", err)
+	}
+	subjects := irLogSubjects(t, repo.Path(), "main")
+	want := []string{`Revert "c2 v2"`, `Revert "c3 v3"`, "c3 v3", "c2 v2", "c1 v1", "c0 v0"}
+	if !slices.Equal(subjects, want) {
+		t.Fatalf("log after multi revert = %v, want %v", subjects, want)
+	}
+	assertFileBytes(t, repo, "f.txt", "v1\n")
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after clean multi revert = %q, want empty", got)
+	}
+	bannerGone(t, h)
+}
+
+// Unchecking Commit the changes applies every selected diff to the index
+// and the working tree without committing: HEAD stays put and the files of
+// both commits sit staged.
+func TestMultiReplayCherryPickNoCommitStagesAll(t *testing.T) {
+	repo := newGitRepo(t, "hmr-pick-nocommit")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+	if err := h.ui.Click("Commit the changes"); err != nil {
+		t.Fatalf("untick Commit the changes: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("multi cherry-pick --no-commit failed: %v", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved by --no-commit picks: %q, want %q", head, tip)
+	}
+	staged := gitOutTrim(t, repo.Path(), "diff", "--cached", "--name-only")
+	for _, rel := range []string{"s1.txt", "f.txt"} {
+		if !strings.Contains(staged, rel) {
+			t.Fatalf("staged after --no-commit picks = %q, want %s inside", staged, rel)
+		}
+	}
+	assertFileBytes(t, repo, "s1.txt", "side one\n")
+	assertFileBytes(t, repo, "f.txt", "side line\n")
+	if count := gitOutTrim(t, repo.Path(), "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("--no-commit picks created commits: count %q, want 2", count)
+	}
+	if got := h.app.session.Snapshot().Status.State; got != "" {
+		t.Fatalf("state after --no-commit picks = %q, want empty", got)
+	}
+}
+
+// The -x option of a multi-commit cherry-pick appends the origin line to
+// every new commit, each naming its own original.
+func TestMultiReplayCherryPickRecordOriginAll(t *testing.T) {
+	repo := newGitRepo(t, "hmr-pick-x")
+	side, _ := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+	if err := h.ui.Click("Append origin commit SHA (-x)"); err != nil {
+		t.Fatalf("tick -x checkbox: %v", err)
+	}
+	h.ui.Frame()
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("multi cherry-pick -x failed: %v", err)
+	}
+	for i, src := range []string{s1, s2} {
+		landed := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD~"+fmt.Sprint(1-i))
+		body := repo.Git("log", "-1", "--format=%B", landed)
+		if !strings.Contains(body, "(cherry picked from commit "+src+")") {
+			t.Fatalf("landed commit %d body missing origin line of %s: %q", i, src, body)
+		}
+	}
+}
+
+// An external commit after the dialog opened moves HEAD: the guard refuses
+// the multi-commit replay with the same words the single-commit guard uses,
+// and neither HEAD nor the index nor a byte of the working tree moves.
+func TestMultiReplayGuardHeadMoved(t *testing.T) {
+	repo := newGitRepo(t, "hmr-guard-head")
+	side, _ := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+
+	repo.WriteFile("other.txt", "other\n")
+	repo.Git("add", "--", "other.txt")
+	repo.Git("commit", "-m", "external commit")
+	moved := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	assertRepoErrorShown(t, h, "HEAD or the current branch changed")
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != moved {
+		t.Fatalf("HEAD moved by the refused replay: %q, want %q", head, moved)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s1.txt")); err == nil {
+		t.Fatal("refused replay still created s1.txt")
+	}
+	if out := gitOutTrim(t, repo.Path(), "diff", "--cached", "--name-only"); out != "" {
+		t.Fatalf("index touched by the refused replay: %q", out)
+	}
+}
+
+// Switching the branch after the dialog opened — without moving HEAD's hash
+// — refuses the replay, and uncommitted tracked changes refuse it with the
+// single-commit guard's own words.
+func TestMultiReplayGuardBranchAndDirty(t *testing.T) {
+	repo := newGitRepo(t, "hmr-guard-branch")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+	repo.CreateBranch("feature")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	// Round 1: the branch switched under the open dialog.
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+	repo.Checkout("feature")
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+	assertRepoErrorShown(t, h, "HEAD or the current branch changed")
+	if got := gitOutTrim(t, repo.Path(), "symbolic-ref", "--short", "HEAD"); got != "feature" {
+		t.Fatalf("the refused replay switched back: %q, want feature", got)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved by the refused replay: %q, want %q", head, tip)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s1.txt")); err == nil {
+		t.Fatal("refused replay still created s1.txt")
+	}
+
+	// Round 2: a staged tracked change refuses the revert.
+	repo.Checkout("main")
+	repo.WriteFile("tip.txt", "tip\nstaged\n")
+	repo.Git("add", "--", "tip.txt")
+	h.app.session.Reload()
+	h.drain()
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "revert")
+	if err := h.ui.Click("Confirm Revert"); err != nil {
+		t.Fatalf("click Confirm Revert: %v", err)
+	}
+	h.drain()
+	assertRepoErrorShown(t, h, "cannot revert with uncommitted local changes")
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved by the refused revert: %q, want %q", head, tip)
+	}
+	assertFileBytes(t, repo, "tip.txt", "tip\nstaged\n")
+	if out := gitOutTrim(t, repo.Path(), "diff", "--cached", "--name-only"); !strings.Contains(out, "tip.txt") {
+		t.Fatalf("staged change lost by the refused revert: %q", out)
+	}
+}
+
+// An operation that starts after the dialog opened refuses the multi-commit
+// replay: the replay must never stack onto the unfinished operation, and the
+// conflict it would corrupt survives untouched.
+func TestMultiReplayGuardOperationInProgress(t *testing.T) {
+	repo := newGitRepo(t, "hmr-guard-op")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+	repo.CommitFile("g.txt", "main line\n", "main g")
+	repo.Git("checkout", "-qb", "other", tip)
+	repo.CommitFile("g.txt", "other line\n", "other g")
+	other := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	repo.Checkout("main")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+
+	// An external actor starts a conflicting cherry-pick before the click.
+	headBefore := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+	if out, err := tryGitCommand(repo.Path(), "cherry-pick", other); err == nil {
+		t.Fatalf("conflicting cherry-pick unexpectedly succeeded: %s", out)
+	}
+	if got := gitOutTrim(t, repo.Path(), "rev-parse", "--verify", "--quiet", "CHERRY_PICK_HEAD"); strings.TrimSpace(got) != other {
+		t.Fatalf("fixture: no conflicting cherry-pick in progress: %q", got)
+	}
+
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	assertRepoErrorShown(t, h, "finish or abort it first")
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != headBefore {
+		t.Fatalf("HEAD moved by the refused replay: %q, want %q", head, headBefore)
+	}
+	if got := gitOutTrim(t, repo.Path(), "rev-parse", "CHERRY_PICK_HEAD"); got != other {
+		t.Fatalf("operation destroyed by the refused replay: %q, want %q", got, other)
+	}
+	if out := gitOutTrim(t, repo.Path(), "ls-files", "-u"); out == "" {
+		t.Fatal("conflict stages lost under the refused replay")
+	}
+	repo.Git("cherry-pick", "--abort")
+}
+
+// When the background guard cannot even read the repository state, the
+// multi-commit replay never runs: HEAD, the index and every byte of the
+// working tree are exactly as before, and the failure shows in the toolbar.
+func TestMultiReplayGuardStatusFailure(t *testing.T) {
+	repo := newGitRepo(t, "hmr-guard-status")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2 := side[0], side[1]
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	openMultiReplay(t, h, []string{s1, s2}, []string{"s1 add file", "s2 rewrite f"}, "cherry-pick")
+
+	installFailFirstExecutor(t, h, isStatusCommand, errors.New("injected status failure"))
+	if err := h.ui.Click("Confirm Cherry-pick"); err != nil {
+		t.Fatalf("click Confirm Cherry-pick: %v", err)
+	}
+	h.drain()
+
+	assertRepoErrorShown(t, h, "reading the repository state failed")
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved after a failed status read: %q, want %q", head, tip)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s1.txt")); err == nil {
+		t.Fatal("cherry-pick ran despite the failed status read")
+	}
+	if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+		t.Fatalf("working tree touched after a failed status read: %q", out)
+	}
+	if count := gitOutTrim(t, repo.Path(), "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("commit count after failed status read = %q, want 2", count)
+	}
+}
+
+// A target commit that no longer exists refuses the write before Git runs —
+// driven directly at the guard because no UI path can capture a commit that
+// is not in the loaded rows — and the refusal names it exactly as the
+// single-commit guard does. Every other target checked before it still
+// survives uncommitted: no partial replay ever started.
+func TestMultiReplayGuardTargetMissing(t *testing.T) {
+	repo := newGitRepo(t, "hmr-guard-missing")
+	side, tip := multiPickSideFixture(t, repo)
+	s1, s2, s3 := side[0], side[1], side[2]
+	gone := strings.Repeat("f", len(s1))
+
+	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
+	err := replayManyWithGuard(live, "cherry-pick", tip, "main", []string{s1, gone, s3}, git.ReplayOptions{})
+	if err == nil || !strings.Contains(err.Error(), "the target commit "+gone+" no longer exists") {
+		t.Fatalf("guarded replay with a missing target = %v, want a no-longer-exists refusal", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved by the refused replay: %q, want %q", head, tip)
+	}
+	if count := gitOutTrim(t, repo.Path(), "rev-list", "--count", "HEAD"); count != "2" {
+		t.Fatalf("the refused replay committed before the missing target: count %q, want 2", count)
+	}
+	if _, err := os.Stat(filepath.Join(repo.Path(), "s1.txt")); err == nil {
+		t.Fatal("the refused replay applied the targets before the missing one")
+	}
+	if out := strings.TrimSpace(repo.Git("status", "--porcelain")); out != "" {
+		t.Fatalf("working tree touched by the refused replay: %q", out)
+	}
+
+	// Revert answers the same refusal for a missing target.
+	err = replayManyWithGuard(live, "revert", tip, "main", []string{s2, gone}, git.ReplayOptions{})
+	if err == nil || !strings.Contains(err.Error(), "the target commit "+gone+" no longer exists") {
+		t.Fatalf("guarded revert with a missing target = %v, want a no-longer-exists refusal", err)
+	}
+	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != tip {
+		t.Fatalf("HEAD moved by the refused revert: %q, want %q", head, tip)
 	}
 }

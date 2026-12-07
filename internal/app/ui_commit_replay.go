@@ -281,6 +281,10 @@ func (a *app) submitReplay() {
 		opts.Mainline = st.replayMainline
 	}
 	target := st.replayTarget.Hash
+	var many []string
+	for _, cm := range st.replayMany {
+		many = append(many, cm.Hash)
+	}
 	expectedHead := st.replayExpectedHead
 	expectedBranch := st.replayExpectedBranch
 	a.closeReplayModal()
@@ -289,6 +293,9 @@ func (a *app) submitReplay() {
 		label = "Reverting"
 	}
 	a.session.do(label, func(repo *git.Repo) error {
+		if len(many) > 0 {
+			return replayManyWithGuard(repo, kind, expectedHead, expectedBranch, many, opts)
+		}
 		return replayWithGuard(repo, kind, expectedHead, expectedBranch, target, opts)
 	})
 }
@@ -307,6 +314,42 @@ func hasTrackedLocalChanges(st git.Status) bool {
 	return false
 }
 
+// replayPreflight re-validates the repository against what the replay dialog
+// captured, for a single commit and a multi-commit selection alike: the
+// status must still be readable, no merge, rebase, cherry-pick or revert may
+// be in progress, HEAD and the branch must still be exactly where the dialog
+// saw them, and the index and working tree must carry no uncommitted tracked
+// changes. Any check failing returns the error before any commit is probed
+// or replayed — a cherry-pick or revert over local changes would either
+// overwrite them or leave a half-applied state the user never asked for.
+func replayPreflight(repo *git.Repo, kind, expectedHead, expectedBranch string) error {
+	st, err := repo.Status()
+	if err != nil {
+		return fmt.Errorf("cannot %s: reading the repository state failed: %w", kind, err)
+	}
+	if st.State != "" {
+		return fmt.Errorf("cannot %s: a %s is in progress; finish or abort it first", kind, st.State)
+	}
+	if st.Head != expectedHead || st.Branch != expectedBranch {
+		return fmt.Errorf("cannot %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
+	}
+	if hasTrackedLocalChanges(st) {
+		return fmt.Errorf("cannot %s with uncommitted local changes; commit or stash them first", kind)
+	}
+	return nil
+}
+
+// replayTargetExists refuses the replay when the target commit the dialog
+// captured no longer resolves, exactly as the preflight refuses a moved
+// repository: replaying a selection the user never confirmed against would
+// apply commits they never chose.
+func replayTargetExists(repo *git.Repo, kind, targetHash string) error {
+	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
+		return fmt.Errorf("cannot %s: the target commit %s no longer exists: %w", kind, targetHash, err)
+	}
+	return nil
+}
+
 // replayWithGuard re-validates the repository against what the replay dialog
 // captured before it applies a commit: the status must still be readable, no
 // merge, rebase, cherry-pick or revert may be in progress, HEAD and the
@@ -323,21 +366,11 @@ func replayWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch, targetH
 	if targetHash == "" {
 		return fmt.Errorf("cannot %s: no target commit", kind)
 	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot %s: reading the repository state failed: %w", kind, err)
+	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
+		return err
 	}
-	if st.State != "" {
-		return fmt.Errorf("cannot %s: a %s is in progress; finish or abort it first", kind, st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
-	}
-	if hasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot %s with uncommitted local changes; commit or stash them first", kind)
-	}
-	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
-		return fmt.Errorf("cannot %s: the target commit %s no longer exists: %w", kind, targetHash, err)
+	if err := replayTargetExists(repo, kind, targetHash); err != nil {
+		return err
 	}
 	if kind == "revert" {
 		return repo.RevertWith(targetHash, opts)
@@ -569,4 +602,35 @@ func recoverOperationWithGuard(repo *git.Repo, action string, captured operation
 		return repo.Skip(captured.state)
 	}
 	return repo.Abort(captured.state)
+}
+
+// replayManyWithGuard re-validates the repository against what the
+// multi-commit replay dialog captured before it replays the selection, in
+// the same order the single-commit guard checks: the shared preflight of the
+// repository state first, then every target commit — all of them, because a
+// selection missing any one is not the selection the user confirmed, and a
+// partial replay of the ones before it would be a write the user never asked
+// for. Only then does the replay run, in the order the caller captured:
+// oldest first for a cherry-pick, newest first for a revert. Any check
+// failing returns the error without touching the working tree, the index or
+// HEAD.
+func replayManyWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch string, hashes []string, opts git.ReplayOptions) error {
+	if kind != "cherry-pick" && kind != "revert" {
+		return fmt.Errorf("unknown replay kind %q", kind)
+	}
+	if len(hashes) == 0 {
+		return fmt.Errorf("cannot %s: no target commit", kind)
+	}
+	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
+		return err
+	}
+	for _, h := range hashes {
+		if err := replayTargetExists(repo, kind, h); err != nil {
+			return err
+		}
+	}
+	if kind == "revert" {
+		return repo.RevertMany(hashes, opts)
+	}
+	return repo.CherryPickMany(hashes, opts)
 }
