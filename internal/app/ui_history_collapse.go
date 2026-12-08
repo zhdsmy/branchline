@@ -2,6 +2,7 @@ package app
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -25,8 +26,11 @@ func (a *app) historyDisplayRows(snap repository.Snapshot) historyRowsResult {
 // toggleHistoryMergeCollapse flips one merge's collapse: collapsing hides
 // the commits its non-first parents alone reach, expanding shows them
 // again. Every change bumps the revision so the derivation's cache entry
-// — keyed on it — recomputes; collapsing additionally reconciles the
-// selection and the cursor with the rows that remain.
+// — keyed on it — recomputes. Collapsing reconciles the selection and the
+// cursor with the rows that remain, here rather than in a frame: hidden
+// commits leave the selection, a cursor resting on one moves onto the
+// merge's own row, and a selection emptied by the prune becomes the merge
+// itself, so the detail pane never reads a commit without a row.
 func (a *app) toggleHistoryMergeCollapse(cm git.Commit) {
 	hv := &a.historyView
 	if hv.collapsedMerges == nil {
@@ -37,8 +41,98 @@ func (a *app) toggleHistoryMergeCollapse(cm git.Commit) {
 		hv.mergeCollapseRev++
 		return
 	}
+	snap := a.session.Snapshot()
+	// The cursor's row key as the list currently shows it, before the set
+	// change: the derivation below answers with the rows after it, whose
+	// numbering no longer matches the cursor.
+	cursorKey := ""
+	if hv.listSel >= 0 {
+		before := a.historyDisplayRows(snap)
+		if hv.listSel < before.count() {
+			dr := before.row(hv.listSel)
+			switch {
+			case dr.stash >= 0 && dr.stash < len(snap.Stashes):
+				cursorKey = snap.Stashes[dr.stash].Name
+			case dr.commit >= 0 && dr.commit < len(snap.Commits):
+				cursorKey = snap.Commits[dr.commit].Hash
+			}
+		}
+	}
 	hv.collapsedMerges[cm.Hash] = true
 	hv.mergeCollapseRev++
+
+	rows := a.historyDisplayRows(snap)
+	index := make(map[string]int, len(snap.Commits))
+	for i, c := range snap.Commits {
+		index[c.Hash] = i
+	}
+	hiddenRow := func(key string) bool {
+		if i, ok := index[key]; ok {
+			return rows.commitRowAt(i) == -1
+		}
+		return false
+	}
+
+	// The keys of hidden commits leave the selection; the rows no longer
+	// list them, so nothing may stay chosen there.
+	if hv.selection.Len() > 0 {
+		var keys []string
+		for k := range hv.selection.All() {
+			keys = append(keys, k)
+		}
+		for _, k := range keys {
+			if hiddenRow(k) {
+				hv.selection.Remove(k)
+			}
+		}
+	}
+
+	// A cursor resting on a row that hid — a commit of the side chain or
+	// the stash row anchored on one — moves onto the merge's own row.
+	if cursorKey != "" && cursorKey != cm.Hash {
+		cursorHidden := hiddenRow(cursorKey)
+		if strings.HasPrefix(cursorKey, "stash@{") && !rows.stashNames[cursorKey] {
+			cursorHidden = true
+		}
+		if cursorHidden {
+			if i, ok := index[cm.Hash]; ok {
+				hv.listSel = rows.commitRowAt(i)
+			}
+		}
+	}
+
+	// The merge is the one commit the user still pointed at when its row
+	// is all the collapse leaves of the choice: an emptied selection falls
+	// back to it, exactly as selecting its row does.
+	if hv.selection.Len() == 0 {
+		a.selectHistoryCommit(cm)
+	}
+}
+
+// expandAllHistoryMerges empties the collapse set, bumping its revision so
+// the derivation recomputes: the way back to rows a reveal must land on.
+func (a *app) expandAllHistoryMerges() {
+	hv := &a.historyView
+	if len(hv.collapsedMerges) == 0 {
+		return
+	}
+	clear(hv.collapsedMerges)
+	hv.mergeCollapseRev++
+}
+
+// historyRevealRowExpanding is the display row of the commit at index ci
+// of the snapshot for a cross-page reveal — Show in History, a search
+// result, Compare to Local — expanding every collapsed merge first when
+// the commit hides behind one: a reveal never ends on a row that does not
+// exist. The derivation is the cache hit of the list's own when nothing
+// had to expand.
+func (a *app) historyRevealRowExpanding(snap repository.Snapshot, ci int) int {
+	row := a.historyDisplayRows(snap).commitRowAt(ci)
+	if row < 0 {
+		a.expandAllHistoryMerges()
+		row = a.historyDisplayRows(snap).commitRowAt(ci)
+	}
+	return row
 }
 
 // historyMergeButton renders the collapse button of one merge row, between

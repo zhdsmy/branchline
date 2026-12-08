@@ -836,11 +836,11 @@ func (a *app) applyPendingHistoryReveal(snap repository.Snapshot) {
 		if cm.Hash == st.pendingRevealHash {
 			st.pendingRevealHash = ""
 			// The commit index is not the row index when stash rows shift
-			// the list: map it through the same display rows the list
-			// builds. The derivation is cached, so this is the hit.
-			rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
-				a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
-			row := rows.commitRowAt(idx)
+			// the list or a collapsed merge hides rows: map it through the
+			// same display rows the list builds, expanding every merge
+			// first when the commit hides behind one. The derivation is
+			// cached, so this is the hit.
+			row := a.historyRevealRowExpanding(snap, idx)
 			hv.listSel = row
 			hv.list.ScrollTo(row, ui.Center)
 			a.selectHistoryCommit(cm)

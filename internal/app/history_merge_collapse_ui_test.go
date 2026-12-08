@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -328,4 +329,176 @@ func mustStoreRepo(t *testing.T, h *testHarness, r store.Repo) store.Repo {
 	}
 	t.Fatalf("repository %q missing from the store", r.Path)
 	return store.Repo{}
+}
+
+// Collapsing a merge prunes the hidden commits out of a multi-selection
+// and keeps every visible one: Cmd-clicking one commit of the side chain
+// and one of the mainline, then collapsing, leaves only the mainline
+// commit chosen.
+func TestHistoryMergeCollapsePrunesHiddenSelection(t *testing.T) {
+	repo, merge, side1, _ := mergeCollapseUIRepo(t, "mgc-prune")
+
+	h := newTestApp(t)
+	openMergeCollapseHistory(t, h, repo)
+
+	clickCommitRow(t, h, side1, "side one")
+	h.drain()
+	main1 := strings.TrimSpace(repo.Git("rev-parse", "HEAD^1"))
+	if err := h.ui.ClickWith(ui.Cmd, commitRowLabel(main1, "main one")); err != nil {
+		t.Fatalf("cmd-click main one: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	hv := &h.app.historyView
+	if hv.selection.Len() != 2 || !hv.selection.Has(side1) || !hv.selection.Has(main1) {
+		t.Fatalf("setup: selection keys = %v, want side one and main one", selectionKeys(&hv.selection))
+	}
+	if hv.mode != historyCompare {
+		t.Fatalf("setup: mode = %d, want the two-commit comparison", hv.mode)
+	}
+
+	if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+		t.Fatalf("collapse click: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+
+	if hv.selection.Has(side1) {
+		t.Fatalf("hidden side one survived in the selection: %v", selectionKeys(&hv.selection))
+	}
+	if hv.selection.Len() != 1 || !hv.selection.Has(main1) {
+		t.Fatalf("selection after collapse = %v, want main one alone", selectionKeys(&hv.selection))
+	}
+	if hv.sel != main1 {
+		t.Fatalf("detail selection = %q, want main one %q", hv.sel, main1)
+	}
+}
+
+// Collapsing while the cursor rests on a row that hides moves the cursor
+// onto the merge's own row; when the pruning empties the selection the
+// merge becomes the chosen commit, so the detail pane is never blank over
+// a hidden row.
+func TestHistoryMergeCollapseCursorFallsToMerge(t *testing.T) {
+	repo, merge, side1, _ := mergeCollapseUIRepo(t, "mgc-cursor")
+
+	h := newTestApp(t)
+	openMergeCollapseHistory(t, h, repo)
+
+	clickCommitRow(t, h, side1, "side one")
+	h.drain()
+	hv := &h.app.historyView
+	if hv.sel != side1 {
+		t.Fatalf("setup: sel = %q, want side one", hv.sel)
+	}
+	cursorBefore := hv.listSel
+	if cursorBefore < 1 {
+		t.Fatalf("setup: cursor = %d, want the side row below the merge", cursorBefore)
+	}
+
+	if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+		t.Fatalf("collapse click: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+
+	if hv.listSel != 0 {
+		t.Fatalf("cursor = %d, want the merge row 0 after its own row hid", hv.listSel)
+	}
+	if hv.selection.Len() != 1 || !hv.selection.Has(merge) {
+		t.Fatalf("selection = %v, want the merge chosen once nothing else is", selectionKeys(&hv.selection))
+	}
+	if hv.sel != merge {
+		t.Fatalf("detail selection = %q, want the merge %q", hv.sel, merge)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, commitRowLabel(merge, mergeCollapseMergeSubject)); !ok || !row.Selected {
+		t.Fatalf("merge row access = %+v (found=%v), want Selected=true", row, ok)
+	}
+}
+
+// Show in History for a commit a collapsed merge hides first expands every
+// merge, then selects and details the commit as any reveal does.
+func TestHistoryMergeCollapseRevealExpandsAll(t *testing.T) {
+	repo, merge, side1, _ := mergeCollapseUIRepo(t, "mgc-reveal")
+
+	h := newTestApp(t)
+	openMergeCollapseHistory(t, h, repo)
+
+	if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+		t.Fatalf("collapse click: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+	assertSideRowsGone(t, h)
+
+	openSearchView(t, h)
+	submitSearchQuery(t, h, "side one")
+	st := searchState(h)
+	if len(st.results) != 1 || st.results[0].Hash != side1 {
+		t.Fatalf("search results = %v, want side one alone", searchResultSubjects(st))
+	}
+	if err := h.ui.Click("Show in History"); err != nil {
+		t.Fatalf("click Show in History: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	h.drain()
+
+	hv := &h.app.historyView
+	if len(hv.collapsedMerges) != 0 {
+		t.Fatalf("collapse set survived the reveal: %v", hv.collapsedMerges)
+	}
+	assertSideRowsShown(t, h)
+	if hv.sel != side1 {
+		t.Fatalf("history selection = %q, want side one %q", hv.sel, side1)
+	}
+	if row, ok := h.ui.AccessByRole(ui.RoleListItem, commitRowLabel(side1, "side one")); !ok || !row.Selected {
+		t.Fatalf("side one row access = %+v (found=%v), want Selected=true", row, ok)
+	}
+	if !h.ui.HasText("side1.txt") {
+		t.Fatalf("side one's files not loaded; texts=%q", h.ui.Texts())
+	}
+}
+
+// Compare to Local Changes aiming at a hidden commit expands every merge
+// first: the comparison opens on the commit while the list shows its row
+// again.
+func TestHistoryMergeCollapseCompareLocalExpandsAll(t *testing.T) {
+	repo, merge, side1, _ := mergeCollapseUIRepo(t, "mgc-comparelocal")
+
+	h := newTestApp(t)
+	openMergeCollapseHistory(t, h, repo)
+
+	if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+		t.Fatalf("collapse click: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+	assertSideRowsGone(t, h)
+
+	hv := &h.app.historyView
+	var target git.Commit
+	for _, cm := range h.app.session.Snapshot().Commits {
+		if cm.Hash == side1 {
+			target = cm
+		}
+	}
+	if target.Hash == "" {
+		t.Fatal("setup: side one missing from the snapshot")
+	}
+	a := h.app
+	a.startHistoryCompareLocal(target)
+	h.drain()
+
+	if len(hv.collapsedMerges) != 0 {
+		t.Fatalf("collapse set survived Compare to Local: %v", hv.collapsedMerges)
+	}
+	assertSideRowsShown(t, h)
+	if hv.mode != historyCompareLocal {
+		t.Fatalf("mode = %d, want historyCompareLocal (%d)", hv.mode, historyCompareLocal)
+	}
+	if hv.sel != side1 {
+		t.Fatalf("selection = %q, want side one %q", hv.sel, side1)
+	}
+	if hv.listSel < 0 {
+		t.Fatalf("cursor = %d, want the revealed row of side one", hv.listSel)
+	}
 }
