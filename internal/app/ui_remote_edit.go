@@ -275,6 +275,7 @@ func (a *app) openRemoteEdit(st *remoteEditState, key remoteEditKey, entry *remo
 	syncSt.syncWorkerStarted()
 	cacheDirFn := st.cacheDir
 	path := key.path
+	post := a.postInTab()
 	a.spawn(func() {
 		defer syncSt.syncWorkerDone()
 		cacheDir, err := remoteEditCacheDir(cacheDirFn)
@@ -282,7 +283,7 @@ func (a *app) openRemoteEdit(st *remoteEditState, key remoteEditKey, entry *remo
 		if err == nil {
 			copy, err = repo.DownloadForEdit(context.Background(), path, cacheDir)
 		}
-		a.post(func() {
+		post(func() {
 			entry.downloading = false
 			if err != nil {
 				if !dropIfStale(a, gen) {
@@ -380,6 +381,7 @@ func (a *app) discardRemoteEdit(key remoteEditKey, entry *remoteEditEntry) {
 	entry.discarding = true
 	copy := entry.copy
 	baseline := entry.downloadHash
+	post := a.postInTab()
 	a.spawn(func() {
 		changed := true
 		if content, err := os.ReadFile(copy.Local); err == nil {
@@ -391,7 +393,7 @@ func (a *app) discardRemoteEdit(key remoteEditKey, entry *remoteEditEntry) {
 			// user is in it, so it leaves without asking, right here in the
 			// task that proved it unchanged.
 			err := os.RemoveAll(filepath.Dir(copy.Local))
-			a.post(func() {
+			post(func() {
 				entry.discarding = false
 				if err == nil {
 					delete(remoteEditUI(a).entries, key)
@@ -399,7 +401,7 @@ func (a *app) discardRemoteEdit(key remoteEditKey, entry *remoteEditEntry) {
 			})
 			return
 		}
-		a.post(func() {
+		post(func() {
 			entry.discarding = false
 			st := remoteEditUI(a)
 			st.confirmingDiscard = true
@@ -418,9 +420,10 @@ func (a *app) deleteRemoteEditCopy(key remoteEditKey, entry *remoteEditEntry) {
 	}
 	entry.discarding = true
 	dir := filepath.Dir(entry.copy.Local)
+	post := a.postInTab()
 	a.spawn(func() {
 		err := os.RemoveAll(dir)
-		a.post(func() {
+		post(func() {
 			entry.discarding = false
 			if err == nil {
 				delete(remoteEditUI(a).entries, key)

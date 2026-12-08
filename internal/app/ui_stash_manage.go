@@ -126,12 +126,13 @@ func (a *app) startStashPatchExport(s git.Stash) {
 		DefaultPath: git.StashPatchFileName(s.Message),
 		Filters:     []mygo.FileFilter{{Name: "Patches", Extensions: []string{"patch"}}},
 	}
+	post := a.postInTab()
 	a.spawn(func() {
 		path, err := pick(opts)
 		if err != nil || path == "" {
 			return
 		}
-		a.post(func() {
+		post(func() {
 			if a.session.Generation() != repoGen {
 				return
 			}

@@ -14,6 +14,8 @@ import (
 const (
 	menuIDCheckForUpdates     = "menu.check-for-updates"
 	menuIDSettings            = "menu.settings"
+	menuIDNewTab              = "menu.file.new-tab"
+	menuIDCloseTab            = "menu.file.close-tab"
 	menuIDNewRepository       = "menu.file.new-repository"
 	menuIDClone               = "menu.file.clone"
 	menuIDAddLocalRepository  = "menu.file.add-local-repository"
@@ -143,6 +145,7 @@ func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 			{Role: mygo.RoleQuit},
 		}},
 		{Label: "File", Submenu: []*mygo.MenuItem{
+			cmd(menuIDNewTab),
 			cmd(menuIDNewRepository),
 			cmd(menuIDClone),
 			cmd(menuIDAddLocalRepository),
@@ -151,7 +154,12 @@ func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 			cmd(menuIDScanRepositories),
 			cmd(menuIDQuickLaunch),
 			mygo.Separator(),
-			{Role: mygo.RoleClose},
+			cmd(menuIDCloseTab),
+			// Close Window keeps the role's behavior — closing whichever
+			// window is topmost, so it covers the Settings and Activity
+			// windows too — while ⌘W moves to Close Tab, leaving the window
+			// close on ⇧⌘W as Safari does.
+			{Role: mygo.RoleClose, Label: "Close Window", Accelerator: "Shift+CmdOrCtrl+W"},
 		}},
 		{Role: mygo.RoleEditMenu},
 		{Label: "View", Submenu: []*mygo.MenuItem{

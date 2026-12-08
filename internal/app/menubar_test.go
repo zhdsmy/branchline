@@ -148,6 +148,7 @@ var menuBarSpec = []struct {
 		{menuIDSettings, "Settings…", "CmdOrCtrl+,"},
 	}},
 	{menu: "File", items: []menuSpecItem{
+		{menuIDNewTab, "New Tab", "CmdOrCtrl+T"},
 		{menuIDNewRepository, "New Repository…", ""},
 		{menuIDClone, "Clone…", "Shift+CmdOrCtrl+N"},
 		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},
@@ -155,6 +156,7 @@ var menuBarSpec = []struct {
 		{menuIDOpenRecent, "Open Recent", ""},
 		{menuIDScanRepositories, "Scan for Repositories…", ""},
 		{menuIDQuickLaunch, "Quick Launch…", "CmdOrCtrl+P"},
+		{menuIDCloseTab, "Close Tab", "CmdOrCtrl+W"},
 	}},
 	{menu: "Edit", items: nil},
 	{menu: "View", items: []menuSpecItem{
@@ -293,8 +295,8 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 	}
 	if it := byRole[mygo.RoleClose]; it == nil {
 		t.Error("no Close Window role item in the File menu")
-	} else if normalizeAccelerator(it.Accelerator) != normalizeAccelerator("CmdOrCtrl+W") {
-		t.Errorf("Close Window accelerator = %q, want CmdOrCtrl+W", it.Accelerator)
+	} else if normalizeAccelerator(it.Accelerator) != normalizeAccelerator("Shift+CmdOrCtrl+W") {
+		t.Errorf("Close Window accelerator = %q, want Shift+CmdOrCtrl+W", it.Accelerator)
 	}
 	if it := byRole[mygo.RoleToggleFullScreen]; it == nil {
 		t.Error("no Enter Full Screen role item in the View menu")
