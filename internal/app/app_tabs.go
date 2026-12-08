@@ -86,13 +86,3 @@ func (a *app) runInTab(tab *repoTab, fn func()) {
 	}()
 	fn()
 }
-
-// runInTabCatching is runInTab with the panic reported instead of
-// propagated, for the tests of the swap's panic unwinding.
-func (a *app) runInTabCatching(tab *repoTab, fn func()) (panicked bool) {
-	defer func() {
-		panicked = recover() != nil
-	}()
-	a.runInTab(tab, fn)
-	return false
-}

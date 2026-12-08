@@ -88,6 +88,7 @@ var repoUIStateFields = map[string]bool{
 // app would leak across every tab switch.
 func TestAppFieldClassification(t *testing.T) {
 	appType := reflect.TypeFor[app]()
+	directFields := make(map[string]bool, appType.NumField())
 	var unclassified []string
 	embedded := 0
 	for i := range appType.NumField() {
@@ -96,6 +97,7 @@ func TestAppFieldClassification(t *testing.T) {
 			embedded++
 			continue
 		}
+		directFields[f.Name] = true
 		if !appGlobalFields[f.Name] {
 			unclassified = append(unclassified, f.Name)
 		}
@@ -110,17 +112,28 @@ func TestAppFieldClassification(t *testing.T) {
 			"or move the field into repoUIState and repoUIStateFields when it belongs to one tab",
 			unclassified)
 	}
-	// Every application-wide name must still exist: a rename drops the
-	// entry's protection silently when the test is not updated with it.
+	// Every application-wide name must still exist directly on app: a rename
+	// or move into repoUIState would otherwise stay hidden behind Go's
+	// promoted-field lookup in FieldByName.
 	var stale []string
 	for name := range appGlobalFields {
-		if _, ok := appType.FieldByName(name); !ok {
+		if !directFields[name] {
 			stale = append(stale, name)
 		}
 	}
 	sort.Strings(stale)
 	if len(stale) > 0 {
-		t.Errorf("appGlobalFields names no app field: %v; keep the list in sync with the struct", stale)
+		t.Errorf("appGlobalFields names no direct app field: %v; keep the list in sync with the struct", stale)
+	}
+	var overlap []string
+	for name := range appGlobalFields {
+		if repoUIStateFields[name] {
+			overlap = append(overlap, name)
+		}
+	}
+	sort.Strings(overlap)
+	if len(overlap) > 0 {
+		t.Errorf("fields listed in both appGlobalFields and repoUIStateFields: %v", overlap)
 	}
 
 	repoType := reflect.TypeFor[repoUIState]()
@@ -189,24 +202,43 @@ func TestAppFeatureStateSeparateApps(t *testing.T) {
 	}
 }
 
-// TestFeatureStateSeesAppFeatureState pins the compatibility lookup: a type
-// registered through appFeatureState is the same pointer when read through
-// featureState, so callers written before the application-wide split keep
-// observing the state production writes. Creating a state through
-// featureState still stores it in the per-tab map only.
+// TestFeatureStateSeesAppFeatureState pins the lookup precedence between
+// application-wide and per-tab feature states: a type registered through
+// appFeatureState always resolves to that shared instance from featureState
+// — even when featureState ran first and created an earlier per-tab entry —
+// while a state created through featureState never writes into appFeatures
+// and a purely per-tab type remains memoized per tab.
 func TestFeatureStateSeesAppFeatureState(t *testing.T) {
 	a := &app{}
 	global := appFeatureState(a, func() *featureStateTestAlpha { return &featureStateTestAlpha{n: 9} })
-	if got := featureState(a, func() *featureStateTestAlpha { return &featureStateTestAlpha{} }); got != global {
+	ctorCalls := 0
+	got := featureState(a, func() *featureStateTestAlpha {
+		ctorCalls++
+		return &featureStateTestAlpha{}
+	})
+	if got != global {
 		t.Fatal("featureState did not resolve the application-wide state of the same type")
 	}
-	b := &app{}
-	mine := featureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{s: "tab"} })
-	if got := appFeatureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{} }); got == mine {
-		t.Fatal("appFeatureState returned the per-tab state: the two scopes must stay distinct")
+	if ctorCalls != 0 {
+		t.Fatalf("featureState called constructor %d times when appFeatures already held the type, want 0", ctorCalls)
 	}
-	if got := featureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{} }); got != mine {
-		t.Fatal("featureState lost a state it created itself")
+
+	b := &app{}
+	before := featureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{s: "tab"} })
+	globalB := appFeatureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{s: "app"} })
+	if globalB == before {
+		t.Fatal("appFeatureState returned the per-tab state: featureState must not populate appFeatures")
+	}
+	if after := featureState(b, func() *featureStateTestBeta { return &featureStateTestBeta{} }); after != globalB {
+		t.Fatal("featureState kept returning a stale per-tab copy after appFeatureState registered the type")
+	}
+
+	// A purely per-tab type never registered via appFeatureState stays
+	// memoized in the per-tab map across repeated lookups.
+	c := &app{}
+	perTab := featureState(c, func() *featureStateTestAlpha { return &featureStateTestAlpha{n: 3} })
+	if again := featureState(c, func() *featureStateTestAlpha { return &featureStateTestAlpha{} }); again != perTab {
+		t.Fatal("featureState lost a per-tab state it created itself")
 	}
 }
 
@@ -419,21 +451,19 @@ func TestRepoTabGlobalFeatureStateSharedAcrossTabs(t *testing.T) {
 // record of the write exists exactly once.
 func TestRepoTabBackgroundWriteLandsInOwningTab(t *testing.T) {
 	repoA := newGitRepo(t, "tab-write-a")
-	headBefore := repoA.CommitFile("a.txt", "one\n", "commit a1")
+	headBeforeA := repoA.CommitFile("a.txt", "one\n", "commit a1")
 	repoA.WriteFile("a.txt", "one\ntwo\n")
 	repoA.Git("add", "--", "a.txt")
 	repoB := newGitRepo(t, "tab-write-b")
-	repoB.CommitFile("b.txt", "one\n", "commit b1")
+	headBeforeB := repoB.CommitFile("b.txt", "one\n", "commit b1")
+	repoB.WriteFile("b.txt", "one\ntwo\n")
+	repoB.Git("add", "--", "b.txt")
 
 	h := newTestApp(t)
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
 	sessA := h.app.session
-	// The snapshot predates the staged change: reload so the staged list
-	// the commit validation reads contains the file.
-	h.app.session.Reload()
-	h.drain()
-	h.app.changesView.message = "tab A commit"
+	typeCommitMessage(t, h, "tab A commit")
 
 	h.app.addTab()
 	h.app.switchTab(1)
@@ -462,7 +492,7 @@ func TestRepoTabBackgroundWriteLandsInOwningTab(t *testing.T) {
 	h.queue.ReleaseWorker(w)
 	h.queue.ResumeWorkers()
 	h.queue.RunNext(t) // the write's completion callback
-	if got := strings.TrimSpace(repoA.Git("rev-parse", "HEAD")); got == headBefore {
+	if got := strings.TrimSpace(repoA.Git("rev-parse", "HEAD")); got == headBeforeA {
 		t.Fatal("the commit never landed in repository A")
 	}
 	if err := sessB.ActionErr(); err != nil {
@@ -474,14 +504,34 @@ func TestRepoTabBackgroundWriteLandsInOwningTab(t *testing.T) {
 	if got := h.app.changesView.message; got != "tab B draft" {
 		t.Fatalf("tab B draft = %q after tab A's write completed, want it untouched", got)
 	}
-	commits := 0
-	for _, e := range h.app.activity.entries {
-		if e.label == "Commit" {
-			commits++
+	countCommits := func() int {
+		n := 0
+		for _, e := range h.app.activity.entries {
+			if e.label == "Commit" {
+				n++
+			}
 		}
+		return n
 	}
-	if commits != 1 {
-		t.Fatalf("Commit entries in the activity log = %d, want exactly 1", commits)
+	if got := countCommits(); got != 1 {
+		t.Fatalf("Commit entries in the activity log = %d, want exactly 1", got)
+	}
+
+	// A write from a tab created by addTab must record into the same shared
+	// activity log (verifying wireSession ran on the added tab).
+	h.drain()
+	if err := h.ui.Click("Commit"); err != nil {
+		t.Fatalf("click Commit in tab B: %v", err)
+	}
+	h.drain()
+	if got := strings.TrimSpace(repoB.Git("rev-parse", "HEAD")); got == headBeforeB {
+		t.Fatal("the commit never landed in repository B")
+	}
+	if got := countCommits(); got != 2 {
+		t.Fatalf("Commit entries in the activity log after tab B commit = %d, want 2", got)
+	}
+	if err := sessB.ActionErr(); err != nil {
+		t.Fatalf("tab B action error = %v, want a successful commit", err)
 	}
 
 	h.app.switchTab(0)
@@ -550,6 +600,16 @@ func TestRepoTabBackgroundReadLandsInOwningTab(t *testing.T) {
 	if sessA != h.app.session || sessB == sessA {
 		t.Fatal("fixture: sessions confused across the read test")
 	}
+}
+
+// runInTabCatching is runInTab with the panic reported instead of
+// propagated, for the tests of the swap's panic unwinding.
+func (a *app) runInTabCatching(tab *repoTab, fn func()) (panicked bool) {
+	defer func() {
+		panicked = recover() != nil
+	}()
+	a.runInTab(tab, fn)
+	return false
 }
 
 // TestRunInTabPanicRestoresActiveTab checks the swap's unwind: a panic

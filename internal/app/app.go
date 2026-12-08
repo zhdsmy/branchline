@@ -58,9 +58,12 @@ type repoUIState struct {
 	refsView      refsState
 }
 
-// app owns the single-window UI state, routing history, repository store, and
-// active repository session. All fields are accessed on the UI thread;
-// background work publishes updates exclusively through post.
+// app owns the single-window UI state, repository tabs, repository store, and
+// active repository session. New feature states default to per-tab via
+// featureState (stored in the embedded repoUIState); only states shared by
+// the whole window belong in appFeatureState (stored in appFeatures). All
+// fields are accessed on the UI thread; background work publishes updates
+// exclusively through post.
 type app struct {
 	win       *mygo.Window
 	store     *store.Store
