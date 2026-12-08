@@ -70,6 +70,17 @@ type app struct {
 	lastDark  bool
 	themeGen  int
 
+	// tabs is the window's repository tabs and activeTab the index of the
+	// one the interface shows. session is always tabs[activeTab].session,
+	// and the active tab's interface state is the embedded repoUIState —
+	// its own ui is empty until a switch stores the state back into it.
+	// activity is the window's one record of write operations, shared by
+	// every tab's session, because a write belongs to the application
+	// however many tabs it crosses.
+	tabs      []*repoTab
+	activeTab int
+	activity  *activityLog
+
 	// repoUIState is the active tab's interface state, mirrored here for the
 	// lifetime of its tab: while the tab is active the tab's own copy is
 	// empty, and switching away stores this value back into it.
@@ -184,44 +195,56 @@ func newApp(s *store.Store) *app {
 		store:         s,
 		route:         route{page: pageChanges},
 		githubHostURL: defaultGitHubHost,
+		activity:      newActivityLog(),
 	}
 	a.menubarAppFn = func() *app { return a }
-	a.session = newRepoSession(a.post, a.spawn, a.buildGitRepo)
+	tab := newRepoTab(a)
+	a.tabs = []*repoTab{tab}
+	a.session = tab.session
 	a.openSettingsWindowFn = a.createSettingsWindow
 	a.openActivityWindowFn = a.createActivityWindow
 	// An entry beginning, finishing or clearing must repaint the open
 	// Activity window: the write completions closing entries redraw the main
 	// window only, so without this the list would show a finished operation
 	// as Running until the next click.
-	a.session.activity.onChange = func() {
+	a.activity.onChange = func() {
 		if a.activityWin != nil {
 			a.activityWin.Invalidate()
 		}
 	}
 	a.applyAppearanceFn = mygo.Theme.SetSource
-	a.session.onFirstLoad = a.onRepoFirstLoaded
-	a.session.settingsFn = s.Settings
-	a.session.ignoreSpace = s.Settings().IgnoreSpace
-	a.session.diffChangesOnly = s.Settings().DiffChangesOnly
-	if s.Settings().DiffContextSaved {
-		a.session.diffContextLines = s.Settings().DiffContextLines
-		a.session.diffContextSaved = true
+	a.wireSession(a.session)
+	return a
+}
+
+// wireSession connects one tab's session to the application: the first-load
+// hook, the settings reads, the preference writers, and the one activity
+// log every session of the window shares — a write belongs to the
+// application however many tabs it crosses.
+func (a *app) wireSession(s *repoSession) {
+	s.activity = a.activity
+	s.onFirstLoad = a.onRepoFirstLoaded
+	s.settingsFn = a.store.Settings
+	s.ignoreSpace = a.store.Settings().IgnoreSpace
+	s.diffChangesOnly = a.store.Settings().DiffChangesOnly
+	if a.store.Settings().DiffContextSaved {
+		s.diffContextLines = a.store.Settings().DiffContextLines
+		s.diffContextSaved = true
 	}
-	a.session.diffWrap = s.Settings().DiffWrap
-	a.session.dateOrder = s.Settings().DateOrder
-	a.session.saveIgnoreSpace = func(v bool) error {
+	s.diffWrap = a.store.Settings().DiffWrap
+	s.dateOrder = a.store.Settings().DateOrder
+	s.saveIgnoreSpace = func(v bool) error {
 		return saveIgnoreSpacePref(a, v)
 	}
-	a.session.saveDiffChangesOnly = func(v bool) error {
+	s.saveDiffChangesOnly = func(v bool) error {
 		return saveDiffChangesOnlyPref(a, v)
 	}
-	a.session.saveDiffContextLines = func(v int) error {
+	s.saveDiffContextLines = func(v int) error {
 		return saveDiffContextLinesPref(a, v)
 	}
-	a.session.saveDiffWrap = func(v bool) error {
+	s.saveDiffWrap = func(v bool) error {
 		return saveDiffWrapPref(a, v)
 	}
-	return a
 }
 
 func (a *app) post(fn func()) {
