@@ -18,9 +18,14 @@ func TestHistoryBranchLoopbackSSHMenuEntry(t *testing.T) {
 	hfsshTwoBranchFixture(t, srv, repo.Path)
 	wantBranch := strings.Fields(srv.RunGit(t, repo.Path, "rev-list", "refs/heads/feature"))
 
-	h := hfsshOpenHistory(t, repo)
-	if !h.ui.HasText("feature only work") {
-		t.Fatalf("setup: feature commit missing in All Branches; texts=%q", h.ui.Texts())
+	h := newTestApp(t)
+	h.openRepo(repo)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+	if h.app.route.page == pageHistory {
+		t.Fatal("setup: the repository opened on the History page, the navigation assertion would prove nothing")
 	}
 
 	if err := h.ui.RightClick("feature"); err != nil {

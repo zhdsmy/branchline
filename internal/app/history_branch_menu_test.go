@@ -34,7 +34,11 @@ func TestHistoryBranchMenuLocalEntry(t *testing.T) {
 	repo := historyBranchMenuFixture(t, "hbmenu-local")
 
 	h := newTestApp(t)
-	openHistoryPage(t, h, repo.StoreRepo())
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if h.app.route.page == pageHistory {
+		t.Fatal("setup: the repository opened on the History page, the navigation assertion would prove nothing")
+	}
 
 	if err := h.ui.RightClick("feature"); err != nil {
 		t.Fatalf("right-click feature: %v\ntexts=%q", err, h.ui.Texts())
@@ -90,7 +94,11 @@ func TestHistoryBranchMenuRemoteEntry(t *testing.T) {
 	repo := historyBranchMenuFixture(t, "hbmenu-remote")
 
 	h := newTestApp(t)
-	openHistoryPage(t, h, repo.StoreRepo())
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	if h.app.route.page == pageHistory {
+		t.Fatal("setup: the repository opened on the History page, the navigation assertion would prove nothing")
+	}
 
 	if _, ok := h.ui.Find("origin/feature"); !ok {
 		t.Fatalf("origin/feature missing from the sidebar; texts=%q", h.ui.Texts())

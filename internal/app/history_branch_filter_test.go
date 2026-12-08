@@ -338,3 +338,52 @@ func TestHistoryBranchMissingEmptyState(t *testing.T) {
 		t.Fatalf("stored branch filter after Show All Branches = %q, want cleared", meta.Local.HistoryBranch)
 	}
 }
+
+// With the current-branch scope on, picking a branch still walks the branch:
+// the single-branch filter takes precedence — the log walks its reference,
+// never HEAD — and the drop-down shows the branch's short name.
+func TestHistoryBranchTakesPrecedenceOverCurrentBranch(t *testing.T) {
+	repo, _ := historyFilterRepo(t, "hb-precedence")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+
+	// Current Branch first, then the branch filter through the sidebar row.
+	driveHistoryBranchSelectTo(t, h, 0, 1)
+	if !h.app.session.HistoryCurrentBranch() {
+		t.Fatal("setup: the current-branch scope never turned on")
+	}
+	if err := h.ui.RightClick("feature"); err != nil {
+		t.Fatalf("right-click feature: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	if err := h.ui.ChooseMenuItem("Show Only 'feature' in History"); err != nil {
+		t.Fatalf("choose Show Only in History: %v; menu=%q", err, h.ui.Menu())
+	}
+	h.drain()
+
+	if got := h.app.session.HistoryBranch(); got != "refs/heads/feature" {
+		t.Fatalf("session branch filter = %q, want refs/heads/feature", got)
+	}
+	if len(h.app.session.Snapshot().Commits) != 2 {
+		t.Fatalf("filtered snapshot = %d commits (%q), want exactly the two the branch reaches",
+			len(h.app.session.Snapshot().Commits), historySubjects(h))
+	}
+	if h.ui.HasText("main work") {
+		t.Fatalf("main-only commit visible although the branch filter must win over Current Branch; texts=%q", h.ui.Texts())
+	}
+	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "History Branches"); !ok || sel.Value != "feature" {
+		t.Fatalf("branch select access = %+v (found=%v), want value feature", sel, ok)
+	}
+
+	rec := installHistoryLogRecorder(t, h)
+	h.app.session.Reload()
+	h.drain()
+	args := lastHistoryLogArgs(t, rec)
+	if !slices.Contains(args, "refs/heads/feature") {
+		t.Fatalf("log args %q miss the branch reference while Current Branch is on", args)
+	}
+	if slices.Contains(args, "HEAD") {
+		t.Fatalf("log args %q walk HEAD although the branch filter must win", args)
+	}
+}
