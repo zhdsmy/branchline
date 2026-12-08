@@ -548,6 +548,8 @@ var sidebarAccessBaselineMenu = []string{
 	"Checkout",
 	"Push to 'origin'…",
 	"-",
+	"Show Only 'feature-a' in History",
+	"-",
 	"Pin",
 	"Hide",
 	"Rename…",
