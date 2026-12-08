@@ -326,7 +326,7 @@ func TestRepoTabSwitchPreservesPerTabState(t *testing.T) {
 	// this must be read before any frame: the scroll container clamps
 	// positions back into bounds while rendering, erasing the evidence of a
 	// scroll position leaked across the switch.
-	if got := h.app.repoUIState.historyView.sel; got != "" {
+	if got := h.app.historyView.sel; got != "" {
 		t.Fatalf("tab B inherits tab A's selected commit %q, want none", got)
 	}
 	if h.app.branchesCollapsed || h.app.remotesCollapsed || h.app.tagsCollapsed {
