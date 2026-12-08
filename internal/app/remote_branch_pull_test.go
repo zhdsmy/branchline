@@ -116,6 +116,8 @@ func TestRemoteBranchPullIntoMergeAndUpToDateToast(t *testing.T) {
 		"-",
 		"Delete 'origin/feature'…",
 		"-",
+		"Show Only 'origin/feature' in History",
+		"-",
 		"Copy Branch Name",
 	}
 	if menu := h.ui.Menu(); !slices.Equal(menu, want) {

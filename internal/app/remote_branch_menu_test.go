@@ -51,6 +51,8 @@ func openRemoteBranchMenu(t *testing.T, h *testHarness, rb string) {
 		"-",
 		"Delete '" + rb + "'…",
 		"-",
+		"Show Only '" + rb + "' in History",
+		"-",
 		"Copy Branch Name",
 	}
 	if !slices.Equal(menu, want) {

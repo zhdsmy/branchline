@@ -256,7 +256,9 @@ func (a *app) historyPage(c *ui.Context) {
 		case a.session.Loading() && !a.session.Loaded():
 			placeholderCard(c, "Loading commit history…", a.session.Meta().Location(), "", p)
 		case len(a.session.Snapshot().Commits) == 0:
-			if a.session.HistoryCurrentBranch() {
+			if ref := a.session.HistoryBranch(); ref != "" {
+				a.historyEmptyBranchPlaceholder(c, p, historyBranchShortName(ref))
+			} else if a.session.HistoryCurrentBranch() {
 				a.historyEmptyFilteredPlaceholder(c, p)
 			} else {
 				placeholderCard(c, "No commits yet", "This repository has no commits in its history.", a.session.Meta().Location(), p)
@@ -291,12 +293,28 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 	if a.session.HistoryCurrentBranch() {
 		choice = "Current Branch"
 	}
-	if ui.Select(c.Key("history-branch-filter"), &choice, []string{"All Branches", "Current Branch"}).
+	options := []string{"All Branches", "Current Branch"}
+	// The branch filter takes precedence over the two scopes, so while it is
+	// on the drop-down shows the branch's short name as the choice, after the
+	// two scopes. Without a branch filter the control is exactly what it has
+	// always been.
+	if ref := a.session.HistoryBranch(); ref != "" {
+		choice = historyBranchShortName(ref)
+		options = append(options, choice)
+	}
+	if ui.Select(c.Key("history-branch-filter"), &choice, options).
 		Height(22).FontSize(11.5).
 		Label("History Branches").
 		Tooltip("Which branches the history shows").
 		Changed() {
-		a.chooseHistoryFilters(choice == "Current Branch", a.session.HistoryFirstParent())
+		switch choice {
+		case "All Branches":
+			a.chooseHistoryFilters(false, a.session.HistoryFirstParent(), "")
+		case "Current Branch":
+			a.chooseHistoryFilters(true, a.session.HistoryFirstParent(), "")
+		}
+		// Choosing the branch's own short name again keeps everything as it
+		// is: the history stays filtered to that branch.
 	}
 	firstParent := a.session.HistoryFirstParent()
 	if ui.Checkbox(c.Key("history-first-parent"), &firstParent, "First Parent").
@@ -304,7 +322,7 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 		Label("First Parent Only").
 		Tooltip("Follow only the first parent of a merge").
 		Changed() {
-		a.chooseHistoryFilters(a.session.HistoryCurrentBranch(), firstParent)
+		a.chooseHistoryFilters(a.session.HistoryCurrentBranch(), firstParent, a.session.HistoryBranch())
 	}
 	// The stash choice only exists while the repository has stash entries
 	// at all: without them it could never change a single row, so the
@@ -322,17 +340,39 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 	}
 }
 
-// chooseHistoryFilters applies the two history filter choices for this
-// opening — the session reloads the history with them — and writes them to
-// the repository's settings, preserving every other setting, as
+// chooseHistoryFilters applies the history filter choices for this opening
+// — the session reloads the history with them — and writes them to the
+// repository's settings, preserving every other setting, as
 // toggleChangesTree does for its file list. A failed write surfaces as the
-// settings toast while the opening keeps the user's choice.
-func (a *app) chooseHistoryFilters(currentBranch, firstParent bool) {
-	a.session.SetHistoryFilters(currentBranch, firstParent)
+// settings toast while the opening keeps the user's choice. branch is the
+// single-branch filter's target full reference, "" to clear it; the callers
+// choosing a scope clear it while the First Parent check box passes the
+// current one through, keeping the branch filter. The three session fields
+// move together and the history reloads at most once — even when clearing
+// the branch filter and changing a scope at the same time — because the
+// walk restarts exactly once per user choice.
+func (a *app) chooseHistoryFilters(currentBranch, firstParent bool, branch string) {
+	s := a.session
+	changed := false
+	if s.HistoryBranch() != branch {
+		s.historyBranch = branch
+		s.meta.Local.HistoryBranch = branch
+		changed = true
+	}
+	if s.HistoryCurrentBranch() != currentBranch || s.HistoryFirstParent() != firstParent {
+		s.historyCurrentBranch = currentBranch
+		s.historyFirstParent = firstParent
+		s.meta.Local.HistoryCurrentBranch = currentBranch
+		s.meta.Local.HistoryFirstParent = firstParent
+		changed = true
+	}
+	if changed {
+		s.Reload()
+	}
 	if a.store == nil {
 		return
 	}
-	id := a.session.Meta().ID
+	id := s.Meta().ID
 	if id == "" {
 		return
 	}
@@ -343,6 +383,7 @@ func (a *app) chooseHistoryFilters(currentBranch, firstParent bool) {
 	local := meta.Local
 	local.HistoryCurrentBranch = currentBranch
 	local.HistoryFirstParent = firstParent
+	local.HistoryBranch = branch
 	if err := a.store.UpdateLocal(id, local); err != nil {
 		a.toast = "Cannot save settings: " + err.Error()
 	}
@@ -363,7 +404,27 @@ func (a *app) historyEmptyFilteredPlaceholder(c *ui.Context, p palette) {
 			ui.Text(c, "No commits on the current branch").FontSize(18).FontWeight(600).TextColor(p.text).TextAlign(ui.Center)
 			ui.Text(c, "HEAD points at a branch without commits yet; the other branches' history is filtered out.").FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(480)
 			if ui.Button(c.Key("history-show-all-branches"), "Show All Branches").Label("Show All Branches").Clicked() {
-				a.chooseHistoryFilters(false, a.session.HistoryFirstParent())
+				a.chooseHistoryFilters(false, a.session.HistoryFirstParent(), "")
+			}
+		})
+}
+
+// historyEmptyBranchPlaceholder is the empty state of the history filtered
+// to a single branch that reads as no commits — deleted or renamed since,
+// or never committed to. The filter is never cleared on its own: the
+// placeholder names the branch, explains what happened, and carries the way
+// back to the unfiltered history itself, keeping the first-parent choice.
+func (a *app) historyEmptyBranchPlaceholder(c *ui.Context, p palette, short string) {
+	ui.Column(c).
+		Grow(1).
+		Center().
+		Padding(24).
+		Gap(10).
+		Children(func() {
+			ui.Text(c, "No commits on '"+short+"'").FontSize(18).FontWeight(600).TextColor(p.text).TextAlign(ui.Center)
+			ui.Text(c, "The branch no longer exists or has no commits.").FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(480)
+			if ui.Button(c.Key("history-show-all-branches"), "Show All Branches").Label("Show All Branches").Clicked() {
+				a.chooseHistoryFilters(false, a.session.HistoryFirstParent(), "")
 			}
 		})
 }
