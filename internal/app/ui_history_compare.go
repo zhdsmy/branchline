@@ -81,24 +81,21 @@ func historySelectionKeysMatch(sel *ui.Selection[string], keys map[string]struct
 	return true
 }
 
-// deriveHistorySelection refreshes the cache against the snapshot slice and
-// the chosen keys, reporting whether it rebuilt. A hit — same slice, same
-// keys — costs nothing beyond the key comparison; a miss prunes the keys of
-// rows the snapshot no longer has, collects the survivors in list order
-// through the hash-to-row table, and remembers the keys that survive. The
-// table itself is rebuilt only when the snapshot slice changes, so steady
-// frames of a deep history touch nothing proportional to its length.
-func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit) bool {
-	return deriveHistorySelectionKeeping(c, sel, commits, "")
-}
-
-// deriveHistorySelectionKeeping is deriveHistorySelection with one key
-// exempt from the prune of rows the snapshot does not list: the reflog name
-// of a selected stash row, which is no commit hash but a live row of the
-// list. The exemption never enters the ordered commits — compare, squash,
-// drop and replay only ever see commits — but it survives in the keys the
-// cache records, so the selection keeps its one stash row and steady
-// frames of it still hit the cache.
+// deriveHistorySelectionKeeping refreshes the cache against the snapshot
+// slice and the chosen keys, reporting whether it rebuilt. A hit — same
+// slice, same keys, same keepKey — costs nothing beyond the key comparison;
+// a miss prunes the keys of rows the snapshot no longer has, collects the
+// survivors in list order through the hash-to-row table, and remembers the
+// keys that survive. The table itself is rebuilt only when the snapshot
+// slice changes, so steady frames of a deep history touch nothing
+// proportional to its length.
+//
+// keepKey is one key exempt from the prune of rows the snapshot does not
+// list: the reflog name of a lone selected visible stash row. The exemption
+// never enters the ordered commits — compare, squash, drop and replay only
+// ever see commits — but it survives in the keys the cache records, so the
+// selection keeps its one stash row and steady frames of it still hit the
+// cache.
 func deriveHistorySelectionKeeping(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit, keepKey string) bool {
 	if c.valid && c.keepKey == keepKey && sameBackingSlice(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
 		return false
