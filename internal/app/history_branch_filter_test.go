@@ -264,3 +264,77 @@ func TestHistoryBranchFirstParentComposes(t *testing.T) {
 		t.Fatalf("ticking First Parent moved the branch filter: %q", got)
 	}
 }
+
+// Renaming the filtered branch away outside the app leaves the reference
+// dangling: the reload reads no commits instead of failing — never a load
+// error — and the empty state names the branch, explains it, and carries
+// the way back. The filter is never cleared on its own; Show All Branches
+// clears it, keeps First Parent, and writes the cleared settings.
+func TestHistoryBranchMissingEmptyState(t *testing.T) {
+	repo, _ := historyFilterRepo(t, "hb-missing")
+
+	h := newTestApp(t)
+	openHistoryPage(t, h, repo.StoreRepo())
+	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("setup: filtered load failed: %v", err)
+	}
+	if err := h.ui.Click("First Parent Only"); err != nil {
+		t.Fatalf("click First Parent Only: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+
+	// The branch is renamed away outside the app; the filter now dangles.
+	repo.Git("branch", "-m", "feature", "renamed-feature")
+	h.app.session.Reload()
+	h.drain()
+
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("load of the dangling branch filter failed: %v", err)
+	}
+	if h.ui.HasText("Failed to load repository snapshot") {
+		t.Fatalf("load failure shown for the dangling filter; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("No commits on 'feature'") {
+		t.Fatalf("missing the branch empty state title; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("The branch no longer exists or has no commits.") {
+		t.Fatalf("missing the branch empty state explanation; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("No commits on the current branch") {
+		t.Fatalf("the current-branch empty copy shows for a branch filter; texts=%q", h.ui.Texts())
+	}
+	if h.ui.HasText("0 commits") {
+		t.Fatalf("the header is drawn without commits; texts=%q", h.ui.Texts())
+	}
+	if got := h.app.session.HistoryBranch(); got != "refs/heads/feature" {
+		t.Fatalf("the filter was cleared on its own: %q", got)
+	}
+	if !h.ui.HasText("Show All Branches") {
+		t.Fatalf("the way back is missing; texts=%q", h.ui.Texts())
+	}
+
+	// Show All Branches clears the filter and keeps First Parent.
+	if err := h.ui.Click("Show All Branches"); err != nil {
+		t.Fatalf("click Show All Branches: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if got := h.app.session.HistoryBranch(); got != "" {
+		t.Fatalf("branch filter after Show All Branches = %q, want cleared", got)
+	}
+	if !h.app.session.HistoryFirstParent() {
+		t.Fatal("First Parent did not survive clearing the branch filter")
+	}
+	if !h.ui.HasText("main work") {
+		t.Fatalf("main commits missing after Show All Branches; texts=%q", h.ui.Texts())
+	}
+	id := h.app.session.Meta().ID
+	meta, ok := h.store.Get(id)
+	if !ok {
+		t.Fatal("repository missing from the store")
+	}
+	if meta.Local.HistoryBranch != "" {
+		t.Fatalf("stored branch filter after Show All Branches = %q, want cleared", meta.Local.HistoryBranch)
+	}
+}

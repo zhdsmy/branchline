@@ -256,7 +256,9 @@ func (a *app) historyPage(c *ui.Context) {
 		case a.session.Loading() && !a.session.Loaded():
 			placeholderCard(c, "Loading commit history…", a.session.Meta().Location(), "", p)
 		case len(a.session.Snapshot().Commits) == 0:
-			if a.session.HistoryCurrentBranch() {
+			if ref := a.session.HistoryBranch(); ref != "" {
+				a.historyEmptyBranchPlaceholder(c, p, historyBranchShortName(ref))
+			} else if a.session.HistoryCurrentBranch() {
 				a.historyEmptyFilteredPlaceholder(c, p)
 			} else {
 				placeholderCard(c, "No commits yet", "This repository has no commits in its history.", a.session.Meta().Location(), p)
@@ -401,6 +403,26 @@ func (a *app) historyEmptyFilteredPlaceholder(c *ui.Context, p palette) {
 		Children(func() {
 			ui.Text(c, "No commits on the current branch").FontSize(18).FontWeight(600).TextColor(p.text).TextAlign(ui.Center)
 			ui.Text(c, "HEAD points at a branch without commits yet; the other branches' history is filtered out.").FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(480)
+			if ui.Button(c.Key("history-show-all-branches"), "Show All Branches").Label("Show All Branches").Clicked() {
+				a.chooseHistoryFilters(false, a.session.HistoryFirstParent(), "")
+			}
+		})
+}
+
+// historyEmptyBranchPlaceholder is the empty state of the history filtered
+// to a single branch that reads as no commits — deleted or renamed since,
+// or never committed to. The filter is never cleared on its own: the
+// placeholder names the branch, explains what happened, and carries the way
+// back to the unfiltered history itself, keeping the first-parent choice.
+func (a *app) historyEmptyBranchPlaceholder(c *ui.Context, p palette, short string) {
+	ui.Column(c).
+		Grow(1).
+		Center().
+		Padding(24).
+		Gap(10).
+		Children(func() {
+			ui.Text(c, "No commits on '"+short+"'").FontSize(18).FontWeight(600).TextColor(p.text).TextAlign(ui.Center)
+			ui.Text(c, "The branch no longer exists or has no commits.").FontSize(13).TextColor(p.muted).TextAlign(ui.Center).MaxWidth(480)
 			if ui.Button(c.Key("history-show-all-branches"), "Show All Branches").Label("Show All Branches").Clicked() {
 				a.chooseHistoryFilters(false, a.session.HistoryFirstParent(), "")
 			}
