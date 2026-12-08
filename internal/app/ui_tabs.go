@@ -56,11 +56,25 @@ func (a *app) tabStrip(c *ui.Context) {
 		Gap(2).
 		AlignItems(ui.Center).
 		DragWindow()
+	closeIdx, switchIdx := -1, -1
 	strip.Children(func() {
 		for i, tab := range a.tabs {
-			a.tabStripTab(c, i, tab)
+			if clickedClose, clickedTab := a.tabStripTab(c, i, tab); clickedClose {
+				closeIdx = i
+			} else if clickedTab {
+				switchIdx = i
+			}
 		}
 	})
+	// Apply clicks only after the loop finishes: closing a tab deletes from
+	// a.tabs (and slices.Delete zeroes the trailing slot), so mutating a.tabs
+	// mid-iteration would skip or nil-dereference subsequent tabs in the same
+	// frame.
+	if closeIdx >= 0 {
+		a.requestCloseTab(closeIdx)
+	} else if switchIdx >= 0 {
+		a.switchTab(switchIdx)
+	}
 	// The hairline closes the strip against the page beneath it: scrolling
 	// content slides under the floating top bar, and without the line the
 	// strip's bottom edge would read as part of the page.
@@ -75,9 +89,9 @@ func (a *app) tabStrip(c *ui.Context) {
 
 // tabStripTab renders one tab of the strip: the repository name truncating
 // in the middle, the active tab on the selected wash, and the close button
-// of the active or hovered tab. Clicking the tab switches to it; clicking
-// its close button closes that tab, active or not.
-func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
+// of the active or hovered tab. It reports whether the close button or the
+// tab itself was clicked so tabStrip can mutate a.tabs after iterating.
+func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, clickedTab bool) {
 	p := a.pal
 	name := tabName(tab)
 	active := i == a.activeTab
@@ -137,13 +151,14 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 				symbolIcon(c, "xmark", fallbackXmark, 9, p.muted)
 			})
 			if closeBtn.Clicked() {
-				a.requestCloseTab(i)
+				clickedClose = true
 			}
 		}
 	})
 	if b.Clicked() {
-		a.switchTab(i)
+		clickedTab = true
 	}
+	return clickedClose, clickedTab
 }
 
 // keyWindow names the window of the application that holds the keyboard
