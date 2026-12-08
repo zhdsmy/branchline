@@ -1330,14 +1330,14 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 }
 
 // signKeyButtonMaxWidth caps the signing key button of the commit box: a
-// key name shorter than it shows whole, and a longer one — a fingerprint
-// or a key::ssh-ed25519 string, which no reasonable width holds — shows cut
-// in the middle rather than pushing the Commit button out of the row.
+// short key caption fits whole, and a longer one — such as a long key file
+// name, a long SSH key type, or an unrecognized key string — shows cut in
+// the middle rather than pushing the Commit button out of the row.
 const signKeyButtonMaxWidth = 300
 
 // signingKeyTooltip is the key button's tooltip: the complete key, which
-// the button's caption may cut in the middle. The empty choice signs with
-// the key the repository's git configuration or gpg picks.
+// the button's caption shortens or cuts in the middle. The empty choice
+// signs with the key the repository's git configuration or gpg picks.
 func signingKeyTooltip(signKey string) string {
 	if signKey == "" {
 		return "Signing key: the default key of the git configuration or gpg"
@@ -1385,10 +1385,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 					s.signTouched = true
 				}
 				if s.signCommit {
-					keyName := "Default"
-					if s.signKey != "" {
-						keyName = s.signKey
-					}
+					keyName := signKeyShortName(s.signKey)
 					keyBtn := ui.Button(c.Key("sign-key-button"), "").
 						Label("Signing Key").
 						Tooltip(signingKeyTooltip(s.signKey)).
@@ -1398,7 +1395,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 						MaxWidth(signKeyButtonMaxWidth).
 						Disabled(a.session.Busy())
 					keyBtn.Children(func() {
-						ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+						ui.Text(c, keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 					})
 					if keyBtn.Clicked() {
 						a.openSigningKeyDialog()
