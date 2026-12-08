@@ -57,6 +57,7 @@ func (a *app) view(c *ui.Context) {
 	// live regardless of which page or sidebar section is showing; the menu
 	// gate counts them with every other dialog the frame draws. The Quick
 	// Launch palette mounts here for the same reason.
+	a.tabCloseConfirmDialog(c)
 	a.patchApplyDialog(c)
 	a.repoSettingsDialog(c)
 	a.statsDialog(c)

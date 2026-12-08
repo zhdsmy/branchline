@@ -149,6 +149,9 @@ var appCommands = []appCommand{
 	{ID: menuIDQuickLaunch, Title: "Quick Launch…", Accelerator: "CmdOrCtrl+P", Menu: "File", Enable: cmdEnableAlways, Run: func(a *app) {
 		a.openQuickLaunch()
 	}},
+	{ID: menuIDCloseTab, Title: "Close Tab", Accelerator: "CmdOrCtrl+W", Menu: "File", Enable: cmdEnableAlways, Run: func(a *app) {
+		a.closeTabCommand()
+	}},
 	{ID: menuIDLocalChanges, Title: "Local Changes", Accelerator: "CmdOrCtrl+1", Menu: "View", Enable: cmdEnableHasRepo, Run: func(a *app) {
 		a.menuShowPage(pageChanges)
 	}},

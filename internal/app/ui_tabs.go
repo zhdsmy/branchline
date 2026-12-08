@@ -2,6 +2,7 @@ package app
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -123,11 +124,152 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 		if active || b.Hovered() {
 			closeBtn := iconBtn(c.Key("close-"+name), "xmark", fallbackXmark, 9, p.muted, "Close Tab '"+name+"'", p)
 			if closeBtn.Clicked() {
-				a.closeTabAt(i)
+				a.requestCloseTab(i)
 			}
 		}
 	})
 	if b.Clicked() {
 		a.switchTab(i)
+	}
+}
+
+// keyWindow names the window of the application that holds the keyboard
+// focus, for the Close Tab command's choice of what ⌘W closes.
+type keyWindow int
+
+const (
+	keyWindowMain keyWindow = iota
+	keyWindowSettings
+	keyWindowActivity
+)
+
+// keyWindowOfFn resolves which window of the application is key: the
+// Settings or Activity window when one of them holds the focus, the main
+// window otherwise. It is a variable because IsFocused panics in headless
+// tests: production reads the windows, tests substitute their own answer.
+var keyWindowOfFn = func(a *app) keyWindow {
+	if a.settingsWin != nil && a.settingsWin.IsFocused() {
+		return keyWindowSettings
+	}
+	if a.activityWin != nil && a.activityWin.IsFocused() {
+		return keyWindowActivity
+	}
+	return keyWindowMain
+}
+
+// closeAppWindowFn closes one window of the application, as the role item
+// closes the topmost one. It is a variable so tests record the close
+// instead of needing real windows.
+var closeAppWindowFn = func(a *app, w keyWindow) {
+	switch w {
+	case keyWindowSettings:
+		if a.settingsWin != nil {
+			a.settingsWin.Close()
+		}
+	case keyWindowActivity:
+		if a.activityWin != nil {
+			a.activityWin.Close()
+		}
+	default:
+		if a.win != nil {
+			a.win.Close()
+		}
+	}
+}
+
+// closeTabCommand is the File menu's Close Tab: with the Settings or
+// Activity window key it closes that window, exactly as ⌘W always did;
+// in the main window it closes the current tab once several exist, and
+// the window itself when the last tab is the only one.
+func (a *app) closeTabCommand() {
+	if key := keyWindowOfFn(a); key != keyWindowMain {
+		closeAppWindowFn(a, key)
+		return
+	}
+	if len(a.tabs) < 2 {
+		closeAppWindowFn(a, keyWindowMain)
+		return
+	}
+	a.requestCloseTab(a.activeTab)
+}
+
+// requestCloseTab asks to close the tab at index i: a write running in its
+// session refuses the close outright with a toast — the session cannot end
+// mid-write — and a commit message drafted in the tab asks once before the
+// close discards it. Everything else closes at once.
+func (a *app) requestCloseTab(i int) {
+	if i < 0 || i >= len(a.tabs) || len(a.tabs) < 2 {
+		return
+	}
+	tab := a.tabs[i]
+	if tab.session.Busy() {
+		a.toast = "Wait for the running operation in '" + tabName(tab) + "' to finish before closing its tab."
+		a.redraw()
+		return
+	}
+	if strings.TrimSpace(a.tabCommitDraft(tab)) != "" {
+		st := tabStripUI(a)
+		st.confirmTab = tab
+		a.redraw()
+		return
+	}
+	a.closeTabAt(i)
+}
+
+// tabCommitDraft is the commit message drafted in tab, wherever the tab's
+// interface state currently lives: inside the app while the tab is active,
+// in the tab's own copy otherwise.
+func (a *app) tabCommitDraft(tab *repoTab) string {
+	if tab == a.tabs[a.activeTab] {
+		return a.changesView.message
+	}
+	return tab.ui.changesView.message
+}
+
+// tabStripUIState is the strip's application-wide dialog state: the tab a
+// close confirmation is open for, if any. It lives in appFeatures because
+// the dialog belongs to the window, not to the tab it asks about — the
+// question is exactly whether that tab may end.
+type tabStripUIState struct {
+	confirmTab *repoTab
+}
+
+func tabStripUI(a *app) *tabStripUIState {
+	return appFeatureState(a, func() *tabStripUIState { return &tabStripUIState{} })
+}
+
+// tabCloseConfirmDialog mounts the close confirmation of a drafted commit
+// message: it exists only while the tab it asks about is the active one —
+// switching away answers no — and confirming closes the tab it was opened
+// for, even when the tab moved within the strip since.
+func (a *app) tabCloseConfirmDialog(c *ui.Context) {
+	st := tabStripUI(a)
+	tab := st.confirmTab
+	if tab == nil {
+		return
+	}
+	if !a.hasTab(tab) || tab != a.tabs[a.activeTab] {
+		st.confirmTab = nil
+		return
+	}
+	open := true
+	name := tabName(tab)
+	dismissed, cancelled, confirmed := dialogFrame(c, a.pal, "tab-close-confirm", &open, "Close Tab?", 430, func() {
+		ui.Text(c, "The commit message you typed in '"+name+"' will be lost.").FontSize(13).TextColor(a.pal.muted).MaxWidth(390)
+	},
+		dialogAction{key: "tab-close-cancel", text: "Cancel", label: "Cancel"},
+		dialogAction{key: "tab-close-confirm", text: "Close Tab", label: "Close Tab", destructive: true})
+	if confirmed {
+		st.confirmTab = nil
+		for i, t := range a.tabs {
+			if t == tab {
+				a.closeTabAt(i)
+				return
+			}
+		}
+		return
+	}
+	if cancelled || dismissed || !open {
+		st.confirmTab = nil
 	}
 }
