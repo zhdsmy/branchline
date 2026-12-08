@@ -512,4 +512,18 @@ func TestHistoryCompareLocalCursorWithStashAbove(t *testing.T) {
 	if hv.sel != seed {
 		t.Fatalf("after Down: selected commit = %q, want %q", hv.sel, seed)
 	}
+
+	// Show in History from Search for base work must also land the cursor on
+	// display row 2 (base work), never commit index 1 (stash@{0}).
+	openSearchView(t, h)
+	submitSearchQuery(t, h, "base work")
+	if err := h.ui.Click("Show in History"); err != nil {
+		t.Fatalf("click Show in History: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Frame()
+	h.drain()
+	h.drain()
+	if got := hv.list.Label(hv.listSel); got != wantTarget {
+		t.Fatalf("after Show in History: cursor row %d AX label = %q, want %q", hv.listSel, got, wantTarget)
+	}
 }

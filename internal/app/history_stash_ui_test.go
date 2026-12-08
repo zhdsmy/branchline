@@ -146,6 +146,13 @@ func TestHistoryStashToggleHidesRows(t *testing.T) {
 	if !h.ui.HasText(stashLabel) {
 		t.Fatalf("setup: stash row missing; texts=%q", h.ui.Texts())
 	}
+	if err := h.ui.Click(stashLabel); err != nil {
+		t.Fatalf("select stash row before hiding: %v", err)
+	}
+	h.drain()
+	if h.app.historyView.mode != historySingleCommit || !h.app.historyView.selection.Has("stash@{0}") {
+		t.Fatalf("setup: stash row not selected (mode=%v, len=%d)", h.app.historyView.mode, h.app.historyView.selection.Len())
+	}
 	before := rec.countInvocations(func(args []string) bool { return true })
 
 	if err := h.ui.Click("Show Stashes"); err != nil {
@@ -155,6 +162,9 @@ func TestHistoryStashToggleHidesRows(t *testing.T) {
 
 	if h.ui.HasText(stashLabel) {
 		t.Fatalf("stash row still visible with Stashes off; texts=%q", h.ui.Texts())
+	}
+	if h.app.historyView.selection.Has("stash@{0}") || h.app.historyView.mode != historyNoSelection {
+		t.Fatalf("hiding stashes left selected stash behind: has=%v mode=%v", h.app.historyView.selection.Has("stash@{0}"), h.app.historyView.mode)
 	}
 	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Show Stashes"); !ok || cb.Checked {
 		t.Fatalf("Show Stashes checkbox access = %+v (found=%v), want unchecked", cb, ok)

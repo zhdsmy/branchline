@@ -57,6 +57,11 @@ type historySelectionCache struct {
 	index map[string]int
 	// ordered are the chosen commits in list order.
 	ordered []git.Commit
+	// keepKey is the lone non-commit key (a visible stash row's name)
+	// exempted when this entry was built; changing it — as hiding stashes
+	// without reloading commits does — must miss the cache so the now-hidden
+	// stash key is pruned from the selection.
+	keepKey string
 	valid   bool
 }
 
@@ -95,7 +100,7 @@ func deriveHistorySelection(c *historySelectionCache, sel *ui.Selection[string],
 // cache records, so the selection keeps its one stash row and steady
 // frames of it still hit the cache.
 func deriveHistorySelectionKeeping(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit, keepKey string) bool {
-	if c.valid && sameBackingSlice(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
+	if c.valid && c.keepKey == keepKey && sameBackingSlice(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
 		return false
 	}
 	if !c.valid || !sameBackingSlice(c.src, commits) {
@@ -147,6 +152,7 @@ func deriveHistorySelectionKeeping(c *historySelectionCache, sel *ui.Selection[s
 	if keepKey != "" && sel.Has(keepKey) {
 		c.keys[keepKey] = struct{}{}
 	}
+	c.keepKey = keepKey
 	c.valid = true
 	return true
 }
