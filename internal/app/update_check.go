@@ -58,7 +58,7 @@ type updateCheckState struct {
 // updateCheckStateOf returns the app's update check state, creating it on
 // first use. It runs on the UI thread.
 func updateCheckStateOf(a *app) *updateCheckState {
-	return featureState(a, func() *updateCheckState { return &updateCheckState{} })
+	return appFeatureState(a, func() *updateCheckState { return &updateCheckState{} })
 }
 
 // updateNow is the clock the update check reads, replaceable in tests

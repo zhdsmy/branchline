@@ -78,7 +78,7 @@ type settingsCommitGitState struct {
 // registerSettingsPage, so their state cannot live on settingsState; each
 // state is owned by its app's UI thread.
 func commitGitState(a *app) *settingsCommitGitState {
-	return featureState(a, func() *settingsCommitGitState { return &settingsCommitGitState{} })
+	return appFeatureState(a, func() *settingsCommitGitState { return &settingsCommitGitState{} })
 }
 
 func init() {

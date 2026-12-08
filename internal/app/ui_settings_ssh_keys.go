@@ -87,7 +87,7 @@ type settingsSSHKeysState struct {
 // sshKeysStateOf returns the app's SSH Keys page state, creating it on first
 // use. It runs on the UI thread.
 func sshKeysStateOf(a *app) *settingsSSHKeysState {
-	return featureState(a, func() *settingsSSHKeysState { return &settingsSSHKeysState{} })
+	return appFeatureState(a, func() *settingsSSHKeysState { return &settingsSSHKeysState{} })
 }
 
 func init() {

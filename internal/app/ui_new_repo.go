@@ -33,7 +33,7 @@ type newRepoUIState struct {
 }
 
 func (a *app) newRepoUI() *newRepoUIState {
-	return featureState(a, func() *newRepoUIState { return &newRepoUIState{} })
+	return appFeatureState(a, func() *newRepoUIState { return &newRepoUIState{} })
 }
 
 // showNewRepoDialog opens the New Repository dialog with a fresh draft at

@@ -93,7 +93,7 @@ type remoteEditState struct {
 // under the cache directory are removed in the background. Only directories
 // inside the resolved cache directory are ever considered.
 func remoteEditUI(a *app) *remoteEditState {
-	st := featureState(a, func() *remoteEditState {
+	st := appFeatureState(a, func() *remoteEditState {
 		return &remoteEditState{entries: map[remoteEditKey]*remoteEditEntry{}}
 	})
 	if !st.swept {
@@ -108,7 +108,7 @@ func remoteEditUI(a *app) *remoteEditState {
 // mygo.Shell.ShowItemInFolder. Tests inject captures that never launch an
 // editor or the file manager.
 func setRemoteEditOpener(a *app, open func(string) error, reveal func(string)) {
-	st := featureState(a, func() *remoteEditState {
+	st := appFeatureState(a, func() *remoteEditState {
 		return &remoteEditState{entries: map[remoteEditKey]*remoteEditEntry{}}
 	})
 	st.openPath = open
@@ -120,7 +120,7 @@ func setRemoteEditOpener(a *app, open func(string) error, reveal func(string)) {
 // mygo.App.Path(mygo.PathCache). Tests inject t.TempDir so nothing of theirs
 // lands in the user's cache.
 func setRemoteEditCacheDir(a *app, dir func() (string, error)) {
-	featureState(a, func() *remoteEditState {
+	appFeatureState(a, func() *remoteEditState {
 		return &remoteEditState{entries: map[remoteEditKey]*remoteEditEntry{}}
 	}).cacheDir = dir
 }
@@ -466,7 +466,7 @@ func (a *app) closeRemoteEditConflict() {
 // the first real interaction.
 func (a *app) remoteEditBadge(c *ui.Context, f git.FileChange) {
 	p := a.pal
-	st := featureState(a, func() *remoteEditState {
+	st := appFeatureState(a, func() *remoteEditState {
 		return &remoteEditState{entries: map[remoteEditKey]*remoteEditEntry{}}
 	})
 	key := remoteEditKeyFor(a.session.Meta(), f.Path)
@@ -491,7 +491,7 @@ func (a *app) remoteEditBadge(c *ui.Context, f git.FileChange) {
 // longer renders it.
 func (a *app) remoteEditDialogs(c *ui.Context) {
 	p := a.pal
-	st := featureState(a, func() *remoteEditState {
+	st := appFeatureState(a, func() *remoteEditState {
 		return &remoteEditState{entries: map[remoteEditKey]*remoteEditEntry{}}
 	})
 

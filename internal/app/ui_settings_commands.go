@@ -34,7 +34,7 @@ type settingsCommandsState struct {
 // commandsStateOf returns the app's Custom Commands page state, creating it
 // on first use. It runs on the UI thread.
 func commandsStateOf(a *app) *settingsCommandsState {
-	return featureState(a, func() *settingsCommandsState { return &settingsCommandsState{} })
+	return appFeatureState(a, func() *settingsCommandsState { return &settingsCommandsState{} })
 }
 
 func init() {
