@@ -122,6 +122,12 @@ type RepoSettings struct {
 	// the zero value shows them above the commits they were made on. It is
 	// independent of HistoryCurrentBranch and HistoryFirstParent.
 	HistoryHideStashes bool `json:"historyHideStashes,omitempty"`
+	// HistoryBranch limits the history to the commits one branch reaches,
+	// named by its full reference — refs/heads/feat or
+	// refs/remotes/origin/feat; the zero value walks no single branch. It
+	// takes precedence over HistoryCurrentBranch and is independent of
+	// HistoryFirstParent.
+	HistoryBranch string `json:"historyBranch,omitempty"`
 }
 
 // SidebarSections is the expanded state of one repository sidebar.

@@ -110,6 +110,12 @@ type repoSession struct {
 	// there; changing it only rearranges the display rows, so it never
 	// reloads.
 	historyHideStashes bool
+	// historyBranch limits the history to the commits of one branch, named
+	// by its full reference — refs/heads/feat or refs/remotes/origin/feat.
+	// It is read from the repository's settings when it opens and persists
+	// there; when set it takes precedence over historyCurrentBranch, and
+	// either changing reloads the history.
+	historyBranch string
 
 	snapshot repository.Snapshot
 	loaded   bool
@@ -240,6 +246,7 @@ func (s *repoSession) Open(meta store.Repo) {
 	s.historyCurrentBranch = meta.Local.HistoryCurrentBranch
 	s.historyFirstParent = meta.Local.HistoryFirstParent
 	s.historyHideStashes = meta.Local.HistoryHideStashes
+	s.historyBranch = meta.Local.HistoryBranch
 	s.Reload()
 }
 
@@ -641,7 +648,15 @@ func (s *repoSession) loadOptions() repository.Options {
 		DateOrder:   s.dateOrder,
 		FirstParent: s.historyFirstParent,
 	}
-	if s.historyCurrentBranch {
+	if s.historyBranch != "" {
+		// A single branch walks from its full reference, ahead of the current
+		// branch scope; --ignore-missing reads a reference the user deleted
+		// or renamed since as no commits instead of failing the load. The
+		// first-parent filter stacks onto the walk as it does onto every
+		// other scope.
+		log.Revs = []string{s.historyBranch}
+		log.IgnoreMissing = true
+	} else if s.historyCurrentBranch {
 		// The current branch is what HEAD reaches, detached or not; an
 		// unborn HEAD answers no commits rather than failing the load. The
 		// first-parent filter does not scope the revisions: it is git log
@@ -704,6 +719,26 @@ func (s *repoSession) SetHistoryFilters(currentBranch, firstParent bool) {
 	s.historyFirstParent = firstParent
 	s.meta.Local.HistoryCurrentBranch = currentBranch
 	s.meta.Local.HistoryFirstParent = firstParent
+	s.Reload()
+}
+
+// HistoryBranch reports the full reference of the single branch the history
+// is limited to — refs/heads/feat or refs/remotes/origin/feat — or "" when
+// no single-branch filter is set.
+func (s *repoSession) HistoryBranch() string { return s.historyBranch }
+
+// SetHistoryBranch records the single-branch filter for this opening and
+// reloads the snapshot when the reference changes, so the log is walked
+// again from the new branch; a call with the reference already set is a
+// no-op. The session's own meta copy mirrors the choice as SetHistoryFilters
+// mirrors the two filters: the settings a view reads from it must never
+// contradict what the session shows.
+func (s *repoSession) SetHistoryBranch(ref string) {
+	if s.historyBranch == ref {
+		return
+	}
+	s.historyBranch = ref
+	s.meta.Local.HistoryBranch = ref
 	s.Reload()
 }
 
