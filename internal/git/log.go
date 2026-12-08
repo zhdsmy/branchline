@@ -21,6 +21,10 @@ type LogOptions struct {
 	All bool
 	// FirstParent follows only the first parent of a merge.
 	FirstParent bool
+	// IgnoreMissing passes git log --ignore-missing, so a revision naming a
+	// reference that does not exist reads as no commits instead of failing
+	// the walk. It only applies together with Revs.
+	IgnoreMissing bool
 	// NoMerges leaves merge commits out.
 	NoMerges bool
 	// Reflog walks the HEAD reflog instead of the commit graph.
@@ -113,6 +117,12 @@ func (r *Repo) log(o LogOptions) ([]Commit, error) {
 	case o.Reflog:
 		args = append(args, "-g", "--all")
 	case len(o.Revs) > 0:
+		if o.IgnoreMissing {
+			// A revision naming a reference that no longer exists fails the
+			// walk with "fatal: bad revision"; --ignore-missing reads it as
+			// no commits instead, never falling back to HEAD.
+			args = append(args, "--ignore-missing")
+		}
 		// withEndOfOptions puts the revisions behind --end-of-options when
 		// one starts with "-": the caller picks or types them, and such a
 		// revision must not become an option of git log. The pseudo-options
