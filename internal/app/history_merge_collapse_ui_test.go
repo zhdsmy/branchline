@@ -204,11 +204,17 @@ func TestHistoryMergeCollapseKeyboard(t *testing.T) {
 	if !hv.collapsedMerges[merge] {
 		t.Fatal("Left on a non-merge row expanded the collapsed merge")
 	}
+	if len(hv.collapsedMerges) != 1 {
+		t.Fatalf("Left on a non-merge row changed the collapse set: %v", hv.collapsedMerges)
+	}
 	h.ui.Key(0, ui.KeyRight)
 	h.ui.Frame()
 	assertSideRowsGone(t, h)
 	if !hv.collapsedMerges[merge] {
 		t.Fatal("Right on a non-merge row expanded the collapsed merge")
+	}
+	if len(hv.collapsedMerges) != 1 {
+		t.Fatalf("Right on a non-merge row changed the collapse set: %v", hv.collapsedMerges)
 	}
 }
 
