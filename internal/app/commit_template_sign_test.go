@@ -305,7 +305,7 @@ func TestCommitSignCheckboxConfigAndCommits(t *testing.T) {
 	if info := commitSignCheckbox(t, h); !info.Checked {
 		t.Fatal("clicking Sign Commit did not tick it")
 	}
-	if !h.ui.HasText("Key: Default") {
+	if !h.ui.HasText("Default") {
 		t.Fatalf("no key button after ticking Sign; texts=%q", h.ui.Texts())
 	}
 	commitSignStageFileForTest(t, repo, h, "work.txt")
@@ -419,7 +419,7 @@ func TestCommitSignKeyPickerChoosesAndPersists(t *testing.T) {
 	if h.app.changesView.signKeyOpen {
 		t.Fatal("choosing a key did not close the dialog")
 	}
-	if !h.ui.HasText("Key: " + commitSignKeyID) {
+	if !h.ui.HasText("567890") {
 		t.Fatalf("the key button does not name the chosen key; texts=%q", h.ui.Texts())
 	}
 
@@ -451,12 +451,12 @@ func TestCommitSignKeyPickerChoosesAndPersists(t *testing.T) {
 	h.ui.Frame()
 	mustClick(t, h, "csign-picker")
 	h.drain()
-	if !h.ui.HasText("Key: " + commitSignKeyID) {
+	if !h.ui.HasText("567890") {
 		// The button shows only while Sign is ticked; the persisted key is
 		// independent of it.
 		mustClick(t, h, "Sign Commit")
 		h.ui.Frame()
-		if !h.ui.HasText("Key: " + commitSignKeyID) {
+		if !h.ui.HasText("567890") {
 			t.Fatalf("the chosen key did not survive reopening the repository; texts=%q", h.ui.Texts())
 		}
 	}
@@ -771,7 +771,7 @@ func TestCommitSignKeyDialogRetryAndMissingStoredKey(t *testing.T) {
 	h.drain()
 	mustClick(t, h, "Signing key Ada Lovelace <ada@example.com> (AB12CD34EF567890)")
 	h.ui.Frame()
-	if !h.ui.HasText("Key: " + commitSignKeyID) {
+	if !h.ui.HasText("567890") {
 		t.Fatalf("Retry did not allow choosing key; texts=%q", h.ui.Texts())
 	}
 
@@ -809,7 +809,7 @@ func TestCommitSignKeyDialogRetryAndMissingStoredKey(t *testing.T) {
 	}
 	mustClick(t, h, "Sign Commit")
 	h.ui.Frame()
-	if !h.ui.HasText("Key: DEAD0000BEEF1111") {
+	if !h.ui.HasText("EF1111") {
 		t.Fatalf("button did not display persisted unknown key ID; texts=%q", h.ui.Texts())
 	}
 	commitSignStageFileForTest(t, repo, h, "work.txt")

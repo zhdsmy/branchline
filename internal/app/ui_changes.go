@@ -1385,10 +1385,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 					s.signTouched = true
 				}
 				if s.signCommit {
-					keyName := "Default"
-					if s.signKey != "" {
-						keyName = s.signKey
-					}
+					keyName := signKeyShortName(s.signKey)
 					keyBtn := ui.Button(c.Key("sign-key-button"), "").
 						Label("Signing Key").
 						Tooltip(signingKeyTooltip(s.signKey)).
@@ -1398,7 +1395,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 						MaxWidth(signKeyButtonMaxWidth).
 						Disabled(a.session.Busy())
 					keyBtn.Children(func() {
-						ui.Text(c, "Key: "+keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
+						ui.Text(c, keyName).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
 					})
 					if keyBtn.Clicked() {
 						a.openSigningKeyDialog()
