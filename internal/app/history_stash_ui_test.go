@@ -118,8 +118,15 @@ func TestHistoryStashRowVisible(t *testing.T) {
 	if n := countExactText(h.ui, stashLabel); n != 1 {
 		t.Fatalf("exact stash row labels = %d, want the one History row", n)
 	}
-	if cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Show Stashes"); !ok || !cb.Checked {
+	cb, ok := h.ui.AccessByRole(ui.RoleCheckBox, "Show Stashes")
+	if !ok || !cb.Checked {
 		t.Fatalf("Show Stashes checkbox access = %+v (found=%v), want present and checked", cb, ok)
+	}
+	if wantTip := "Show stashes above the commits they were made on"; cb.Description != wantTip {
+		t.Fatalf("Show Stashes tooltip/description = %q, want %q", cb.Description, wantTip)
+	}
+	if fp, ok := h.ui.AccessByRole(ui.RoleCheckBox, "First Parent Only"); !ok || cb.Bounds.X <= fp.Bounds.X {
+		t.Fatalf("Show Stashes bounds %+v must sit after First Parent Only bounds %+v (found=%v)", cb.Bounds, fp.Bounds, ok)
 	}
 }
 
@@ -169,10 +176,19 @@ func TestHistoryStashToggleHidesRows(t *testing.T) {
 	if !meta.Local.HistoryHideStashes {
 		t.Fatalf("repo settings = %+v, want historyHideStashes saved", meta.Local)
 	}
+	rawSettings, err := os.ReadFile(h.store.Path())
+	if err != nil {
+		t.Fatalf("read settings file: %v", err)
+	}
+	if !strings.Contains(string(rawSettings), `"historyHideStashes": true`) {
+		t.Fatalf("settings file missing historyHideStashes key:\n%s", rawSettings)
+	}
 
 	// A new app instance over the same store file reopens the repository:
 	// the stash rows stay hidden, and showing them again runs no git either.
+	rec2 := &commandRecorder{}
 	h2 := newTestAppAtStore(t, h.store.Path())
+	h2.app.openRepoFn = recordingOpenRepoFn(h2, rec2)
 	openHistoryPage(t, h2, repo.StoreRepo())
 	if !h2.app.session.HistoryHideStashes() {
 		t.Fatal("reopened session lost the hide choice")
@@ -182,6 +198,17 @@ func TestHistoryStashToggleHidesRows(t *testing.T) {
 	}
 	if h2.ui.HasText(stashLabel) {
 		t.Fatalf("stash row visible in the reopened app; texts=%q", h2.ui.Texts())
+	}
+	beforeShow := rec2.countInvocations(func(args []string) bool { return true })
+	if err := h2.ui.Click("Show Stashes"); err != nil {
+		t.Fatalf("re-check Show Stashes: %v", err)
+	}
+	h2.drain()
+	if !h2.ui.HasText(stashLabel) {
+		t.Fatalf("stash row missing after re-checking Show Stashes; texts=%q", h2.ui.Texts())
+	}
+	if afterShow := rec2.countInvocations(func(args []string) bool { return true }); afterShow != beforeShow {
+		t.Fatalf("git invocations when showing stashes again = %d, want %d", afterShow, beforeShow)
 	}
 }
 

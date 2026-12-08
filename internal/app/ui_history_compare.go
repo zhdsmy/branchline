@@ -188,16 +188,12 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	// rows and falls back to the commits alone, and a stash key whose row
 	// the filter hid or whose entry is gone leaves as well.
 	keepStash := ""
-	keys := make([]string, 0, hv.selection.Len())
-	var stashKeys []string
-	for k := range hv.selection.All() {
-		keys = append(keys, k)
-		if rows.stashNames[k] {
-			stashKeys = append(stashKeys, k)
+	if len(rows.stashNames) > 0 && hv.selection.Len() == 1 {
+		for k := range hv.selection.All() {
+			if rows.stashNames[k] {
+				keepStash = k
+			}
 		}
-	}
-	if len(keys) == 1 && len(stashKeys) == 1 {
-		keepStash = stashKeys[0]
 	}
 
 	rebuilt := deriveHistorySelectionKeeping(&hv.selCache, &hv.selection, snap.Commits, keepStash)

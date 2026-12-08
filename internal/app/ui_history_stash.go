@@ -262,21 +262,18 @@ func (a *app) selectHistoryStash(entry git.Stash) {
 }
 
 // historyStashFileTree renders the changed files of a selected stash in
-// folders, as historyFileTree does for a commit: the same rows and the
-// same context menu, except that a file among the untracked additions
-// diffs against the stash's untracked commit instead of the stash commit
-// itself — comparing it against the base through the stash commit would
-// show nothing, because the untracked files are not in the stash commit's
-// tree.
+// folders, as historyFileTree does for a commit: untracked files use the
+// stash's third-parent root commit for diffs, context-menu actions and open
+// targets, while tracked changes keep using the stash commit itself.
 func (a *app) historyStashFileTree(c *ui.Context, p palette) {
 	hv := &a.historyView
 	a.historyFileTreeList(c, p, &hv.historyTreeView, hv.sel, hv.files, &hv.fileSel, &hv.fileList,
 		func(m *ui.Menu, f git.FileChange) {
-			a.historyFileContextMenu(m, hv.commit, f)
+			a.historyFileContextMenu(m, a.historyDetailFileCommit(f), f)
 		},
 		func(f git.FileChange) {
 			if hv.sel != "" {
-				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(historyDetailFileIndex(hv.files, f)), f))
+				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailFileCommit(f), f))
 			}
 		},
 		historyFileOpenTarget)

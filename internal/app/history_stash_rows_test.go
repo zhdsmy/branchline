@@ -340,12 +340,12 @@ func TestHistoryStashRowsGraphMatchesManualMerge(t *testing.T) {
 
 	r := deriveRows(commits, stashes, false, false)
 
-	// Manual oracle: the commits in order with stash@{1} then stash@{0}
+	// Manual oracle: the commits in order with stash@{0} then stash@{1}
 	// inserted before the base, each with only the base as parent.
 	var oracle []git.Commit
 	for i, cm := range commits {
 		if i == 3 {
-			for _, si := range []int{1, 0} {
+			for _, si := range []int{0, 1} {
 				oracle = append(oracle, git.Commit{Hash: stashes[si].Hash, Parents: []string{base.Hash}})
 			}
 		}

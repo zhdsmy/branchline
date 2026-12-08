@@ -556,7 +556,7 @@ type fileOpenResolver func(a *app, f git.FileChange) (disabled bool, start func(
 // it captures the resolved revision and path by value, so neither a menu
 // re-run nor a later key press can observe a mutated commit.
 func historyFileOpenTarget(a *app, f git.FileChange) (bool, func(openFileAction)) {
-	commit := a.historyView.commit
+	commit := a.historyDetailFileCommit(f)
 	rev := commit.Hash
 	if f.Status == 'D' && len(commit.Parents) > 0 {
 		rev = commit.Parents[0]

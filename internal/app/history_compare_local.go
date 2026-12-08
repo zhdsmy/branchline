@@ -64,14 +64,18 @@ func (a *app) startHistoryCompareLocal(cm git.Commit) {
 	hv.commit = cm
 	hv.selection.Clear()
 	hv.selection.Add(cm.Hash)
-	if idx := slices.IndexFunc(a.session.Snapshot().Commits, func(c git.Commit) bool { return c.Hash == cm.Hash }); idx >= 0 {
-		hv.listSel = idx
-		hv.list.ScrollTo(idx, ui.Center)
+	snap := a.session.Snapshot()
+	if idx := slices.IndexFunc(snap.Commits, func(c git.Commit) bool { return c.Hash == cm.Hash }); idx >= 0 {
+		rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+			a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+		row := rows.commitRowAt(idx)
+		hv.listSel = row
+		hv.list.ScrollTo(row, ui.Center)
 	}
 	hv.mode = historyCompareLocal
 	hv.compareLocal = historyCompareLocalState{
 		commit:  cm,
-		snapKey: a.session.Snapshot().Commits,
+		snapKey: snap.Commits,
 	}
 	a.startHistoryCompareLocalLoad(false)
 }

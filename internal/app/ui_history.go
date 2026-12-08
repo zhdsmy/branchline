@@ -692,10 +692,22 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 // in full.
 func (a *app) historyDetailDiffCommit(fileIndex int) git.Commit {
 	hv := &a.historyView
-	if hv.stashUntracked != "" && fileIndex >= hv.stashUntrackedFrom {
+	if hv.stashUntracked != "" && fileIndex >= 0 && fileIndex >= hv.stashUntrackedFrom {
 		return git.Commit{Hash: hv.stashUntracked}
 	}
 	return hv.commit
+}
+
+// historyDetailFileCommit resolves the commit that owns file f in the
+// History detail pane: the selected commit (or stash commit for a stash's
+// tracked changes), or the stash's third-parent root commit for the
+// untracked files appended after them.
+func (a *app) historyDetailFileCommit(f git.FileChange) git.Commit {
+	hv := &a.historyView
+	if hv.stashUntracked == "" {
+		return hv.commit
+	}
+	return a.historyDetailDiffCommit(historyDetailFileIndex(hv.files, f))
 }
 
 // historyDetailPane renders the bottom split: commit metadata plus the list
@@ -849,7 +861,7 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 		default:
 			a.changedFileList(c.Key("history-files"), &hv.fileList, hv.files, p, &hv.fileSel,
 				func(m *ui.Menu, f git.FileChange) {
-					a.historyFileContextMenu(m, hv.commit, f)
+					a.historyFileContextMenu(m, a.historyDetailFileCommit(f), f)
 				},
 				func(i int, f git.FileChange) {
 					if hv.sel != "" {
