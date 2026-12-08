@@ -1,5 +1,7 @@
 package app
 
+import "slices"
+
 // repoTab is one repository tab: its session, and its interface state while
 // the tab is not active. The active tab's interface state lives in the
 // app's embedded repoUIState instead, so ui here is empty exactly while its
@@ -32,12 +34,29 @@ func newRepoTab(a *app) *repoTab {
 }
 
 // addTab appends an empty tab — a fresh session with no repository —
-// without activating it. The interface offers no way to open a tab yet;
-// only tests drive this and switchTab.
+// without activating it.
 func (a *app) addTab() {
 	tab := newRepoTab(a)
 	a.wireSession(tab.session)
 	a.tabs = append(a.tabs, tab)
+}
+
+// inTabSwap reports whether a runInTab background callback currently has a
+// non-active tab swapped into a.session and a.repoUIState.
+func (a *app) inTabSwap() bool {
+	return a.session != a.tabs[a.activeTab].session
+}
+
+// activateTab moves the tab at index i into the app's live fields (session,
+// repoUIState and activeTab) and clears the tab's stored copy so the active
+// tab's state lives in one place alone. Callers save or discard the outgoing
+// active tab's state before calling it.
+func (a *app) activateTab(i int) {
+	next := a.tabs[i]
+	a.repoUIState = next.ui
+	next.ui = repoUIState{}
+	a.session = next.session
+	a.activeTab = i
 }
 
 // switchTab activates the tab at index i: the active tab's interface state
@@ -46,15 +65,14 @@ func (a *app) addTab() {
 // by field, so a callback holding &a.historyView or a scroll the user left
 // mid-glide survives the round trip untouched.
 func (a *app) switchTab(i int) {
+	if a.inTabSwap() {
+		panic("app: switchTab called inside runInTab")
+	}
 	if i < 0 || i >= len(a.tabs) || i == a.activeTab {
 		return
 	}
 	a.tabs[a.activeTab].ui = a.repoUIState
-	next := a.tabs[i]
-	a.repoUIState = next.ui
-	next.ui = repoUIState{}
-	a.session = next.session
-	a.activeTab = i
+	a.activateTab(i)
 	a.saveTabs()
 	a.redraw()
 }
@@ -71,10 +89,13 @@ func (a *app) hasTab(tab *repoTab) bool {
 	return false
 }
 
-// postInTab returns the poster an interface operation starting in the
-// current repository tab uses for its background completions: a func(func())
-// captured on the UI thread, before the worker starts. Completions posted
-// through it run inside runInTab with the tab they started in, so a
+// postInTab returns the poster every repository-scoped background operation
+// uses for its UI-thread completions: a func(func()) captured on the UI
+// thread before spawning the worker. Use postInTab whenever the completion
+// reads or writes a.session, per-tab featureState, or repoUIState fields;
+// use a.post directly only for window-level completions (settings, update
+// checks, repository-list management, global dialogs). Completions posted
+// through postInTab run inside runInTab with the tab they started in, so a
 // completion finishing after the user switched away still mutates the tab
 // it belongs to; once the tab is closed its completions are dropped.
 //
@@ -125,34 +146,38 @@ func (a *app) newTab() {
 // right. The last remaining tab is never closed here; closing it means
 // closing the window, which only the window-level path does.
 func (a *app) closeTabAt(i int) {
+	if a.inTabSwap() {
+		panic("app: closeTabAt called inside runInTab")
+	}
 	if i < 0 || i >= len(a.tabs) || len(a.tabs) < 2 {
 		return
 	}
 	tab := a.tabs[i]
-	// Closing the active tab drops its interface state rather than storing
-	// it back: the state dies with the tab. The neighbor's own stored
-	// state moves in untouched, exactly as a switch to it would move it.
-	if i == a.activeTab {
+	closingActive := i == a.activeTab
+	// Closing a tab drops its interface state rather than storing it back:
+	// the state dies with the tab. When the active tab closes, the
+	// neighbor's own stored state moves in through activateTab.
+	if closingActive {
 		a.repoUIState = repoUIState{}
+	} else {
+		tab.ui = repoUIState{}
 	}
-	a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
+	a.tabs = slices.Delete(a.tabs, i, i+1)
 	tab.session.Close()
-	if i == a.activeTab {
+	if closingActive {
 		// The index shift moves the right-hand neighbor onto i, so no
 		// adjustment is the right neighbor; only closing the last tab
 		// leaves nothing on the right and takes the left one instead.
-		if a.activeTab >= len(a.tabs) {
-			a.activeTab = len(a.tabs) - 1
+		nextIdx := i
+		if nextIdx >= len(a.tabs) {
+			nextIdx = len(a.tabs) - 1
 		}
-		next := a.tabs[a.activeTab]
-		a.repoUIState = next.ui
-		next.ui = repoUIState{}
-		a.session = next.session
+		a.activateTab(nextIdx)
 	} else if i < a.activeTab {
 		a.activeTab--
 	}
-	a.redraw()
 	a.saveTabs()
+	a.redraw()
 }
 
 // saveTabs persists the tab session: the repositories open in tabs, in tab
@@ -194,7 +219,7 @@ func (a *app) saveTabs() {
 // not move activeTab: the interface keeps showing the active tab, only the
 // state the callback mutates is the owning tab's.
 func (a *app) runInTab(tab *repoTab, fn func()) {
-	if a.session != a.tabs[a.activeTab].session {
+	if a.inTabSwap() {
 		panic("app: runInTab nested inside another tab swap")
 	}
 	if tab == a.tabs[a.activeTab] {

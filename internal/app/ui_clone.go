@@ -288,12 +288,13 @@ func (a *app) cloneDisabled(st *cloneUIState) bool {
 func (a *app) pickParentFolder(title string, apply func(dir string)) {
 	win := a.win
 	pick := pickParentFolderFn
+	post := a.postInTab()
 	a.spawn(func() {
 		dir, err := pick(win, title)
 		if err != nil || dir == "" {
 			return
 		}
-		a.post(func() {
+		post(func() {
 			apply(dir)
 		})
 	})

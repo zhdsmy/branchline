@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // TestRepoTabSaveOnOpenSwitchNewClose pins the tab session persistence:
@@ -146,5 +148,30 @@ func TestRepoTabSaveFailureToasts(t *testing.T) {
 	h.drain()
 	if !strings.Contains(strings.Join(h.ui.Texts(), "\n"), "Cannot save settings") {
 		t.Fatalf("no save-failure toast after New Tab against a broken store; texts=%q", h.ui.Texts())
+	}
+}
+
+// TestRepoTabOpenEmptyIDPreservesSavedTabs pins the persistence guard:
+// opening a repository without a persisted store ID must not overwrite or
+// clear the previously saved tab session.
+func TestRepoTabOpenEmptyIDPreservesSavedTabs(t *testing.T) {
+	repoA := newGitRepo(t, "save-empty-a")
+	repoA.CommitFile("a.txt", "one\n", "commit a1")
+	repoB := newGitRepo(t, "save-empty-b")
+	repoB.CommitFile("b.txt", "one\n", "commit b1")
+
+	h := newTestApp(t)
+	savedA := h.openRepo(repoA.StoreRepo())
+	h.drain()
+
+	// Open an unpersisted repository (empty ID) directly through openRepo.
+	h.app.openRepo(store.Repo{Kind: store.Local, Path: repoB.Path(), Name: "unpersisted"})
+	h.drain()
+
+	if got := h.store.OpenTabs(); len(got) != 1 || got[0] != savedA.ID {
+		t.Fatalf("open tabs after opening an empty-ID repo = %v, want preserved [%s]", got, savedA.ID)
+	}
+	if active, set := h.store.ActiveTab(); !set || active != savedA.ID {
+		t.Fatalf("active tab after opening an empty-ID repo = %q (set=%v), want preserved %q", active, set, savedA.ID)
 	}
 }

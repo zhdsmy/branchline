@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // clickSwitcherRepoRow clicks the repository row named name of the open
@@ -125,5 +127,77 @@ func TestRepoTabOpenOtherRepoInPlace(t *testing.T) {
 	}
 	if h.app.tabs[0].session != sessA || h.app.tabs[0].session.Meta().ID != savedA.ID {
 		t.Fatal("tab A changed for tab B's in-place open")
+	}
+}
+
+// TestRepoTabOpenAlreadyOpenInsideRunInTabSwitchesCleanly triggers an
+// openWorktree completion from background tab 0 while tab 1 is active and
+// tab 2 already holds the target worktree: openRepo runs inside runInTab
+// and must defer switching to tab 2 rather than calling switchTab mid-swap
+// and corrupting the session invariant.
+func TestRepoTabOpenAlreadyOpenInsideRunInTabSwitchesCleanly(t *testing.T) {
+	repoMain, linked := worktreeFixture(t, "open-swap-main", "linked", "topic")
+	repoOther := newGitRepo(t, "open-swap-other")
+	repoOther.CommitFile("o.txt", "one\n", "commit other")
+
+	h := newTestApp(t)
+	h.openRepo(repoMain.StoreRepo())
+	h.drain()
+	sessMain := h.app.session
+
+	rig := installMenuBar(h)
+	h.ui.Frame()
+	clickMenuItem(t, rig, menuIDNewTab)
+	h.drain()
+	h.openRepo(repoOther.StoreRepo())
+	h.drain()
+	sessOther := h.app.session
+
+	clickMenuItem(t, rig, menuIDNewTab)
+	h.drain()
+	h.openRepo(store.Repo{Kind: store.Local, Path: linked, Name: "linked"})
+	h.drain()
+	sessLinked := h.app.session
+
+	// Return to tab 0 (repoMain), open the linked worktree's context menu,
+	// pause workers, and click Open so the sessionRead runs in background.
+	h.app.switchTab(0)
+	h.drain()
+	menu := openWorktreeMenu(t, h, linked)
+	h.queue.PauseWorkers()
+	if err := h.ui.ChooseMenuItem("Open"); err != nil {
+		t.Fatalf("choose Open on worktree: %v; menu=%q", err, menu)
+	}
+	w := h.queue.WaitWorker(t)
+
+	// Switch to tab 1 before the worktree resolution completes in tab 0.
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if len(h.app.tabs) != 3 {
+		t.Fatalf("tabs = %d, want 3", len(h.app.tabs))
+	}
+	if h.app.activeTab != 2 {
+		t.Fatalf("activeTab = %d, want 2 (the tab already holding the worktree)", h.app.activeTab)
+	}
+	if h.app.session != sessLinked {
+		t.Fatalf("active session = %p, want linked tab's %p", h.app.session, sessLinked)
+	}
+	if h.app.tabs[0].session != sessMain || h.app.tabs[1].session != sessOther || h.app.tabs[2].session != sessLinked {
+		t.Fatal("tab sessions no longer match their tabs")
+	}
+	// Verify the session invariant still holds by invoking runInTab on tab 0.
+	ran := false
+	h.app.runInTab(h.app.tabs[0], func() {
+		ran = h.app.session == sessMain
+	})
+	if !ran {
+		t.Fatal("runInTab on tab 0 did not see tab 0's session after deferred switch")
+	}
+	if h.app.session != sessLinked || h.app.activeTab != 2 {
+		t.Fatal("runInTab did not restore tab 2 afterwards")
 	}
 }

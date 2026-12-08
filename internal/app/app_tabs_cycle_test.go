@@ -18,8 +18,7 @@ func cycleTabsHarness(t *testing.T) *testHarness {
 	repoG.CommitFile("g.txt", "one\n", "commit g1")
 
 	h := newTestApp(t)
-	savedA := h.openRepo(repoA.StoreRepo())
-	_ = savedA
+	h.openRepo(repoA.StoreRepo())
 	h.drain()
 	rig := installMenuBar(h)
 	h.ui.Frame()
@@ -143,11 +142,90 @@ func TestRepoTabCycleBracketNeverNavigates(t *testing.T) {
 		t.Fatalf("the browsing history moved to %d entries — ⌘⇧[ navigated", len(h.app.history))
 	}
 
-	// Positive control: plain ⌘[ does go back.
+	// Positive control: plain ⌘[ does go back, creating forward history.
 	h.ui.Key(ui.Cmd, ui.KeyBracketLeft)
 	h.drain()
-	if len(h.app.history) != 0 {
-		t.Fatalf("positive control: ⌘[ did not go back; history = %d entries", len(h.app.history))
+	if len(h.app.history) != 0 || len(h.app.forward) != 1 {
+		t.Fatalf("positive control: ⌘[ did not go back; history=%d forward=%d", len(h.app.history), len(h.app.forward))
+	}
+	backRoute := h.app.route
+
+	// ⌘⇧] cycles forward to tab 0 without consuming tab 1's forward history.
+	h.ui.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
+	h.drain()
+	if h.app.activeTab != 0 {
+		t.Fatalf("⌘⇧] did not cycle to the next tab; activeTab = %d", h.app.activeTab)
+	}
+	h.ui.Key(ui.Cmd|ui.Shift, ui.KeyBracketLeft)
+	h.drain()
+	if h.app.activeTab != 1 {
+		t.Fatalf("fixture: could not cycle back to tab 1; activeTab = %d", h.app.activeTab)
+	}
+	if h.app.route != backRoute || len(h.app.forward) != 1 {
+		t.Fatalf("⌘⇧] triggered Forward instead of only cycling tabs: route=%+v forward=%d", h.app.route, len(h.app.forward))
+	}
+}
+
+// TestRepoTabCycleCtrlTabFromFocusedInputs pins that Ctrl+Tab and
+// Ctrl+Shift+Tab still switch tabs when the commit message box or the
+// commit search input holds focus, and never insert characters into either.
+func TestRepoTabCycleCtrlTabFromFocusedInputs(t *testing.T) {
+	h := cycleTabsHarness(t)
+
+	// 1. Focus the commit message TextArea on tab 0 and type text.
+	if err := h.ui.Click("Commit message"); err != nil {
+		t.Fatalf("focus Commit message: %v", err)
+	}
+	h.ui.Type("keep me")
+	h.ui.Frame()
+	if got := h.app.changesView.message; got != "keep me" {
+		t.Fatalf("fixture: commit message = %q, want %q", got, "keep me")
+	}
+
+	h.ui.Key(ui.Ctrl, ui.KeyTab)
+	h.drain()
+	if h.app.activeTab != 1 {
+		t.Fatalf("Ctrl+Tab from focused commit message: activeTab = %d, want 1", h.app.activeTab)
+	}
+	h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+	h.drain()
+	if h.app.activeTab != 0 {
+		t.Fatalf("Ctrl+Shift+Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
+	}
+	if got := h.app.changesView.message; got != "keep me" {
+		t.Fatalf("commit message mutated by Ctrl+Tab = %q, want %q", got, "keep me")
+	}
+
+	// 2. Open History -> Search Commits on tab 0, focus the Search query TextInput, and type text.
+	if err := h.ui.Click("History"); err != nil {
+		t.Fatalf("open History: %v", err)
+	}
+	h.drain()
+	if err := h.ui.Click("Search Commits"); err != nil {
+		t.Fatalf("open Search Commits: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if err := h.ui.Click("Search query"); err != nil {
+		t.Fatalf("focus Search query: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.ui.Type("needle")
+	h.ui.Frame()
+	if got := h.app.searchUI().query; got != "needle" {
+		t.Fatalf("fixture: search query = %q, want %q", got, "needle")
+	}
+
+	h.ui.Key(ui.Ctrl, ui.KeyTab)
+	h.drain()
+	if h.app.activeTab != 1 {
+		t.Fatalf("Ctrl+Tab from focused search input: activeTab = %d, want 1", h.app.activeTab)
+	}
+	h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+	h.drain()
+	if h.app.activeTab != 0 {
+		t.Fatalf("Ctrl+Shift+Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
+	}
+	if got := h.app.searchUI().query; got != "needle" {
+		t.Fatalf("search query mutated by Ctrl+Tab = %q, want %q", got, "needle")
 	}
 }
 

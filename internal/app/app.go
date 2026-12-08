@@ -250,6 +250,12 @@ func (a *app) wireSession(s *repoSession) {
 	}
 }
 
+// post schedules fn on the UI thread against whichever tab is active when
+// fn runs. Use post directly only for window-level completions (settings,
+// update checks, repository-list management, global dialogs); background
+// completions that read or write a.session, per-tab featureState, or
+// repoUIState must capture a.postInTab() on the UI thread before spawning
+// so they return to their owning tab and drop if that tab closes.
 func (a *app) post(fn func()) {
 	if a.postFn != nil {
 		a.postFn(fn)
@@ -305,6 +311,21 @@ func (a *app) openRepo(meta store.Repo) {
 	if meta.ID != "" && meta.ID != a.activeRepoID() {
 		for i, tab := range a.tabs {
 			if tab.session.HasRepo() && tab.session.Meta().ID == meta.ID {
+				if a.inTabSwap() {
+					// Switching tabs mid-swap would corrupt the swapped-out
+					// active tab's state; defer the switch until runInTab
+					// restores the session invariant.
+					target := tab
+					a.post(func() {
+						for j, t := range a.tabs {
+							if t == target {
+								a.switchTab(j)
+								return
+							}
+						}
+					})
+					return
+				}
 				a.switchTab(i)
 				return
 			}
@@ -319,8 +340,8 @@ func (a *app) openRepo(meta store.Repo) {
 	a.session.Open(meta)
 	if a.store != nil && meta.ID != "" {
 		_ = a.store.Touch(meta.ID)
+		a.saveTabs()
 	}
-	a.saveTabs()
 }
 
 // switchRepoByID opens the repository identified by id from the store.

@@ -323,3 +323,111 @@ func TestRepoTabRepoSettingsSaveLandsInOwningTab(t *testing.T) {
 		t.Fatalf("tab A action error = %v, want none", err)
 	}
 }
+
+// TestRepoTabWorktreeFolderPickLandsInOwningTab clicks Choose… inside tab A's
+// New Worktree dialog, holds the folder-picker worker, and switches to tab B
+// before letting it finish: the chosen parent must update tab A's New Worktree
+// state and never mutate tab B's.
+func TestRepoTabWorktreeFolderPickLandsInOwningTab(t *testing.T) {
+	repoA := newGitRepo(t, "post-wtpick-a")
+	repoA.CommitFile("a.txt", "one\n", "commit a1")
+	repoB := newGitRepo(t, "post-wtpick-b")
+	repoB.CommitFile("b.txt", "one\n", "commit b1")
+	picked := filepath.Join(t.TempDir(), "picked-parent")
+
+	stubPickCloneFolder(t, func() (string, error) { return picked, nil })
+
+	h := newTestApp(t)
+	h.openRepo(repoA.StoreRepo())
+	h.drain()
+	rig := installMenuBar(h)
+	h.ui.Frame()
+
+	h.app.addTab()
+	h.app.switchTab(1)
+	h.openRepo(repoB.StoreRepo())
+	h.drain()
+	h.app.switchTab(0)
+	h.drain()
+
+	openNewWorktreeFromMenu(t, h, rig)
+	h.ui.Type("feat")
+	h.ui.Frame()
+	before := worktreeNewUI(h.app).folder
+
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Choose…"); err != nil {
+		t.Fatalf("click Choose…: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	w := h.queue.WaitWorker(t)
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if gotB := worktreeNewUI(h.app).folder; gotB != "" {
+		t.Fatalf("tab B worktree folder = %q, want empty: tab A's folder pick leaked into tab B", gotB)
+	}
+
+	h.app.switchTab(0)
+	h.drain()
+	want := filepath.Join(picked, filepath.Base(before))
+	if gotA := worktreeNewUI(h.app).folder; gotA != want {
+		t.Fatalf("tab A worktree folder = %q, want %q", gotA, want)
+	}
+}
+
+// TestRepoTabRemoteEditDiscardCleansGlobalEntryAfterTabClose pins the
+// window-level cleanup of global remoteEditState: discarding an unchanged
+// remote copy deletes its directory in the background worker, and even if
+// the initiating tab closes before completion arrives, the global entry must
+// still be removed instead of staying stuck with discarding=true.
+func TestRepoTabRemoteEditDiscardCleansGlobalEntryAfterTabClose(t *testing.T) {
+	sshRepo, srv := loopbackSSHRepo(t)
+	localRepo := newGitRepo(t, "post-remedit-local")
+	localRepo.CommitFile("b.txt", "one\n", "commit b1")
+
+	h, _, _ := openRemoteEditHarness(t, sshRepo, srv)
+	savedSSH, err := h.store.Add(sshRepo)
+	if err != nil {
+		t.Fatalf("add ssh repo: %v", err)
+	}
+	h.openRepo(savedSSH)
+	h.drain()
+	key := remoteEditKeyFor(h.app.session.Meta(), "a.txt")
+
+	rig := installMenuBar(h)
+	h.ui.Frame()
+	clickMenuItem(t, rig, menuIDNewTab)
+	h.drain()
+	h.openRepo(localRepo.StoreRepo())
+	h.drain()
+
+	// Return to the SSH tab, download a.txt for editing, then start discarding it.
+	h.app.switchTab(0)
+	h.drain()
+	chooseRemoteEditItem(t, h, "a.txt", "Open for Editing")
+	h.drain()
+	if entry := remoteEditUI(h.app).entries[key]; entry == nil || !entry.hasCopy {
+		t.Fatal("fixture: remote edit entry was not created")
+	}
+
+	h.queue.PauseWorkers()
+	chooseRemoteEditItem(t, h, "a.txt", "Discard Local Copy")
+	w := h.queue.WaitWorker(t)
+
+	// Switch to tab 1 and close the SSH tab before the discard worker finishes.
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.app.closeTabAt(0)
+	h.ui.Frame()
+
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if entry := remoteEditUI(h.app).entries[key]; entry != nil {
+		t.Fatalf("global remoteEditState kept stale entry %+v after discarding and closing the tab", entry)
+	}
+}

@@ -223,6 +223,7 @@ func (a *app) requestCloseTab(i int) {
 	if strings.TrimSpace(a.tabCommitDraft(tab)) != "" {
 		st := tabStripUI(a)
 		st.confirmTab = tab
+		st.confirmOrigin = a.tabs[a.activeTab]
 		a.redraw()
 		return
 	}
@@ -240,11 +241,13 @@ func (a *app) tabCommitDraft(tab *repoTab) string {
 }
 
 // tabStripUIState is the strip's application-wide dialog state: the tab a
-// close confirmation is open for, if any. It lives in appFeatures because
-// the dialog belongs to the window, not to the tab it asks about — the
-// question is exactly whether that tab may end.
+// close confirmation is open for and the tab that was active when the
+// confirmation opened. It lives in appFeatures because the dialog belongs
+// to the window, not to the tab it asks about — the question is whether
+// confirmTab may close, even when it is a background tab.
 type tabStripUIState struct {
-	confirmTab *repoTab
+	confirmTab    *repoTab
+	confirmOrigin *repoTab
 }
 
 func tabStripUI(a *app) *tabStripUIState {
@@ -252,17 +255,19 @@ func tabStripUI(a *app) *tabStripUIState {
 }
 
 // tabCloseConfirmDialog mounts the close confirmation of a drafted commit
-// message: it exists only while the tab it asks about is the active one —
-// switching away answers no — and confirming closes the tab it was opened
-// for, even when the tab moved within the strip since.
+// message: it stays open while confirmTab still exists and the active tab
+// has not changed from confirmOrigin — switching away answers no — and
+// confirming closes confirmTab without switching away from an untouched
+// origin tab when confirmTab was in the background.
 func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 	st := tabStripUI(a)
 	tab := st.confirmTab
 	if tab == nil {
 		return
 	}
-	if !a.hasTab(tab) || tab != a.tabs[a.activeTab] {
+	if !a.hasTab(tab) || a.tabs[a.activeTab] != st.confirmOrigin {
 		st.confirmTab = nil
+		st.confirmOrigin = nil
 		return
 	}
 	open := true
@@ -274,8 +279,14 @@ func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 		dialogAction{key: "tab-close-confirm", text: "Close Tab", label: "Close Tab", destructive: true})
 	if confirmed {
 		st.confirmTab = nil
+		st.confirmOrigin = nil
 		for i, t := range a.tabs {
 			if t == tab {
+				if t.session.Busy() {
+					a.toast = "Wait for the running operation in '" + tabName(t) + "' to finish before closing its tab."
+					a.redraw()
+					return
+				}
 				a.closeTabAt(i)
 				return
 			}
@@ -284,5 +295,6 @@ func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 	}
 	if cancelled || dismissed || !open {
 		st.confirmTab = nil
+		st.confirmOrigin = nil
 	}
 }

@@ -251,14 +251,12 @@ func TestRepoTabCloseTabActivityKeyClosesActivity(t *testing.T) {
 // command's guard: a drafted commit message asks before the close, whoever
 // sends it.
 func TestRepoTabCloseButtonDraftAsksToo(t *testing.T) {
-	h, rig := threeTabHarness(t)
+	h, _ := threeTabHarness(t)
 	installCloseTabHooks(t, keyWindowMain)
 	typeCommitMessage(t, h, "beta draft")
-	_ = rig
 
 	// Close the active tab through its own strip close button.
-	node, ok := findTabNode(t, h, "close-beta")
-	if !ok {
+	if _, ok := findTabNode(t, h, "close-beta"); !ok {
 		t.Fatal("fixture: no beta tab in the strip")
 	}
 	if err := h.ui.Click("Close Tab 'close-beta'"); err != nil {
@@ -271,5 +269,106 @@ func TestRepoTabCloseButtonDraftAsksToo(t *testing.T) {
 	if !h.ui.HasText("Close Tab?") {
 		t.Fatalf("no confirmation for the strip close; texts=%q", h.ui.Texts())
 	}
-	_ = node
+}
+
+// TestRepoTabCloseButtonBackgroundDraftConfirms hovers an inactive tab that
+// holds a drafted commit message and clicks its real strip close button: the
+// confirmation opens without switching tabs, Cancel keeps both the tab and
+// its draft, and Close Tab closes only that background tab and its session
+// while leaving the user on the active tab.
+func TestRepoTabCloseButtonBackgroundDraftConfirms(t *testing.T) {
+	h, _ := threeTabHarness(t)
+	installCloseTabHooks(t, keyWindowMain)
+
+	// Draft a commit message in tab 0 (close-alpha), then return to tab 1
+	// (close-beta) so close-alpha is a background tab.
+	h.app.switchTab(0)
+	h.drain()
+	typeCommitMessage(t, h, "draft in alpha")
+	sessAlpha := h.app.session
+
+	h.app.switchTab(1)
+	h.drain()
+	sessBeta := h.app.session
+	if h.app.activeTab != 1 {
+		t.Fatalf("fixture: activeTab = %d, want 1", h.app.activeTab)
+	}
+
+	clickBackgroundClose := func() {
+		t.Helper()
+		node, ok := findTabNode(t, h, "close-alpha")
+		if !ok {
+			t.Fatal("fixture: no close-alpha tab in the strip")
+		}
+		h.ui.Move(node.Bounds.X+node.Bounds.W/2, node.Bounds.Y+node.Bounds.H/2)
+		h.ui.Frame()
+		if err := h.ui.Click("Close Tab 'close-alpha'"); err != nil {
+			t.Fatalf("click background Close Tab 'close-alpha': %v", err)
+		}
+		h.ui.Frame()
+	}
+
+	// Clicking the background tab's close button must show the confirmation
+	// while keeping close-beta active.
+	clickBackgroundClose()
+	if len(h.app.tabs) != 3 {
+		t.Fatalf("tabs after clicking background close with draft = %d, want 3", len(h.app.tabs))
+	}
+	if h.app.activeTab != 1 || h.app.session != sessBeta {
+		t.Fatalf("active tab moved on background close confirmation: activeTab=%d session=%p want beta=%p", h.app.activeTab, h.app.session, sessBeta)
+	}
+	if !h.ui.HasText("Close Tab?") {
+		t.Fatalf("no confirmation dialog for background tab draft; texts=%q", h.ui.Texts())
+	}
+	if !h.ui.HasText("The commit message you typed in 'close-alpha' will be lost.") {
+		t.Fatalf("confirmation does not name background tab close-alpha; texts=%q", h.ui.Texts())
+	}
+
+	// Cancel dismisses the confirmation and leaves every tab and draft intact.
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+	if len(h.app.tabs) != 3 {
+		t.Fatalf("Cancel closed a tab; tabs = %d, want 3", len(h.app.tabs))
+	}
+	if h.app.activeTab != 1 || h.app.session != sessBeta {
+		t.Fatalf("Cancel changed active tab: activeTab=%d", h.app.activeTab)
+	}
+	if got := h.app.tabs[0].ui.changesView.message; got != "draft in alpha" {
+		t.Fatalf("background tab draft after Cancel = %q, want %q", got, "draft in alpha")
+	}
+
+	// Switching away from the origin tab while the confirmation is open
+	// dismisses the dialog without closing anything.
+	clickBackgroundClose()
+	if !h.ui.HasText("Close Tab?") {
+		t.Fatal("fixture: background confirmation did not reopen")
+	}
+	h.app.switchTab(2)
+	h.drain()
+	if h.ui.HasText("Close Tab?") {
+		t.Fatal("confirmation stayed open after switching away from the origin tab")
+	}
+	if len(h.app.tabs) != 3 {
+		t.Fatalf("switching away closed a tab; tabs = %d, want 3", len(h.app.tabs))
+	}
+	h.app.switchTab(1)
+	h.drain()
+
+	// Confirming closes only close-alpha and its session; the user stays on close-beta.
+	clickBackgroundClose()
+	if err := h.ui.Click("Close Tab"); err != nil {
+		t.Fatalf("click destructive Close Tab: %v\ntexts=%q", err, h.ui.Texts())
+	}
+	h.drain()
+	if len(h.app.tabs) != 2 {
+		t.Fatalf("tabs after confirming background close = %d, want 2", len(h.app.tabs))
+	}
+	if h.app.session != sessBeta || h.app.activeTab != 0 {
+		t.Fatalf("after closing background tab 0: activeTab=%d session=%p, want 0 with beta=%p", h.app.activeTab, h.app.session, sessBeta)
+	}
+	if sessAlpha.HasRepo() || sessAlpha.Meta().Name != "" {
+		t.Fatal("closed background tab's session still holds its repository: Close never ran")
+	}
 }
