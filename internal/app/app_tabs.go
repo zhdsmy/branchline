@@ -7,6 +7,13 @@ package app
 type repoTab struct {
 	session *repoSession
 	ui      repoUIState
+
+	// stripName, stripLabel and stripCloseLabel cache the strip's composed
+	// strings of the frame that built them: the steady frame allocates
+	// nothing for them, and a rename or an opening recomposes exactly once.
+	stripName       string
+	stripLabel      string
+	stripCloseLabel string
 }
 
 // newRepoTab builds a tab with a fresh session and no repository. The

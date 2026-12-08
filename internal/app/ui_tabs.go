@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -84,8 +83,15 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 	active := i == a.activeTab
 	// The key is the position, not the name: a repository forced into two
 	// tabs — which only a bug can do — must never panic the strip, and the
-	// position is exactly what a click acts on.
-	b := ui.ButtonBase(c.Key("tab-"+strconv.Itoa(i))).
+	// position is exactly what a click acts on. Integer keys keep the strip
+	// free of per-frame key strings: the whole strip must never cost more
+	// than two allocations per tab and frame.
+	if tab.stripName != name {
+		tab.stripName = name
+		tab.stripLabel = "Tab '" + name + "'"
+		tab.stripCloseLabel = "Close Tab '" + name + "'"
+	}
+	b := ui.ButtonBase(c.Key(i)).
 		Grow(1).
 		MinWidth(tabWidthMin).
 		MaxWidth(tabWidthMax).
@@ -94,9 +100,9 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 		PaddingX(8).
 		Gap(6).
 		AlignItems(ui.Center).
-		Justify(ui.Start).
+		Justify(ui.SpaceBetween).
 		Role(ui.RoleTab).
-		Label("Tab '" + name + "'").
+		Label(tab.stripLabel).
 		AccessSelected(active).
 		FocusRing(false)
 	if loc := tab.session.Meta().Location(); loc != "" {
@@ -120,9 +126,16 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 			TextColor(textColor).
 			SingleLine().
 			TruncateMiddle()
-		ui.Spacer(c)
 		if active || b.Hovered() {
-			closeBtn := iconBtn(c.Key("close-"+name), "xmark", fallbackXmark, 9, p.muted, "Close Tab '"+name+"'", p)
+			closeBtn := ui.ButtonBase(c.Key(-1)).
+				Size(19, 19).
+				Center().
+				Radius(5).
+				Label(tab.stripCloseLabel).
+				FocusRing(false)
+			closeBtn.Children(func() {
+				symbolIcon(c, "xmark", fallbackXmark, 9, p.muted)
+			})
 			if closeBtn.Clicked() {
 				a.requestCloseTab(i)
 			}
