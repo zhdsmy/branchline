@@ -297,8 +297,19 @@ func (a *app) activeRepoID() string {
 }
 
 // openRepo opens meta in the active session and records it as the active
-// repository in the store when it has a persisted ID.
+// repository in the store when it has a persisted ID. A repository another
+// tab already holds is never opened twice: the window switches to that tab
+// instead, and no git read runs for it — the tab's session already holds
+// the repository loaded.
 func (a *app) openRepo(meta store.Repo) {
+	if meta.ID != "" && meta.ID != a.activeRepoID() {
+		for i, tab := range a.tabs {
+			if tab.session.HasRepo() && tab.session.Meta().ID == meta.ID {
+				a.switchTab(i)
+				return
+			}
+		}
+	}
 	if a.activeRepoID() != meta.ID {
 		a.history = nil
 		a.forward = nil

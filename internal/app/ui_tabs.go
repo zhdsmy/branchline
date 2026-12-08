@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo/ui"
 )
 
@@ -79,7 +81,10 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) {
 	p := a.pal
 	name := tabName(tab)
 	active := i == a.activeTab
-	b := ui.ButtonBase(c.Key("tab-"+name)).
+	// The key is the position, not the name: a repository forced into two
+	// tabs — which only a bug can do — must never panic the strip, and the
+	// position is exactly what a click acts on.
+	b := ui.ButtonBase(c.Key("tab-"+strconv.Itoa(i))).
 		Grow(1).
 		MinWidth(tabWidthMin).
 		MaxWidth(tabWidthMax).
