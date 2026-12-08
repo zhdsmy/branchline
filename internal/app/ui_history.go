@@ -121,6 +121,19 @@ type historyState struct {
 	// drops it with the rest of the state.
 	rowsCache historyRowsCache
 
+	// collapsedMerges are the hashes of the merges whose merged-in commits
+	// the list hides, built on first use, and mergeCollapseRev is its
+	// revision, bumped on every change so the derivation's cache key moves
+	// with it even when the set empties. Neither persists: a repository
+	// switch drops both with the rest of the state, while refreshes,
+	// paging and the filter choices keep them — a hash the walk no longer
+	// lists simply does nothing.
+	collapsedMerges  map[string]bool
+	mergeCollapseRev uint64
+	// mergeLabels caches the Collapse/Expand accessibility labels per merge
+	// hash on first paint so steady frames allocate no label strings per row.
+	mergeLabels map[string]historyMergeButtonLabels
+
 	// treeMode groups the changed files in folders; it is the repository's
 	// saved choice, read when the repository opens, independently of the
 	// Local Changes view choice, and shared by all three changed-file lists
@@ -419,13 +432,14 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	snap := a.session.Snapshot()
 	head := snap.Status.Head
+	firstParent := a.session.HistoryFirstParent()
 
 	// The display rows are the commits plus one row per stash anchored in
-	// the loaded list, derived once per snapshot and choice: with nothing
-	// to insert they are the snapshot's own slices, so a repository
-	// without stashes pays exactly what it always did.
-	rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
-		a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+	// the loaded list, minus the rows the collapsed merges hide, derived
+	// once per snapshot and choice: with nothing to insert they are the
+	// snapshot's own slices, so a repository without stashes pays exactly
+	// what it always did.
+	rows := a.historyDisplayRows(snap)
 
 	graphW := historyGraphWidth(&hv.graphWidth, rows.graph)
 	graphW = min(graphW, historyMaxLanes)
@@ -499,7 +513,8 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 						if dr.stash >= 0 {
 							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.stash], rows.graph, graphColW)
 						} else {
-							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[dr.commit], rows.graph, head, graphColW)
+							cm := snap.Commits[dr.commit]
+							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), cm, rows.graph, head, graphColW, firstParent, rows.hiddenLabels[cm.Hash])
 						}
 					})
 				if list.Changed() {
@@ -509,6 +524,29 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 					// below, which reacts to the chosen rows no matter how
 					// they changed.
 					a.cancelPendingHistoryReveal()
+				}
+
+				// Left and Right collapse and expand the merge the cursor
+				// rests on, exactly as the row's button does. The keys are
+				// claimed only in the state that has something to do —
+				// Left on an already collapsed merge, Right on an expanded
+				// one, and either on a plain row or under the first-parent
+				// filter are never claimed — so the arrow keys keep
+				// whatever other meaning they have there.
+				if !firstParent && hv.listSel >= 0 && hv.listSel < rows.count() {
+					dr := rows.row(hv.listSel)
+					if dr.stash < 0 && dr.commit >= 0 && dr.commit < len(snap.Commits) {
+						cm := snap.Commits[dr.commit]
+						if len(cm.Parents) > 1 {
+							if hv.collapsedMerges[cm.Hash] {
+								if hv.list.Shortcut(c, 0, ui.KeyRight) {
+									a.toggleHistoryMergeCollapse(cm)
+								}
+							} else if hv.list.Shortcut(c, 0, ui.KeyLeft) {
+								a.toggleHistoryMergeCollapse(cm)
+							}
+						}
+					}
 				}
 			})
 		// Rows can change without any user input — a snapshot reload dropping
@@ -537,7 +575,7 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 // for an emphasized row in an active window, the faded gray of an inactive
 // one, the theme's SurfacePressed for a chosen but unemphasized row, and
 // the page background otherwise.
-func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32) {
+func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32, firstParent bool, hiddenLabel string) {
 	metaColor := p.muted
 	rowBg, halo := p.bg, ui.Transparent
 	if emphasized {
@@ -572,6 +610,14 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 			ui.Box(c.Key("graph")).Width(graphColW).Height(historyRowHeight - 4).Shrink(0).Draw(func(pt *ui.Painter, r ui.Rect) {
 				drawHistoryGraph(pt, r, row, historyGraphPad, isHead, rowBg, halo, p.dark)
 			})
+
+			// A merge row carries the collapse button between the graph and
+			// the subject column, except under the first-parent filter,
+			// whose walk is already the truncated one. Plain rows draw
+			// nothing here and do not narrow.
+			if len(cm.Parents) > 1 && !firstParent {
+				a.historyMergeButton(c, p, emphasized, cm, hiddenLabel)
+			}
 
 			weight := 400
 			if isHead {

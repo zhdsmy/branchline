@@ -173,8 +173,7 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	// row above shifts every row beneath it. The derivation is the one the
 	// list itself just built, so this lookup is the cache hit, never a
 	// recomputation.
-	rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
-		a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+	rows := a.historyDisplayRows(snap)
 	// cursorCommit is the commit index of the row the cursor rests on, -1
 	// when there is no cursor or it rests on a stash row.
 	cursorCommit := -1

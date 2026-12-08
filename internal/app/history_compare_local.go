@@ -66,9 +66,9 @@ func (a *app) startHistoryCompareLocal(cm git.Commit) {
 	hv.selection.Add(cm.Hash)
 	snap := a.session.Snapshot()
 	if idx := slices.IndexFunc(snap.Commits, func(c git.Commit) bool { return c.Hash == cm.Hash }); idx >= 0 {
-		rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
-			a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
-		row := rows.commitRowAt(idx)
+		// The comparison's commit can hide behind a collapsed merge: the
+		// reveal expands every merge first, then lands on its row.
+		row := a.historyRevealRowExpanding(snap, idx)
 		hv.listSel = row
 		hv.list.ScrollTo(row, ui.Center)
 	}
