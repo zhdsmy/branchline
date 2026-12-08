@@ -322,14 +322,10 @@ func TestRepoTabSwitchPreservesPerTabState(t *testing.T) {
 	if sessB == sessA {
 		t.Fatal("switchTab did not change the session")
 	}
-	h.ui.Frame()
-	h.openRepo(repoB.StoreRepo())
-	h.drain()
-
-	stateAStored := h.app.tabs[0].ui
-	if diff := tabUIMismatch(stateAStored, stateA); diff != "" {
-		t.Fatalf("tab A's stored interface state changed by the switch away: %s", diff)
-	}
+	// The fresh tab must show nothing of the one switched away from — and
+	// this must be read before any frame: the scroll container clamps
+	// positions back into bounds while rendering, erasing the evidence of a
+	// scroll position leaked across the switch.
 	if got := h.app.repoUIState.historyView.sel; got != "" {
 		t.Fatalf("tab B inherits tab A's selected commit %q, want none", got)
 	}
@@ -341,6 +337,14 @@ func TestRepoTabSwitchPreservesPerTabState(t *testing.T) {
 	}
 	if h.app.route.page != pageChanges {
 		t.Fatalf("tab B page = %v, want the fresh Local Changes", h.app.route.page)
+	}
+	h.ui.Frame()
+	h.openRepo(repoB.StoreRepo())
+	h.drain()
+
+	stateAStored := h.app.tabs[0].ui
+	if diff := tabUIMismatch(stateAStored, stateA); diff != "" {
+		t.Fatalf("tab A's stored interface state changed by the switch away: %s", diff)
 	}
 
 	h.app.switchTab(0)
