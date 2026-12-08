@@ -42,7 +42,7 @@ type quickLaunchState struct {
 // quickLaunchUI returns the app's Quick Launch state, creating it on first
 // use. It runs on the UI thread.
 func (a *app) quickLaunchUI() *quickLaunchState {
-	return featureState(a, func() *quickLaunchState {
+	return appFeatureState(a, func() *quickLaunchState {
 		st := &quickLaunchState{}
 		st.palette.Label = "Quick Launch"
 		st.palette.Placeholder = "Go to a repository, branch or command"

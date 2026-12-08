@@ -16,7 +16,7 @@ type activityViewState struct {
 }
 
 func activityUI(a *app) *activityViewState {
-	return featureState(a, func() *activityViewState { return &activityViewState{} })
+	return appFeatureState(a, func() *activityViewState { return &activityViewState{} })
 }
 
 // openActivity opens the Activity window, or focuses the one already open:

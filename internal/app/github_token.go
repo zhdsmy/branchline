@@ -52,7 +52,7 @@ func (st *githubTokenUIState) setErr(msg string) {
 // githubTokenStateOf returns the app's GitHub token section state, creating
 // it on first use. It runs on the UI thread.
 func githubTokenStateOf(a *app) *githubTokenUIState {
-	return featureState(a, func() *githubTokenUIState { return &githubTokenUIState{} })
+	return appFeatureState(a, func() *githubTokenUIState { return &githubTokenUIState{} })
 }
 
 // tokenCredentials is the credential the token binds, or nil when there is

@@ -70,7 +70,7 @@ type diffToolSettingsState struct {
 // diffToolSettings returns the app's external tool settings state, creating
 // it on first use.
 func diffToolSettings(a *app) *diffToolSettingsState {
-	return featureState(a, func() *diffToolSettingsState {
+	return appFeatureState(a, func() *diffToolSettingsState {
 		return &diffToolSettingsState{
 			errs:           map[string]string{},
 			pickToolPathFn: pickToolPath,

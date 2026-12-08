@@ -28,18 +28,12 @@ type route struct {
 	repoID string
 }
 
-// app owns the single-window UI state, routing history, repository store, and
-// active repository session. All fields are accessed on the UI thread;
-// background work publishes updates exclusively through post.
-type app struct {
-	win       *mygo.Window
-	store     *store.Store
-	session   *repoSession
-	pal       palette
-	darkKnown bool
-	lastDark  bool
-	themeGen  int
-
+// repoUIState is the interface state of one repository tab: navigation,
+// scrolling, sidebar folding, the three page states and the per-tab feature
+// states. app embeds it anonymously so the fields read exactly as before
+// (a.historyView, &a.historyView), and switching tabs swaps one value of
+// the struct instead of touching the fields one by one.
+type repoUIState struct {
 	route          route
 	history        []route
 	forward        []route
@@ -54,15 +48,41 @@ type app struct {
 	remotesCollapsed  bool
 	tagsCollapsed     bool
 
-	// Per-feature UI states defined in their owning ui_*.go files. The fields
-	// below are the states mounted directly on app; newer features instead
-	// keep their state in featureStates through featureState, so adding a
-	// feature does not edit this struct.
+	// featureStates holds the per-tab feature states defined in their
+	// owning ui_*.go files, reached through featureState, so adding a
+	// feature does not edit this struct. Application-wide feature states
+	// live in appFeatures instead.
 	featureStates map[reflect.Type]any
 	historyView   historyState
 	changesView   changesState
 	refsView      refsState
-	settings      settingsState
+}
+
+// app owns the single-window UI state, routing history, repository store, and
+// active repository session. All fields are accessed on the UI thread;
+// background work publishes updates exclusively through post.
+type app struct {
+	win       *mygo.Window
+	store     *store.Store
+	session   *repoSession
+	pal       palette
+	darkKnown bool
+	lastDark  bool
+	themeGen  int
+
+	// repoUIState is the active tab's interface state, mirrored here for the
+	// lifetime of its tab: while the tab is active the tab's own copy is
+	// empty, and switching away stores this value back into it.
+	repoUIState
+
+	// appFeatures holds the application-wide feature states reached through
+	// appFeatureState: the states of features that belong to the window
+	// rather than to one repository tab, like the settings dialogs, the
+	// Quick Launch palette and the SSH host list. Per-tab feature states
+	// live in the embedded repoUIState instead.
+	appFeatures map[reflect.Type]any
+
+	settings settingsState
 
 	// settingsWin is the open Settings window, nil while closed.
 	// settingsOpen mirrors it for headless tests, whose window hook creates
