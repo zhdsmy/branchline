@@ -10,8 +10,8 @@ import (
 // key value that still tells the keys apart. The button sits right behind
 // the Sign checkbox, so the caption carries no prefix; the tooltip keeps
 // the complete key. A hexadecimal key ID or fingerprint of eight digits or
-// more — spaces and a 0x prefix ignored — shows as its last six digits in
-// upper case, which fits the row's narrowest key button. A key:: literal
+// more — spaces and a 0x or 0X prefix ignored — shows as its last six digits
+// in upper case, which fits the row's narrowest key button. A key:: literal
 // key shows only its type without the ssh- prefix, a public key file path
 // its base name without the .pub suffix — both allowed to truncate in the
 // middle — and anything else passes through unchanged. The empty choice
@@ -35,12 +35,14 @@ func signKeyShortName(key string) string {
 	return key
 }
 
-// signKeyHexDigits strips spaces and a 0x prefix of a key value and reports
-// whether what remains is a hexadecimal key ID or fingerprint of eight
-// digits or more.
+// signKeyHexDigits strips spaces and a 0x or 0X prefix of a key value and
+// reports whether what remains is a hexadecimal key ID or fingerprint of
+// eight digits or more.
 func signKeyHexDigits(key string) (string, bool) {
 	hex := strings.ReplaceAll(key, " ", "")
-	hex = strings.TrimPrefix(hex, "0x")
+	if strings.HasPrefix(hex, "0x") || strings.HasPrefix(hex, "0X") {
+		hex = hex[2:]
+	}
 	if len(hex) < 8 {
 		return "", false
 	}

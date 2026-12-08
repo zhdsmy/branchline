@@ -28,6 +28,9 @@ func TestSignKeyShortName(t *testing.T) {
 		{"hex lowercase", "ab12cd34ef567890", "567890"},
 		{"hex mixed case", "Ab12cD34eF567890", "567890"},
 		{"hex 0x prefix", "0xAB12CD34EF567890", "567890"},
+		{"hex 0X prefix", "0XAB12CD34EF567890", "567890"},
+		{"hex 0x with 7 digits is not an ID", "0xABCDEF1", "0xABCDEF1"},
+		{"hex double 0x prefix is not an ID", "0x0x12345678", "0x0x12345678"},
 		{"hex spaced groups", "0123 4567 89AB CDEF 0123 4567 AB12 CD34 EF56 7890", "567890"},
 		{"hex 7 is not an ID", "ABCDEF1", "ABCDEF1"},
 		{"hex non-hex letters pass through", "AB12CD34EF56789Z", "AB12CD34EF56789Z"},
@@ -75,24 +78,35 @@ func signKeyCaptionNaturalWidth(t *testing.T, caption string) float32 {
 // and the default choice — render untruncated, the tooltip keeps the
 // complete key, and the Commit button stays whole.
 func TestSignKeyButtonShortLabel(t *testing.T) {
-	// The widest six-digit hexadecimal short name must fit the row's
-	// narrowest caption room, measured 50.49pt at every window size.
-	if w := signKeyCaptionNaturalWidth(t, "DDDDDD"); w > 50 {
-		t.Fatalf("widest six-digit hex short name DDDDDD measures %.2fpt, want within the caption room 50.49", w)
-	} else {
-		t.Logf("widest six-digit hex short name width %.2fpt", w)
+	// Measure every uniform six-digit uppercase hex caption so the widest
+	// real glyph is found directly rather than assumed, and verify it fits
+	// inside the row's narrowest caption room (50.49pt) both in MeasureText
+	// and in the live commit box below.
+	var widestHex string
+	var widestW float32
+	for _, d := range "0123456789ABCDEF" {
+		cand := strings.Repeat(string(d), 6)
+		if w := signKeyCaptionNaturalWidth(t, cand); w > widestW {
+			widestHex, widestW = cand, w
+		}
+	}
+	t.Logf("widest six-digit hex short name %q width %.2fpt", widestHex, widestW)
+	if widestW > 50.49 {
+		t.Fatalf("widest six-digit hex short name %q measures %.2fpt, want <= 50.49", widestHex, widestW)
 	}
 
 	scenarios := []struct {
 		name     string
 		key      string
+		want     string
 		fitExact bool
 	}{
-		{name: "key ID 16", key: commitSignKeyID, fitExact: true},
-		{name: "fingerprint 40", key: commitRowFingerprint40, fitExact: true},
-		{name: "ssh key path", key: "~/.ssh/id_ed25519.pub", fitExact: false},
-		{name: "ssh key literal", key: commitRowSSHKey, fitExact: false},
-		{name: "default key", key: "", fitExact: true},
+		{name: "key ID 16", key: commitSignKeyID, want: "567890", fitExact: true},
+		{name: "fingerprint 40", key: commitRowFingerprint40, want: "567890", fitExact: true},
+		{name: "widest hex 6", key: "0123456789" + widestHex, want: widestHex, fitExact: true},
+		{name: "ssh key path", key: "~/.ssh/id_ed25519.pub", want: "id_ed25519", fitExact: false},
+		{name: "ssh key literal", key: commitRowSSHKey, want: "ed25519", fitExact: false},
+		{name: "default key", key: "", want: "Default", fitExact: true},
 	}
 	for _, sc := range scenarios {
 		t.Run(sc.name, func(t *testing.T) {
@@ -102,19 +116,22 @@ func TestSignKeyButtonShortLabel(t *testing.T) {
 			}
 			resizeCommitRowWindow(t, h, 1180, 780)
 
-			caption := signKeyShortName(sc.key)
-			r, ok := h.ui.Find(caption)
+			r, ok := h.ui.Find(sc.want)
 			if !ok {
-				t.Fatalf("the key button does not show the short name %q; texts=%q", caption, h.ui.Texts())
+				t.Fatalf("the key button does not show the short name %q; texts=%q", sc.want, h.ui.Texts())
 			}
-			natural := signKeyCaptionNaturalWidth(t, caption)
+			natural := signKeyCaptionNaturalWidth(t, sc.want)
 			btn := changesAccessButton(t, h, "Signing Key")
-			t.Logf("caption %q laid out %.2f natural %.2f button W %.2f", caption, r.W, natural, btn.Bounds.W)
-			if sc.fitExact && natural+1.0 < r.W {
+			if r.X < btn.Bounds.X-0.5 || r.X+r.W > btn.Bounds.X+btn.Bounds.W+0.5 ||
+				r.Y < btn.Bounds.Y-0.5 || r.Y+r.H > btn.Bounds.Y+btn.Bounds.H+0.5 {
+				t.Errorf("caption %q rect %+v lies outside Signing Key button %+v", sc.want, r, btn.Bounds)
+			}
+			t.Logf("caption %q laid out %.2f natural %.2f button W %.2f", sc.want, r.W, natural, btn.Bounds.W)
+			if sc.fitExact && natural+0.5 < r.W {
 				t.Errorf("caption wider than its natural width: laid out %.2f, natural %.2f", r.W, natural)
 			}
-			if sc.fitExact && r.W+1.0 < natural {
-				t.Errorf("caption %q truncated: laid out %.2f, natural %.2f", caption, r.W, natural)
+			if sc.fitExact && r.W+0.5 < natural {
+				t.Errorf("caption %q truncated: laid out %.2f, natural %.2f", sc.want, r.W, natural)
 			}
 
 			hoverButtonCenter(t, h, "Signing Key")

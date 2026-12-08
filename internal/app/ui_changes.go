@@ -1330,14 +1330,14 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 }
 
 // signKeyButtonMaxWidth caps the signing key button of the commit box: a
-// key name shorter than it shows whole, and a longer one — a fingerprint
-// or a key::ssh-ed25519 string, which no reasonable width holds — shows cut
-// in the middle rather than pushing the Commit button out of the row.
+// short key caption fits whole, and a longer one — such as a long key file
+// name, a long SSH key type, or an unrecognized key string — shows cut in
+// the middle rather than pushing the Commit button out of the row.
 const signKeyButtonMaxWidth = 300
 
 // signingKeyTooltip is the key button's tooltip: the complete key, which
-// the button's caption may cut in the middle. The empty choice signs with
-// the key the repository's git configuration or gpg picks.
+// the button's caption shortens or cuts in the middle. The empty choice
+// signs with the key the repository's git configuration or gpg picks.
 func signingKeyTooltip(signKey string) string {
 	if signKey == "" {
 		return "Signing key: the default key of the git configuration or gpg"
