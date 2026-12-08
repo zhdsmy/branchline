@@ -319,8 +319,8 @@ func (a *app) openRepo(meta store.Repo) {
 	a.session.Open(meta)
 	if a.store != nil && meta.ID != "" {
 		_ = a.store.Touch(meta.ID)
-		_ = a.store.SetTabSession([]string{meta.ID}, meta.ID, true)
 	}
+	a.saveTabs()
 }
 
 // switchRepoByID opens the repository identified by id from the store.

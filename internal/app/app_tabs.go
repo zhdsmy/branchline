@@ -48,6 +48,7 @@ func (a *app) switchTab(i int) {
 	next.ui = repoUIState{}
 	a.session = next.session
 	a.activeTab = i
+	a.saveTabs()
 	a.redraw()
 }
 
@@ -102,7 +103,6 @@ func (a *app) cycleTab(delta int) {
 		return
 	}
 	a.switchTab((a.activeTab + delta%n + n) % n)
-	a.saveTabs()
 }
 
 // newTab opens a fresh empty tab — a session with no repository — and
@@ -110,7 +110,6 @@ func (a *app) cycleTab(delta int) {
 func (a *app) newTab() {
 	a.addTab()
 	a.switchTab(len(a.tabs) - 1)
-	a.saveTabs()
 }
 
 // closeTabAt closes the tab at index i: its session closes and its
@@ -154,6 +153,22 @@ func (a *app) closeTabAt(i int) {
 // empty string while an empty tab is active. The write failing surfaces as
 // a toast, exactly as the other settings writes do.
 func (a *app) saveTabs() {
+	if a.store == nil {
+		return
+	}
+	var ids []string
+	for _, tab := range a.tabs {
+		if tab.session.HasRepo() && tab.session.Meta().ID != "" {
+			ids = append(ids, tab.session.Meta().ID)
+		}
+	}
+	active := ""
+	if cur := a.tabs[a.activeTab]; cur.session.HasRepo() {
+		active = cur.session.Meta().ID
+	}
+	if err := a.store.SetTabSession(ids, active, true); err != nil {
+		a.toast = "Cannot save settings: " + err.Error()
+	}
 }
 
 // runInTab runs fn with tab's session and interface state active: directly
