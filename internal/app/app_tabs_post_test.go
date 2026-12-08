@@ -95,6 +95,46 @@ func TestRepoTabPostInTabDropsClosedTab(t *testing.T) {
 	}
 }
 
+// TestRepoTabPostInTabInsideRunInTabBindsSwappedTab pins chained completions:
+// when a background completion running inside runInTab(tabA, ...) captures
+// postInTab() while tabB is active on screen, the follow-up poster must bind
+// tabA (the swapped-in session's owner), never tabs[activeTab] (tabB).
+func TestRepoTabPostInTabInsideRunInTabBindsSwappedTab(t *testing.T) {
+	h := newTestApp(t)
+	tabA := h.app.tabs[0]
+	sessA := tabA.session
+
+	h.app.addTab()
+	h.app.switchTab(1)
+	sessB := h.app.session
+
+	var followUp func(func())
+	h.app.runInTab(tabA, func() {
+		followUp = h.app.postInTab()
+	})
+
+	var gotSession *repoSession
+	followUp(func() {
+		gotSession = h.app.session
+	})
+	h.queue.Drain(t)
+	if gotSession != sessA {
+		t.Fatalf("chained postInTab captured inside runInTab(tabA) ran with session %p (tabB=%p), want tabA %p", gotSession, sessB, sessA)
+	}
+
+	// Once tabA is closed, follow-up completions captured for it must drop
+	// rather than running in tabB.
+	h.app.closeTabAt(0)
+	ranAfterClose := false
+	followUp(func() {
+		ranAfterClose = true
+	})
+	h.queue.Drain(t)
+	if ranAfterClose {
+		t.Fatal("chained postInTab captured inside runInTab(tabA) still ran after tabA closed")
+	}
+}
+
 // TestRepoTabStashPatchExportLandsInOwningTab drives the stash entry's Save
 // as Patch flow in tab A, holds the save-panel worker, and switches to tab B
 // before letting it finish: the export must read tab A's repository and land
