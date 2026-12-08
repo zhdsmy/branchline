@@ -178,10 +178,11 @@ func startAutoRefreshCheck(a *app, st *autoRefreshState, fromHint bool) {
 	repoGen := st.repoGen
 	loadGen := a.session.loadGen
 	isLocal := a.session.Meta().Kind == store.Local
+	post := a.postInTab()
 
 	a.spawn(func() {
 		polled, err := repository.Poll(repo, showIgnored)
-		a.post(func() {
+		post(func() {
 			finishAutoRefreshCheck(a, st, polled, err, checkResult{
 				repoGen:  repoGen,
 				loadGen:  loadGen,

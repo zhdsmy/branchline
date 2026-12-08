@@ -147,8 +147,9 @@ func (a *app) openMergeTool(f git.FileChange) {
 	if toolName == "" {
 		toolName = defaultDiffTool
 	}
+	post := a.postInTab()
 	a.spawn(func() {
-		a.runMergeTool(repo, repoKey, repoGen, path, toolName, settings.CustomMerge.Path, settings.CustomMerge.Args, find, parent)
+		a.runMergeTool(repo, repoKey, repoGen, path, toolName, settings.CustomMerge.Path, settings.CustomMerge.Args, find, parent, post)
 	})
 }
 
@@ -158,14 +159,14 @@ func (a *app) openMergeTool(f git.FileChange) {
 // deleted as soon as the tool exits, whatever the outcome, and the running
 // mark of the file is always lifted with the completion, so a later click can
 // merge the file again.
-func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path, toolName, customPath, customArgs string, find exttool.Finder, parent string) {
+func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path, toolName, customPath, customArgs string, find exttool.Finder, parent string, post func(func())) {
 	key := mergeToolKey(repoKey, path)
-	defer a.post(func() {
+	defer post(func() {
 		delete(mergeToolUI(a).running, key)
 	})
 	fail := func(err error) {
 		text := err.Error()
-		a.post(func() {
+		post(func() {
 			a.toast = "Merge tool failed: " + git.RedactText(text)
 		})
 	}
@@ -237,7 +238,7 @@ func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path,
 		content:  string(data),
 		identity: ins.Identity,
 	}
-	a.post(func() {
+	post(func() {
 		a.finishMergeTool(result, tool.Name, ins.WorktreeText)
 	})
 }

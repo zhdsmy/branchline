@@ -407,6 +407,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 		return
 	}
 
+	post := a.postInTab()
 	a.spawn(func() {
 		var identityErr, rulesErr error
 		if identityChanged {
@@ -415,7 +416,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 		if identityErr == nil && rulesChanged {
 			rulesErr = repo.SafeSetTrackerRules(nextRules, expectedRules, nil)
 		}
-		a.post(func() {
+		post(func() {
 			cur := repoSettingsUI(a)
 			if cur.gen != gen {
 				return

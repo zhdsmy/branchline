@@ -51,6 +51,49 @@ func (a *app) switchTab(i int) {
 	a.redraw()
 }
 
+// hasTab reports whether tab is still one of the window's tabs: a tab the
+// user closed is gone from the list, and work it started must no longer
+// publish into it.
+func (a *app) hasTab(tab *repoTab) bool {
+	for _, t := range a.tabs {
+		if t == tab {
+			return true
+		}
+	}
+	return false
+}
+
+// postInTab returns the poster an interface operation starting in the
+// current repository tab uses for its background completions: a func(func())
+// captured on the UI thread, before the worker starts. Completions posted
+// through it run inside runInTab with the tab they started in, so a
+// completion finishing after the user switched away still mutates the tab
+// it belongs to; once the tab is closed its completions are dropped.
+//
+// The capture binds the tab owning the current session rather than the
+// active tab's index, because they differ inside a runInTab swap: a
+// completion starting follow-up work of its own — inside the swap, where
+// the active tab is not the tab it belongs to — must still bind the tab it
+// runs in. Outside a swap the two are the same tab by the session
+// invariant.
+func (a *app) postInTab() func(func()) {
+	tab := a.tabs[a.activeTab]
+	for _, t := range a.tabs {
+		if t.session == a.session {
+			tab = t
+			break
+		}
+	}
+	return func(fn func()) {
+		a.post(func() {
+			if !a.hasTab(tab) {
+				return
+			}
+			a.runInTab(tab, fn)
+		})
+	}
+}
+
 // runInTab runs fn with tab's session and interface state active: directly
 // when the tab is the active one, otherwise by moving its state into the
 // app for the duration and restoring the active tab's afterwards — through

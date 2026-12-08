@@ -150,10 +150,11 @@ func (a *app) startPatchPicking() {
 	gen := st.gen
 	win := a.win
 	pick := pickPatchFileFn
+	post := a.postInTab()
 	a.spawn(func() {
 		path, err := pick(win, "Apply Patch")
 		if err != nil || path == "" {
-			a.post(func() {
+			post(func() {
 				cur := patchApplyUI(a)
 				if cur.gen == gen {
 					cur.picking = false
@@ -162,7 +163,7 @@ func (a *app) startPatchPicking() {
 			return
 		}
 		data, readErr := readPatchFile(path)
-		a.post(func() {
+		post(func() {
 			cur := patchApplyUI(a)
 			if cur.gen != gen {
 				return
@@ -285,9 +286,10 @@ func (a *app) startPatchCheck(st *patchApplyUIState) {
 	gen := st.gen
 	patch := st.patch
 	opts := git.ApplyOptions{Reverse: st.reverse, Stage: st.stage}
+	post := a.postInTab()
 	a.spawn(func() {
 		pred := repo.PredictPatch(patch, opts)
-		a.post(func() {
+		post(func() {
 			cur := patchApplyUI(a)
 			if !cur.open || cur.gen != gen {
 				return

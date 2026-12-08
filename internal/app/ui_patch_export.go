@@ -86,12 +86,13 @@ func (a *app) startPatchExport(cm git.Commit) {
 		DefaultPath: git.PatchFileName(1, cm.Subject),
 		Filters:     []mygo.FileFilter{{Name: "Patches", Extensions: []string{"patch"}}},
 	}
+	post := a.postInTab()
 	a.spawn(func() {
 		path, err := pick(opts)
 		if err != nil || path == "" {
 			return
 		}
-		a.post(func() {
+		post(func() {
 			if a.session.Generation() != repoGen {
 				return
 			}
@@ -193,6 +194,11 @@ func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error
 		if !st.isLatest(key, seq) {
 			return
 		}
+		// Captured here on the UI thread, inside the read's completion:
+		// postInTab binds the tab this completion itself runs in, so the
+		// outcome toast lands in the tab the export belongs to even when the
+		// user switched away before the read finished.
+		post := a.postInTab()
 		a.spawn(func() {
 			st.ioMu.Lock()
 			var writeErr error
@@ -207,7 +213,7 @@ func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error
 			if errors.Is(writeErr, errPatchExportSuperseded) {
 				return
 			}
-			a.post(func() {
+			post(func() {
 				if writeErr != nil {
 					a.toast = "Cannot save patch: " + strings.TrimSpace(git.RedactText(writeErr.Error()))
 					return
