@@ -6,7 +6,10 @@ package app
 // shapes a short form exists for, with the complete key in the tooltip.
 
 import (
+	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // TestSignKeyShortName covers every shape a user.signingkey value takes:
@@ -44,6 +47,88 @@ func TestSignKeyShortName(t *testing.T) {
 			if got := signKeyShortName(tc.key); got != tc.want {
 				t.Errorf("signKeyShortName(%q) = %q, want %q", tc.key, got, tc.want)
 			}
+		})
+	}
+}
+
+// signKeyCaptionNaturalWidth measures the width a single-line caption of
+// the key button takes untruncated, in the same size 11 the button hands
+// its child text.
+func signKeyCaptionNaturalWidth(t *testing.T, caption string) float32 {
+	t.Helper()
+	var w float32
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Children(func() {
+			w, _ = c.MeasureText(0, ui.Span{Text: caption, Size: 11})
+		})
+	}, 100, 100)
+	tt.Frame()
+	if w <= 0 {
+		t.Fatalf("MeasureText(%q) = %v, want a positive width", caption, w)
+	}
+	return w
+}
+
+// TestSignKeyButtonShortLabel drives the commit box's key button at the
+// default window size for every key shape: the caption is the short name
+// with no prefix, the shapes a short form exists for — hexadecimal keys
+// and the default choice — render untruncated, the tooltip keeps the
+// complete key, and the Commit button stays whole.
+func TestSignKeyButtonShortLabel(t *testing.T) {
+	// The widest six-digit hexadecimal short name must fit the row's
+	// narrowest caption room, measured 50.49pt at every window size.
+	if w := signKeyCaptionNaturalWidth(t, "DDDDDD"); w > 50 {
+		t.Fatalf("widest six-digit hex short name DDDDDD measures %.2fpt, want within the caption room 50.49", w)
+	} else {
+		t.Logf("widest six-digit hex short name width %.2fpt", w)
+	}
+
+	scenarios := []struct {
+		name     string
+		key      string
+		fitExact bool
+	}{
+		{name: "key ID 16", key: commitSignKeyID, fitExact: true},
+		{name: "fingerprint 40", key: commitRowFingerprint40, fitExact: true},
+		{name: "ssh key path", key: "~/.ssh/id_ed25519.pub", fitExact: false},
+		{name: "ssh key literal", key: commitRowSSHKey, fitExact: false},
+		{name: "default key", key: "", fitExact: true},
+	}
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			_, h := openCommitRowHarness(t, "keylabel-"+strings.ReplaceAll(sc.name, " ", "-"), sc.key)
+			if info := commitSignCheckbox(t, h); !info.Checked {
+				t.Fatal("Sign does not start ticked with commit.gpgsign=true")
+			}
+			resizeCommitRowWindow(t, h, 1180, 780)
+
+			caption := signKeyShortName(sc.key)
+			r, ok := h.ui.Find(caption)
+			if !ok {
+				t.Fatalf("the key button does not show the short name %q; texts=%q", caption, h.ui.Texts())
+			}
+			natural := signKeyCaptionNaturalWidth(t, caption)
+			btn := changesAccessButton(t, h, "Signing Key")
+			t.Logf("caption %q laid out %.2f natural %.2f button W %.2f", caption, r.W, natural, btn.Bounds.W)
+			if sc.fitExact && natural+1.0 < r.W {
+				t.Errorf("caption wider than its natural width: laid out %.2f, natural %.2f", r.W, natural)
+			}
+			if sc.fitExact && r.W+1.0 < natural {
+				t.Errorf("caption %q truncated: laid out %.2f, natural %.2f", caption, r.W, natural)
+			}
+
+			hoverButtonCenter(t, h, "Signing Key")
+			if sc.key == "" {
+				if !h.ui.HasText("Signing key: the default key of the git configuration or gpg") {
+					t.Fatalf("the tooltip does not name the default key choice; texts=%q", h.ui.Texts())
+				}
+			} else if !h.ui.HasText("Signing key: " + sc.key) {
+				t.Fatalf("the tooltip does not carry the complete key; texts=%q", h.ui.Texts())
+			}
+			h.ui.Move(0, 0)
+			h.ui.Frame()
+
+			assertCommitRowFits(t, h, 1180, 780)
 		})
 	}
 }
