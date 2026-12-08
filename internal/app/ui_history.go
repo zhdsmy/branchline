@@ -53,6 +53,10 @@ const (
 type historyDetailResult struct {
 	detail git.CommitDetail
 	files  []git.FileChange
+	// untrackedFrom is the index the untracked files of a stash start at in
+	// files; it is len(files) for a commit or a stash without untracked
+	// files.
+	untrackedFrom int
 }
 
 // historyPaneMode is what the detail pane shows for the current selection:
@@ -86,6 +90,13 @@ type historyState struct {
 	sel    string
 	commit git.Commit
 
+	// stashUntracked is the untracked-files commit of a selected stash —
+	// the third parent of the stash commit — or "" for a commit and for a
+	// stash without untracked files. stashUntrackedFrom is where those
+	// files start in files: the tracked changes of the stash come first.
+	stashUntracked     string
+	stashUntrackedFrom int
+
 	detail        git.CommitDetail
 	files         []git.FileChange
 	detailLoading bool
@@ -103,6 +114,12 @@ type historyState struct {
 	// the slice, and a repository switch drops the entry with the rest of
 	// the state.
 	graphWidth graphWidthCache
+
+	// rowsCache is the one-entry cache of the list's display rows: the
+	// commits plus one row per stash anchored in the loaded walk, derived
+	// once per snapshot, stash list and filter choice. A repository switch
+	// drops it with the rest of the state.
+	rowsCache historyRowsCache
 
 	// treeMode groups the changed files in folders; it is the repository's
 	// saved choice, read when the repository opens, independently of the
@@ -289,6 +306,20 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 		Changed() {
 		a.chooseHistoryFilters(a.session.HistoryCurrentBranch(), firstParent)
 	}
+	// The stash choice only exists while the repository has stash entries
+	// at all: without them it could never change a single row, so the
+	// header stays exactly as it always was.
+	if len(a.session.Snapshot().Stashes) > 0 {
+		hideStashes := a.session.HistoryHideStashes()
+		showStashes := !hideStashes
+		if ui.Checkbox(c.Key("history-show-stashes"), &showStashes, "Stashes").
+			Height(22).FontSize(11.5).
+			Label("Show Stashes").
+			Tooltip("Show stashes above the commits they were made on").
+			Changed() {
+			a.chooseHistoryStashes(!showStashes)
+		}
+	}
 }
 
 // chooseHistoryFilters applies the two history filter choices for this
@@ -346,15 +377,30 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 	snap := a.session.Snapshot()
 	head := snap.Status.Head
 
-	graphW := historyGraphWidth(&hv.graphWidth, snap.Graph)
+	// The display rows are the commits plus one row per stash anchored in
+	// the loaded list, derived once per snapshot and choice: with nothing
+	// to insert they are the snapshot's own slices, so a repository
+	// without stashes pays exactly what it always did.
+	rows := deriveHistoryDisplayRows(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+		a.session.HistoryHideStashes(), a.session.HistoryFirstParent())
+
+	graphW := historyGraphWidth(&hv.graphWidth, rows.graph)
 	graphW = min(graphW, historyMaxLanes)
 	graphColW := float32(graphW)*historyLaneWidth + 10
 
 	hv.list.Key = func(row int) any {
-		return snap.Commits[row].Hash
+		dr := rows.row(row)
+		if dr.stash >= 0 {
+			return snap.Stashes[dr.stash].Name
+		}
+		return snap.Commits[dr.commit].Hash
 	}
 	hv.list.Label = func(row int) string {
-		cm := snap.Commits[row]
+		dr := rows.row(row)
+		if dr.stash >= 0 {
+			return historyStashRowLabel(snap.Stashes[dr.stash])
+		}
+		cm := snap.Commits[dr.commit]
 		return "Commit " + cm.Short() + " " + cm.Subject
 	}
 	hv.list.Selected = &hv.listSel
@@ -403,10 +449,15 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 		ui.Themed(c.Key("history-list-theme"), &listTheme).
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
-				list := ui.List(c.Key("history-scroll"), &hv.list, len(snap.Commits)).
+				list := ui.List(c.Key("history-scroll"), &hv.list, rows.count()).
 					Grow(1).FillWidth().MinHeight(0).Label("Commit History").
 					Rows(func(r ui.ListRow) {
-						a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[r.Index], snap.Graph, head, graphColW)
+						dr := rows.row(r.Index)
+						if dr.stash >= 0 {
+							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.stash], rows.graph, graphColW)
+						} else {
+							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Commits[dr.commit], rows.graph, head, graphColW)
+						}
 					})
 				if list.Changed() {
 					// The user chose rows herself: a pending Show in History
@@ -540,13 +591,21 @@ func (a *app) historyLoadMoreRow(c *ui.Context, p palette) {
 // leave a comparison behind; the user-driven narrowing already happened in
 // the list itself, so the writes below are no-ops then.
 func (a *app) selectHistoryCommit(cm git.Commit) {
+	a.selectHistoryEntry(cm, cm.Hash, "")
+}
+
+// selectHistoryEntry is selectHistoryCommit with the selection key and the
+// untracked commit chosen by the caller: a commit keys by its hash, a stash
+// row by its reflog name, and only a stash carries an untracked commit.
+func (a *app) selectHistoryEntry(cm git.Commit, key, stashUntracked string) {
 	hv := &a.historyView
 	hv.sel = cm.Hash
 	cm.Parents = append([]string(nil), cm.Parents...)
 	hv.commit = cm
-	if hv.selection.Len() != 1 || !hv.selection.Has(cm.Hash) {
+	hv.stashUntracked = stashUntracked
+	if hv.selection.Len() != 1 || !hv.selection.Has(key) {
 		hv.selection.Clear()
-		hv.selection.Add(cm.Hash)
+		hv.selection.Add(key)
 	}
 	hv.detailLoading = true
 	// Drop the previous commit's detail, error, file list and file selection
@@ -557,6 +616,7 @@ func (a *app) selectHistoryCommit(cm git.Commit) {
 	hv.files = nil
 	hv.fileSel = -1
 	hv.fileList = ui.ListState{}
+	hv.stashUntrackedFrom = 0
 	hv.diff.Clear(a.session, "history-diff")
 	// The all-files view drops the tree and content of the commit before;
 	// the expansion set and the selected file's path survive inside it.
@@ -571,6 +631,7 @@ func (a *app) selectHistoryCommit(cm git.Commit) {
 func (a *app) startHistoryDetailLoad(cm git.Commit) {
 	hv := &a.historyView
 	hash := cm.Hash
+	untrackedHash := hv.stashUntracked
 	sessionRead(a.session, "history-detail", func(repo *git.Repo) (historyDetailResult, error) {
 		d, err := repo.Detail(cm.Hash)
 		if err != nil {
@@ -580,7 +641,19 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 		if err != nil {
 			return historyDetailResult{}, err
 		}
-		return historyDetailResult{detail: d, files: files}, nil
+		// A stash selected in the list carries its untracked files in the
+		// third parent, a root commit of its own: comparing it against the
+		// empty tree lists them as the additions they are, after the tracked
+		// changes the stash commit itself makes against its base.
+		untrackedFrom := len(files)
+		if untrackedHash != "" {
+			untracked, err := repo.CommitFiles(git.Commit{Hash: untrackedHash})
+			if err != nil {
+				return historyDetailResult{}, err
+			}
+			files = append(files, untracked...)
+		}
+		return historyDetailResult{detail: d, files: files, untrackedFrom: untrackedFrom}, nil
 	}, func(res historyDetailResult, err error) {
 		if hv.sel != hash {
 			return
@@ -592,11 +665,13 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 			hv.detail = git.CommitDetail{}
 			hv.fileSel = -1
 			hv.fileList = ui.ListState{}
+			hv.stashUntrackedFrom = 0
 			hv.diff.Clear(a.session, "history-diff")
 			return
 		}
 		hv.detail = res.detail
 		hv.files = res.files
+		hv.stashUntrackedFrom = res.untrackedFrom
 		hv.detailErr = nil
 		if len(res.files) == 0 {
 			hv.fileSel = -1
@@ -606,8 +681,21 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 		}
 		hv.fileSel = 0
 		hv.fileList = ui.ListState{}
-		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, res.files[0]))
+		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(0), res.files[0]))
 	})
+}
+
+// historyDetailDiffCommit is the commit a file of the detail's list diffs
+// against: the commit itself, or — for the untracked files a stash
+// selection appends after its tracked changes — the stash's untracked
+// commit, whose comparison against the empty tree is the file's addition
+// in full.
+func (a *app) historyDetailDiffCommit(fileIndex int) git.Commit {
+	hv := &a.historyView
+	if hv.stashUntracked != "" && fileIndex >= hv.stashUntrackedFrom {
+		return git.Commit{Hash: hv.stashUntracked}
+	}
+	return hv.commit
 }
 
 // historyDetailPane renders the bottom split: commit metadata plus the list
@@ -753,7 +841,11 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 				ui.Text(c, "No files changed").FontSize(11.5).TextColor(p.faint).SingleLine()
 			})
 		case hv.treeMode:
-			a.historyFileTree(c.Key("history-files"), p)
+			if hv.stashUntracked != "" {
+				a.historyStashFileTree(c.Key("history-files"), p)
+			} else {
+				a.historyFileTree(c.Key("history-files"), p)
+			}
 		default:
 			a.changedFileList(c.Key("history-files"), &hv.fileList, hv.files, p, &hv.fileSel,
 				func(m *ui.Menu, f git.FileChange) {
@@ -761,7 +853,7 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 				},
 				func(i int, f git.FileChange) {
 					if hv.sel != "" {
-						hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, f))
+						hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(i), f))
 					}
 				},
 				historyFileOpenTarget)

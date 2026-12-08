@@ -118,6 +118,10 @@ type RepoSettings struct {
 	// history, as git log --first-parent does; the zero value walks every
 	// parent. It is independent of HistoryCurrentBranch.
 	HistoryFirstParent bool `json:"historyFirstParent,omitempty"`
+	// HistoryHideStashes leaves the stash entries out of the History list;
+	// the zero value shows them above the commits they were made on. It is
+	// independent of HistoryCurrentBranch and HistoryFirstParent.
+	HistoryHideStashes bool `json:"historyHideStashes,omitempty"`
 }
 
 // SidebarSections is the expanded state of one repository sidebar.
