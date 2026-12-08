@@ -148,6 +148,7 @@ var menuBarSpec = []struct {
 		{menuIDSettings, "Settings…", "CmdOrCtrl+,"},
 	}},
 	{menu: "File", items: []menuSpecItem{
+		{menuIDNewTab, "New Tab", "CmdOrCtrl+T"},
 		{menuIDNewRepository, "New Repository…", ""},
 		{menuIDClone, "Clone…", "Shift+CmdOrCtrl+N"},
 		{menuIDAddLocalRepository, "Add Local Repository…", "CmdOrCtrl+O"},

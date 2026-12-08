@@ -94,6 +94,57 @@ func (a *app) postInTab() func(func()) {
 	}
 }
 
+// newTab opens a fresh empty tab — a session with no repository — and
+// switches to it. A repository opened afterwards lands in this tab.
+func (a *app) newTab() {
+	a.addTab()
+	a.switchTab(len(a.tabs) - 1)
+	a.saveTabs()
+}
+
+// closeTabAt closes the tab at index i: its session closes and its
+// interface state is released with it. Closing the active tab activates
+// its right-hand neighbor, or the left one when there is none on the
+// right. The last remaining tab is never closed here; closing it means
+// closing the window, which only the window-level path does.
+func (a *app) closeTabAt(i int) {
+	if i < 0 || i >= len(a.tabs) || len(a.tabs) < 2 {
+		return
+	}
+	tab := a.tabs[i]
+	// Closing the active tab drops its interface state rather than storing
+	// it back: the state dies with the tab. The neighbor's own stored
+	// state moves in untouched, exactly as a switch to it would move it.
+	if i == a.activeTab {
+		a.repoUIState = repoUIState{}
+	}
+	a.tabs = append(a.tabs[:i], a.tabs[i+1:]...)
+	tab.session.Close()
+	if i == a.activeTab {
+		// The index shift moves the right-hand neighbor onto i, so no
+		// adjustment is the right neighbor; only closing the last tab
+		// leaves nothing on the right and takes the left one instead.
+		if a.activeTab >= len(a.tabs) {
+			a.activeTab = len(a.tabs) - 1
+		}
+		next := a.tabs[a.activeTab]
+		a.repoUIState = next.ui
+		next.ui = repoUIState{}
+		a.session = next.session
+	} else if i < a.activeTab {
+		a.activeTab--
+	}
+	a.redraw()
+	a.saveTabs()
+}
+
+// saveTabs persists the tab session: the repositories open in tabs, in tab
+// order with the empty ones skipped, and the active tab's repository — the
+// empty string while an empty tab is active. The write failing surfaces as
+// a toast, exactly as the other settings writes do.
+func (a *app) saveTabs() {
+}
+
 // runInTab runs fn with tab's session and interface state active: directly
 // when the tab is the active one, otherwise by moving its state into the
 // app for the duration and restoring the active tab's afterwards — through

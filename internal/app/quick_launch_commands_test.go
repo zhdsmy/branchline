@@ -36,15 +36,16 @@ var menuBarShapeSpec = []struct {
 		"11|normal|quit||Quit " + mygo.App.Name() + "|Cmd+Q",
 	}},
 	{menu: "File", lines: []string{
-		"0|normal||menu.file.new-repository|New Repository…|",
-		"1|normal||menu.file.clone|Clone…|Shift+CmdOrCtrl+N",
-		"2|normal||menu.file.add-local-repository|Add Local Repository…|CmdOrCtrl+O",
-		"3|normal||menu.file.add-ssh-repository|Add SSH Repository…|",
-		"4|submenu||menu.file.open-recent|Open Recent|",
-		"5|normal||menu.file.scan-repositories|Scan for Repositories…|",
-		"6|normal||menu.file.quick-launch|Quick Launch…|CmdOrCtrl+P",
-		"7|separator||||",
-		"8|normal|close||Close Window|CmdOrCtrl+W",
+		"0|normal||menu.file.new-tab|New Tab|CmdOrCtrl+T",
+		"1|normal||menu.file.new-repository|New Repository…|",
+		"2|normal||menu.file.clone|Clone…|Shift+CmdOrCtrl+N",
+		"3|normal||menu.file.add-local-repository|Add Local Repository…|CmdOrCtrl+O",
+		"4|normal||menu.file.add-ssh-repository|Add SSH Repository…|",
+		"5|submenu||menu.file.open-recent|Open Recent|",
+		"6|normal||menu.file.scan-repositories|Scan for Repositories…|",
+		"7|normal||menu.file.quick-launch|Quick Launch…|CmdOrCtrl+P",
+		"8|separator||||",
+		"9|normal|close||Close Window|CmdOrCtrl+W",
 	}},
 	{menu: "View", lines: []string{
 		"0|normal||menu.view.local-changes|Local Changes|CmdOrCtrl+1",
@@ -149,6 +150,7 @@ func quickLaunchCommandRows(items []command.Item) []command.Item {
 var wantCommandRows = [][3]string{
 	{"cmd:menu.check-for-updates", "Check for Updates…", "App menu"},
 	{"cmd:menu.settings", "Settings…", "App menu"},
+	{"cmd:menu.file.new-tab", "New Tab", "File menu"},
 	{"cmd:menu.file.new-repository", "New Repository…", "File menu"},
 	{"cmd:menu.file.clone", "Clone…", "File menu"},
 	{"cmd:menu.file.add-local-repository", "Add Local Repository…", "File menu"},
@@ -379,7 +381,7 @@ func TestQuickLaunchCommandDisabledStates(t *testing.T) {
 	}
 	// No repository: the File menu's commands, Settings… and Activity are
 	// enabled, History and Fetch… are not.
-	for _, id := range []string{menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories, menuIDSettings, menuIDActivity} {
+	for _, id := range []string{menuIDNewTab, menuIDNewRepository, menuIDClone, menuIDAddLocalRepository, menuIDAddSSHRepository, menuIDScanRepositories, menuIDSettings, menuIDActivity} {
 		if !enabled["cmd:"+id] {
 			t.Errorf("row cmd:%s disabled without a repository", id)
 		}
@@ -802,6 +804,7 @@ func TestQuickLaunchCommandsLoopbackSSH(t *testing.T) {
 var wantCommandShortcuts = map[string]command.Shortcut{
 	menuIDCheckForUpdates:     {},
 	menuIDSettings:            {Mods: ui.Cmd, Key: ui.KeyComma},
+	menuIDNewTab:              {Mods: ui.Cmd, Key: ui.KeyT},
 	menuIDNewRepository:       {},
 	menuIDClone:               {Mods: ui.Shift | ui.Cmd, Key: ui.KeyN},
 	menuIDAddLocalRepository:  {Mods: ui.Cmd, Key: ui.KeyO},

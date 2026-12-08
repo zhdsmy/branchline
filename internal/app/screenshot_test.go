@@ -196,6 +196,7 @@ func screenshotStates() []screenshotState {
 		{name: "history-all-files", setup: setupScreenshotHistoryAllFiles, crop: screenshotCropRegion, region: image.Rect(232, 508, 1000, 628)},
 		{name: "history-stash-rows", setup: setupScreenshotHistoryStashRows, crop: screenshotCropRegion, region: image.Rect(232, 76, 1000, 172)},
 		{name: "line-history", setup: setupScreenshotLineHistory, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 275)},
+		{name: "repo-tabs", setup: setupScreenshotRepoTabs, crop: screenshotCropRegion, region: image.Rect(232, 0, 1200, 74)},
 	}
 }
 

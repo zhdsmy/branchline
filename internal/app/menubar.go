@@ -14,6 +14,7 @@ import (
 const (
 	menuIDCheckForUpdates     = "menu.check-for-updates"
 	menuIDSettings            = "menu.settings"
+	menuIDNewTab              = "menu.file.new-tab"
 	menuIDNewRepository       = "menu.file.new-repository"
 	menuIDClone               = "menu.file.clone"
 	menuIDAddLocalRepository  = "menu.file.add-local-repository"
@@ -143,6 +144,7 @@ func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 			{Role: mygo.RoleQuit},
 		}},
 		{Label: "File", Submenu: []*mygo.MenuItem{
+			cmd(menuIDNewTab),
 			cmd(menuIDNewRepository),
 			cmd(menuIDClone),
 			cmd(menuIDAddLocalRepository),

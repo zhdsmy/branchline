@@ -128,6 +128,9 @@ var appCommands = []appCommand{
 	{ID: menuIDSettings, Title: "Settings…", Accelerator: "CmdOrCtrl+,", Menu: "App", Enable: cmdEnableExempt, Run: func(a *app) {
 		a.openSettings()
 	}},
+	{ID: menuIDNewTab, Title: "New Tab", Accelerator: "CmdOrCtrl+T", Menu: "File", Enable: cmdEnableAlways, Run: func(a *app) {
+		a.newTab()
+	}},
 	{ID: menuIDNewRepository, Title: "New Repository…", Menu: "File", Enable: cmdEnableAlways, Run: func(a *app) {
 		a.showNewRepoDialog()
 	}},

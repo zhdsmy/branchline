@@ -48,6 +48,7 @@ func (a *app) view(c *ui.Context) {
 		ui.Box(c.Key("main")).Grow(1).Background(p.bg).Children(func() {
 			a.pageContent(c)
 			a.topEdgeBar(c)
+			a.tabStrip(c)
 		})
 	})
 
@@ -261,6 +262,9 @@ func (a *app) pageTopInset(c *ui.Context) float32 {
 	top := topBar(c)
 	if runtime.GOOS == "darwin" {
 		top += topEdgePad
+	}
+	if a.tabStripVisible() {
+		top += tabStripHeight
 	}
 	return top
 }
