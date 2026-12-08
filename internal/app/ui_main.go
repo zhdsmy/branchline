@@ -107,6 +107,13 @@ func (a *app) bindShortcuts(c *ui.Context) {
 	c.OnShortcut(ui.Cmd, ui.KeyComma, a.openSettings)
 	c.OnShortcut(ui.Ctrl|ui.Cmd, ui.KeyT, a.openActiveInTerminal)
 	c.OnShortcut(ui.Ctrl|ui.Cmd, ui.KeyO, a.showActiveInFinder)
+	// Tab cycling answers Ctrl+Tab and ⌘⇧] forward, Ctrl+Shift+Tab and ⌘⇧[
+	// backward, exactly as the browsers do. The shifted brackets never
+	// reach the back/forward shortcuts: those bind the unshifted keys.
+	c.OnShortcut(ui.Ctrl, ui.KeyTab, func() { a.cycleTab(1) })
+	c.OnShortcut(ui.Ctrl|ui.Shift, ui.KeyTab, func() { a.cycleTab(-1) })
+	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.cycleTab(1) })
+	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.cycleTab(-1) })
 }
 
 func (a *app) open(r route) {

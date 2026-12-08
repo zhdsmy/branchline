@@ -94,6 +94,17 @@ func (a *app) postInTab() func(func()) {
 	}
 }
 
+// cycleTab activates the tab delta positions from the active one, wrapping
+// around the strip's ends. With a single tab there is nowhere to go.
+func (a *app) cycleTab(delta int) {
+	n := len(a.tabs)
+	if n < 2 {
+		return
+	}
+	a.switchTab((a.activeTab + delta%n + n) % n)
+	a.saveTabs()
+}
+
 // newTab opens a fresh empty tab — a session with no repository — and
 // switches to it. A repository opened afterwards lands in this tab.
 func (a *app) newTab() {

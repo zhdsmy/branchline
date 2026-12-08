@@ -447,9 +447,12 @@ func (a *app) addAndOpenRepo(meta store.Repo) {
 	a.openRepo(meta)
 }
 
-// removeRepo drops r from the repository list without touching any file. The
-// active repository falling out of the list opens the first remaining one, or
-// closes the session when the list runs empty.
+// removeRepo drops r from the repository list without touching any file.
+// Tabs holding the removed repository close with it — the removal itself
+// was already confirmed, so neither the commit draft nor anything else asks
+// again. Only when the single remaining tab held it does the active
+// repository falling out of the list open the first remaining one, or close
+// the session when the list runs empty, exactly as before.
 func (a *app) removeRepo(st *reposUIState, r store.Repo) {
 	if a.store == nil {
 		return
@@ -459,7 +462,29 @@ func (a *app) removeRepo(st *reposUIState, r store.Repo) {
 		st.removeErr = fmt.Sprintf("Cannot remove %s from the list: %s\n\nNothing was deleted; %s stays in the list.", r.Name, err.Error(), r.Name)
 		return
 	}
-	if !wasActive {
+	// Closing shifts indexes as it goes, so walk the tabs by identity: the
+	// holders found before any close. A repository never occupies two tabs,
+	// but the loop tolerates the corruption instead of half-removing it.
+	var holders []*repoTab
+	for _, tab := range a.tabs {
+		if tab.session.HasRepo() && tab.session.Meta().ID == r.ID {
+			holders = append(holders, tab)
+		}
+	}
+	closed := false
+	for _, holder := range holders {
+		if len(a.tabs) < 2 {
+			break // the last tab is never closed here; the fallback below owns it
+		}
+		for i, tab := range a.tabs {
+			if tab == holder {
+				a.closeTabAt(i)
+				closed = true
+				break
+			}
+		}
+	}
+	if closed || !wasActive {
 		return
 	}
 	if rest := a.store.Repos(); len(rest) > 0 {
