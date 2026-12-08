@@ -130,6 +130,9 @@ type historyState struct {
 	// lists simply does nothing.
 	collapsedMerges  map[string]bool
 	mergeCollapseRev uint64
+	// mergeLabels caches the Collapse/Expand accessibility labels per merge
+	// hash on first paint so steady frames allocate no label strings per row.
+	mergeLabels map[string]historyMergeButtonLabels
 
 	// treeMode groups the changed files in folders; it is the repository's
 	// saved choice, read when the repository opens, independently of the
@@ -511,7 +514,7 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.stash], rows.graph, graphColW)
 						} else {
 							cm := snap.Commits[dr.commit]
-							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), cm, rows.graph, head, graphColW, firstParent, rows.hiddenCounts[cm.Hash])
+							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), cm, rows.graph, head, graphColW, firstParent, rows.hiddenLabels[cm.Hash])
 						}
 					})
 				if list.Changed() {
@@ -572,7 +575,7 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 // for an emphasized row in an active window, the faded gray of an inactive
 // one, the theme's SurfacePressed for a chosen but unemphasized row, and
 // the page background otherwise.
-func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32, firstParent bool, hiddenN int) {
+func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphasized bool, cm git.Commit, graph []git.GraphRow, head string, graphColW float32, firstParent bool, hiddenLabel string) {
 	metaColor := p.muted
 	rowBg, halo := p.bg, ui.Transparent
 	if emphasized {
@@ -613,7 +616,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 			// whose walk is already the truncated one. Plain rows draw
 			// nothing here and do not narrow.
 			if len(cm.Parents) > 1 && !firstParent {
-				a.historyMergeButton(c, p, cm, hiddenN)
+				a.historyMergeButton(c, p, emphasized, cm, hiddenLabel)
 			}
 
 			weight := 400

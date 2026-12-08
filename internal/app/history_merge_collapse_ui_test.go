@@ -508,3 +508,116 @@ func TestHistoryMergeCollapseCompareLocalExpandsAll(t *testing.T) {
 		t.Fatalf("cursor = %d, want the revealed row of side one", hv.listSel)
 	}
 }
+
+// Collapsing a merge while a stash anchored on one of its hidden commits is
+// selected prunes the stash key out of the selection, moves the cursor onto
+// the merge row and falls back to selecting the merge; a selected stash
+// anchored on a visible mainline commit stays selected across the collapse.
+func TestHistoryMergeCollapsePrunesHiddenStashSelection(t *testing.T) {
+	t.Run("stash on hidden commit falls back to merge", func(t *testing.T) {
+		repo := newGitRepo(t, "mgc-stash-hidden")
+		repo.CommitFile("base.txt", "base\n", "base work")
+		repo.Git("checkout", "-q", "-b", "feature")
+		repo.CommitFile("side1.txt", "one\n", "side one")
+		repo.WriteFile("side1.txt", "one\nwip on side\n")
+		repo.Git("stash", "push", "-m", "side wip")
+		repo.CommitFile("side2.txt", "two\n", "side two")
+		repo.Git("checkout", "-q", "main")
+		repo.CommitFile("main1.txt", "main\n", "main one")
+		repo.Git("merge", "--no-edit", "feature")
+		merge := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+		h := newTestApp(t)
+		openMergeCollapseHistory(t, h, repo)
+
+		snap := h.app.session.Snapshot()
+		if len(snap.Stashes) != 1 {
+			t.Fatalf("setup: stashes = %d, want 1", len(snap.Stashes))
+		}
+		stash := snap.Stashes[0]
+		stashLabel := historyStashRowLabel(stash)
+		if err := h.ui.Click(stashLabel); err != nil {
+			t.Fatalf("click stash row %q: %v\ntexts=%q", stashLabel, err, h.ui.Texts())
+		}
+		h.drain()
+		hv := &h.app.historyView
+		if hv.selection.Len() != 1 || !hv.selection.Has(stash.Name) || hv.sel != stash.Hash {
+			t.Fatalf("setup: selection=%v sel=%q, want %q / %q", selectionKeys(&hv.selection), hv.sel, stash.Name, stash.Hash)
+		}
+
+		if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+			t.Fatalf("collapse click: %v", err)
+		}
+		h.ui.Frame()
+		h.drain()
+
+		assertSideRowsGone(t, h)
+		if h.ui.HasText(stashLabel) {
+			t.Fatalf("hidden stash row %q still visible; texts=%q", stashLabel, h.ui.Texts())
+		}
+		if hv.selection.Has(stash.Name) {
+			t.Fatalf("hidden stash key %q survived in selection: %v", stash.Name, selectionKeys(&hv.selection))
+		}
+		if hv.listSel != 0 {
+			t.Fatalf("cursor = %d, want merge row 0 after its stash row hid", hv.listSel)
+		}
+		if hv.selection.Len() != 1 || !hv.selection.Has(merge) {
+			t.Fatalf("selection = %v, want merge %q chosen once the stash pruned", selectionKeys(&hv.selection), merge)
+		}
+		if hv.sel != merge || hv.mode != historySingleCommit {
+			t.Fatalf("detail sel=%q mode=%d, want merge %q in historySingleCommit", hv.sel, hv.mode, merge)
+		}
+		if row, ok := h.ui.AccessByRole(ui.RoleListItem, commitRowLabel(merge, mergeCollapseMergeSubject)); !ok || !row.Selected {
+			t.Fatalf("merge row access = %+v (found=%v), want Selected=true", row, ok)
+		}
+	})
+
+	t.Run("stash on visible commit stays selected", func(t *testing.T) {
+		repo := newGitRepo(t, "mgc-stash-visible")
+		repo.CommitFile("base.txt", "base\n", "base work")
+		repo.Git("checkout", "-q", "-b", "feature")
+		repo.CommitFile("side1.txt", "one\n", "side one")
+		repo.CommitFile("side2.txt", "two\n", "side two")
+		repo.Git("checkout", "-q", "main")
+		repo.CommitFile("main1.txt", "main\n", "main one")
+		repo.WriteFile("main1.txt", "main\nwip on main\n")
+		repo.Git("stash", "push", "-m", "main wip")
+		repo.Git("merge", "--no-edit", "feature")
+		merge := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
+
+		h := newTestApp(t)
+		openMergeCollapseHistory(t, h, repo)
+
+		snap := h.app.session.Snapshot()
+		if len(snap.Stashes) != 1 {
+			t.Fatalf("setup: stashes = %d, want 1", len(snap.Stashes))
+		}
+		stash := snap.Stashes[0]
+		stashLabel := historyStashRowLabel(stash)
+		if err := h.ui.Click(stashLabel); err != nil {
+			t.Fatalf("click stash row %q: %v\ntexts=%q", stashLabel, err, h.ui.Texts())
+		}
+		h.drain()
+		hv := &h.app.historyView
+		if hv.selection.Len() != 1 || !hv.selection.Has(stash.Name) || hv.sel != stash.Hash {
+			t.Fatalf("setup: selection=%v sel=%q, want %q / %q", selectionKeys(&hv.selection), hv.sel, stash.Name, stash.Hash)
+		}
+
+		if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+			t.Fatalf("collapse click: %v", err)
+		}
+		h.ui.Frame()
+		h.drain()
+
+		assertSideRowsGone(t, h)
+		if hv.selection.Len() != 1 || !hv.selection.Has(stash.Name) {
+			t.Fatalf("selection = %v, want visible stash %q preserved", selectionKeys(&hv.selection), stash.Name)
+		}
+		if hv.sel != stash.Hash || hv.mode != historySingleCommit {
+			t.Fatalf("detail sel=%q mode=%d, want stash %q in historySingleCommit", hv.sel, hv.mode, stash.Hash)
+		}
+		if row, ok := h.ui.AccessByRole(ui.RoleListItem, stashLabel); !ok || !row.Selected {
+			t.Fatalf("visible stash row access = %+v (found=%v), want Selected=true", row, ok)
+		}
+	})
+}

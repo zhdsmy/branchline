@@ -19,6 +19,7 @@ func setupScreenshotHistoryMergeCollapsed(t *testing.T) *testHarness {
 	h := newSnapshotApp(t)
 	openHistoryPage(t, h, r.StoreRepo())
 	mustSnapshotClick(t, h, collapseMergeButtonLabel(merge))
+	h.ui.Move(0, 0)
 	h.ui.Frame()
 	h.drain()
 	if !h.ui.HasText("+2") {

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strconv"
+
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
@@ -34,6 +36,9 @@ type historyRowsResult struct {
 	// hiddenCounts counts, per collapsed merge hash, the loaded commits
 	// reachable from its second and later parents that are now hidden.
 	hiddenCounts map[string]int
+	// hiddenLabels caches the formatted "+N" text per collapsed merge with
+	// at least one hidden commit so frames never format counts per row.
+	hiddenLabels map[string]string
 }
 
 // count is the number of display rows.
@@ -218,24 +223,26 @@ func mergeHistoryStashRows(commits []git.Commit, graph []git.GraphRow, stashes [
 func mergeHistoryCollapsedRows(commits []git.Commit, stashes []git.Stash, hide bool, collapsed map[string]bool) historyRowsResult {
 	hidden := hiddenHistoryCommits(commits, collapsed)
 	res := buildHistoryMergedRows(commits, nil, stashes, hide, false, hidden, collapsed)
-	res.hiddenCounts = mergeHiddenCounts(commits, hidden, collapsed)
+	res.hiddenCounts, res.hiddenLabels = mergeHiddenCounts(commits, hidden, collapsed)
 	return res
 }
 
 // mergeHiddenCounts counts, per collapsed merge of the loaded list, the
 // loaded commits reachable from its second and later parents that the
-// collapse hides: the "+N" of its row's collapse button. The count walks
+// collapse hides: the "+N" of its row's collapse button, along with the
+// cached "+N" display string when the count is positive. The count walks
 // the full parent graph — the collapse itself does not limit it — because
 // it answers what collapsing took away, not what the visible walk keeps.
-func mergeHiddenCounts(commits []git.Commit, hidden map[string]bool, collapsed map[string]bool) map[string]int {
+func mergeHiddenCounts(commits []git.Commit, hidden map[string]bool, collapsed map[string]bool) (map[string]int, map[string]string) {
 	if len(hidden) == 0 {
-		return nil
+		return nil, nil
 	}
 	index := make(map[string]int, len(commits))
 	for i, cm := range commits {
 		index[cm.Hash] = i
 	}
 	var counts map[string]int
+	var labels map[string]string
 	for _, cm := range commits {
 		if !collapsed[cm.Hash] || len(cm.Parents) < 2 {
 			continue
@@ -268,8 +275,14 @@ func mergeHiddenCounts(commits []git.Commit, hidden map[string]bool, collapsed m
 			counts = make(map[string]int)
 		}
 		counts[cm.Hash] = n
+		if n > 0 {
+			if labels == nil {
+				labels = make(map[string]string)
+			}
+			labels[cm.Hash] = "+" + strconv.Itoa(n)
+		}
 	}
-	return counts
+	return counts, labels
 }
 
 // buildHistoryMergedRows builds the display rows of the commits plus one
@@ -357,7 +370,7 @@ func buildHistoryMergedRows(commits []git.Commit, graph []git.GraphRow, stashes 
 // list.
 func collapseGraphCommit(cm git.Commit, collapsed map[string]bool) git.Commit {
 	if len(cm.Parents) > 1 && collapsed[cm.Hash] {
-		cm.Parents = cm.Parents[:1]
+		cm.Parents = cm.Parents[:1:1]
 	}
 	return cm
 }

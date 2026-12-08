@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
@@ -508,4 +509,91 @@ func TestHistoryMergeCollapseCache(t *testing.T) {
 	if fifth.rows != nil {
 		t.Fatal("rows built for the empty set at yet another revision")
 	}
+}
+
+// Collapsing a merge never mutates the snapshot's commit slice, any commit's
+// Parents slice or backing array, or the snapshot's Graph rows and Segments.
+func TestHistoryMergeCollapseSnapshotUnchanged(t *testing.T) {
+	cloneCommits := func(src []git.Commit) []git.Commit {
+		out := make([]git.Commit, len(src))
+		for i, cm := range src {
+			if cm.Parents != nil {
+				p := make([]string, len(cm.Parents))
+				copy(p, cm.Parents)
+				cm.Parents = p
+			}
+			if cm.Refs != nil {
+				r := make([]git.Ref, len(cm.Refs))
+				copy(r, cm.Refs)
+				cm.Refs = r
+			}
+			out[i] = cm
+		}
+		return out
+	}
+	cloneGraph := func(src []git.GraphRow) []git.GraphRow {
+		out := make([]git.GraphRow, len(src))
+		for i, gr := range src {
+			if gr.Segments != nil {
+				s := make([]git.Segment, len(gr.Segments))
+				copy(s, gr.Segments)
+				gr.Segments = s
+			}
+			out[i] = gr
+		}
+		return out
+	}
+
+	t.Run("derivation", func(t *testing.T) {
+		commits := collapseBasicCommits()
+		graph := git.Graph(commits)
+		wantCommits := cloneCommits(commits)
+		wantGraph := cloneGraph(graph)
+
+		mg := commits[0]
+		var c historyRowsCache
+		res := deriveHistoryRowsCollapsed(&c, commits, graph, nil, false, false, collapseSet(mg.Hash), 1)
+		if res.count() >= len(commits) {
+			t.Fatalf("collapsed row count = %d, want fewer than %d", res.count(), len(commits))
+		}
+		if !reflect.DeepEqual(commits, wantCommits) {
+			t.Fatalf("input commits mutated by collapse derivation:\ngot  %+v\nwant %+v", commits, wantCommits)
+		}
+		if !reflect.DeepEqual(graph, wantGraph) {
+			t.Fatalf("input graph mutated by collapse derivation:\ngot  %+v\nwant %+v", graph, wantGraph)
+		}
+		if got := commits[0].Parents[:cap(commits[0].Parents)]; !reflect.DeepEqual(got, wantCommits[0].Parents) {
+			t.Fatalf("merge parent backing array = %v, want %v", got, wantCommits[0].Parents)
+		}
+	})
+
+	t.Run("real UI snapshot", func(t *testing.T) {
+		repo, merge, _, _ := mergeCollapseUIRepo(t, "mgc-snap-immutable")
+		h := newTestApp(t)
+		openMergeCollapseHistory(t, h, repo)
+
+		snapBefore := h.app.session.Snapshot()
+		wantCommits := cloneCommits(snapBefore.Commits)
+		wantGraph := cloneGraph(snapBefore.Graph)
+
+		if err := h.ui.Click(collapseMergeButtonLabel(merge)); err != nil {
+			t.Fatalf("collapse click: %v", err)
+		}
+		h.ui.Frame()
+		h.drain()
+		assertSideRowsGone(t, h)
+
+		snapAfter := h.app.session.Snapshot()
+		if !reflect.DeepEqual(snapAfter.Commits, wantCommits) {
+			t.Fatalf("session snapshot Commits mutated after collapse:\ngot  %+v\nwant %+v", snapAfter.Commits, wantCommits)
+		}
+		if !reflect.DeepEqual(snapAfter.Graph, wantGraph) {
+			t.Fatalf("session snapshot Graph mutated after collapse:\ngot  %+v\nwant %+v", snapAfter.Graph, wantGraph)
+		}
+		for i, cm := range snapAfter.Commits {
+			if len(cm.Parents) != len(wantCommits[i].Parents) || !reflect.DeepEqual(cm.Parents, wantCommits[i].Parents) {
+				t.Fatalf("snapshot commit %d parents = %v, want %v", i, cm.Parents, wantCommits[i].Parents)
+			}
+		}
+	})
 }
