@@ -46,23 +46,11 @@ func (a *app) remoteBranchHistoryMenuItem(m *ui.Menu, rb git.Branch) {
 }
 
 // showOnlyBranchInHistory applies the single-branch filter for this
-// opening, writes it to the repository's settings, and switches to the
-// History page. The session reloads only when the reference changes, so
-// choosing the entry of the branch the history already shows just navigates.
-// A failed write surfaces as the settings toast while the opening keeps the
-// choice, exactly as the drop-down's choices do.
+// opening, writes it to the repository's settings through the shared
+// filter writer, and switches to the History page. The session reloads only
+// when the reference changes, so choosing the entry of the branch the
+// history already shows just navigates.
 func (a *app) showOnlyBranchInHistory(ref string) {
-	a.session.SetHistoryBranch(ref)
-	if a.store != nil {
-		if id := a.session.Meta().ID; id != "" {
-			if meta, ok := a.store.Get(id); ok {
-				local := meta.Local
-				local.HistoryBranch = ref
-				if err := a.store.UpdateLocal(id, local); err != nil {
-					a.toast = "Cannot save settings: " + err.Error()
-				}
-			}
-		}
-	}
+	a.chooseHistoryFilters(a.session.HistoryCurrentBranch(), a.session.HistoryFirstParent(), ref)
 	a.open(route{page: pageHistory})
 }

@@ -706,39 +706,27 @@ func (s *repoSession) HistoryCurrentBranch() bool { return s.historyCurrentBranc
 // parent of a merge, as git log --first-parent does.
 func (s *repoSession) HistoryFirstParent() bool { return s.historyFirstParent }
 
-// SetHistoryFilters records the two history filters and reloads the snapshot
-// when either changes, so the log is walked again with the new choice; a call
-// changing nothing is a no-op. The session's own meta copy mirrors the choice
-// because the settings a view reads from it must never contradict what the
-// session shows, even before or instead of the store write the caller makes.
-func (s *repoSession) SetHistoryFilters(currentBranch, firstParent bool) {
-	if s.historyCurrentBranch == currentBranch && s.historyFirstParent == firstParent {
-		return
-	}
-	s.historyCurrentBranch = currentBranch
-	s.historyFirstParent = firstParent
-	s.meta.Local.HistoryCurrentBranch = currentBranch
-	s.meta.Local.HistoryFirstParent = firstParent
-	s.Reload()
-}
-
 // HistoryBranch reports the full reference of the single branch the history
 // is limited to — refs/heads/feat or refs/remotes/origin/feat — or "" when
 // no single-branch filter is set.
 func (s *repoSession) HistoryBranch() string { return s.historyBranch }
 
-// SetHistoryBranch records the single-branch filter for this opening and
-// reloads the snapshot when the reference changes, so the log is walked
-// again from the new branch; a call with the reference already set is a
-// no-op. The session's own meta copy mirrors the choice as SetHistoryFilters
-// mirrors the two filters: the settings a view reads from it must never
-// contradict what the session shows.
-func (s *repoSession) SetHistoryBranch(ref string) {
-	if s.historyBranch == ref {
+// SetHistoryScope records the history branch scope, first-parent filter, and
+// single-branch filter together and reloads the snapshot at most once when
+// any of the three changes; a call changing nothing is a no-op. The session's
+// own meta copy mirrors all three choices because the settings a view reads
+// from it must never contradict what the session shows, even before or
+// instead of the store write the caller makes.
+func (s *repoSession) SetHistoryScope(currentBranch, firstParent bool, branch string) {
+	if s.historyCurrentBranch == currentBranch && s.historyFirstParent == firstParent && s.historyBranch == branch {
 		return
 	}
-	s.historyBranch = ref
-	s.meta.Local.HistoryBranch = ref
+	s.historyCurrentBranch = currentBranch
+	s.historyFirstParent = firstParent
+	s.historyBranch = branch
+	s.meta.Local.HistoryCurrentBranch = currentBranch
+	s.meta.Local.HistoryFirstParent = firstParent
+	s.meta.Local.HistoryBranch = branch
 	s.Reload()
 }
 
@@ -750,7 +738,7 @@ func (s *repoSession) HistoryHideStashes() bool { return s.historyHideStashes }
 // The choice changes only which rows the History list draws — the snapshot,
 // the log walk and the pagination never depend on it — so nothing reloads:
 // the display rows are derived again from the snapshot already in memory.
-// The session's own meta copy mirrors the choice as SetHistoryFilters does.
+// The session's own meta copy mirrors the choice as SetHistoryScope does.
 func (s *repoSession) SetHistoryHideStashes(hide bool) {
 	if s.historyHideStashes == hide {
 		return
@@ -943,7 +931,7 @@ func (s *repoSession) DiffTabWidth() int {
 }
 
 // setMetaTabWidth records the repository's own tab width in the session's
-// meta copy, mirroring the store write the caller made, as SetHistoryFilters
+// meta copy, mirroring the store write the caller made, as SetHistoryScope
 // mirrors the history filters: the width a view reads from the session must
 // never contradict what was just saved.
 func (s *repoSession) setMetaTabWidth(width int) {

@@ -60,8 +60,9 @@ func TestLogIgnoreMissing(t *testing.T) {
 }
 
 // IgnoreMissing composes with the caller-chosen revision options: the
-// first-parent walk of a missing revision is empty too, and no retry or
-// fallback re-adds HEAD.
+// first-parent walk of a missing revision is empty too, no retry or
+// fallback re-adds HEAD, and a leading-dash revision still lands behind
+// --end-of-options rather than acting as an option like --all.
 func TestLogIgnoreMissingFirstParent(t *testing.T) {
 	dir := testRepo(t)
 	r := New(&LocalExecutor{Dir: dir})
@@ -72,5 +73,13 @@ func TestLogIgnoreMissingFirstParent(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("first-parent log of a missing revision = %d commits, want 0", len(got))
+	}
+
+	dash, err := r.Log(LogOptions{Revs: []string{"--all"}, IgnoreMissing: true})
+	if err != nil {
+		t.Fatalf("dash-prefixed revision with IgnoreMissing failed: %v", err)
+	}
+	if len(dash) != 0 {
+		t.Fatalf("dash-prefixed revision with IgnoreMissing walked %d commits, want 0", len(dash))
 	}
 }

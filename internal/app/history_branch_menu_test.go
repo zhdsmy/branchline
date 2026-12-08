@@ -34,10 +34,22 @@ func TestHistoryBranchMenuLocalEntry(t *testing.T) {
 	repo := historyBranchMenuFixture(t, "hbmenu-local")
 
 	h := newTestApp(t)
-	h.openRepo(repo.StoreRepo())
+	saved := h.openRepo(repo.StoreRepo())
 	h.drain()
 	if h.app.route.page == pageHistory {
 		t.Fatal("setup: the repository opened on the History page, the navigation assertion would prove nothing")
+	}
+	// Seed unrelated repository settings so the test confirms the branch
+	// filter save leaves them intact.
+	seedMeta, ok := h.store.Get(saved.ID)
+	if !ok {
+		t.Fatal("setup: repository missing from the store")
+	}
+	seedLocal := seedMeta.Local
+	seedLocal.TabWidth = 8
+	seedLocal.HistoryHideStashes = true
+	if err := h.store.UpdateLocal(saved.ID, seedLocal); err != nil {
+		t.Fatalf("setup: seed unrelated repo settings: %v", err)
 	}
 
 	if err := h.ui.RightClick("feature"); err != nil {
@@ -75,6 +87,9 @@ func TestHistoryBranchMenuLocalEntry(t *testing.T) {
 	}
 	if meta.Local.HistoryBranch != "refs/heads/feature" {
 		t.Fatalf("stored branch filter = %q, want refs/heads/feature", meta.Local.HistoryBranch)
+	}
+	if meta.Local.TabWidth != 8 || !meta.Local.HistoryHideStashes {
+		t.Fatalf("unrelated repo settings were lost: %+v", meta.Local)
 	}
 
 	// A new app instance over the same store file reopens filtered.
@@ -145,8 +160,13 @@ func TestHistoryBranchMenuReentryNoReload(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
+	mustClick(t, h, "Changes")
+	h.ui.Frame()
+	if h.app.route.page == pageHistory {
+		t.Fatal("setup: still on History after clicking Changes")
+	}
 	rec := installHistoryLogRecorder(t, h)
 	before := countHistoryLogs(rec)
 
@@ -263,6 +283,7 @@ func TestHistoryBranchMenuLongNameHeaderBounds(t *testing.T) {
 		t.Fatal("setup: Show Stashes missing from the unfiltered header")
 	}
 
+	rec := installHistoryLogRecorder(t, h)
 	if err := h.ui.RightClick(long); err != nil {
 		t.Fatalf("right-click %q: %v\ntexts=%q", long, err, h.ui.Texts())
 	}
@@ -271,6 +292,21 @@ func TestHistoryBranchMenuLongNameHeaderBounds(t *testing.T) {
 		t.Fatalf("choose Show Only in History: %v; menu=%q", err, h.ui.Menu())
 	}
 	h.drain()
+
+	wantRef := "refs/heads/" + long
+	if got := h.app.session.HistoryBranch(); got != wantRef {
+		t.Fatalf("session branch filter = %q, want %q", got, wantRef)
+	}
+	if args := lastHistoryLogArgs(t, rec); !slices.Contains(args, wantRef) {
+		t.Fatalf("log args %q miss slash-containing branch ref %q", args, wantRef)
+	}
+	meta, ok := h.store.Get(h.app.session.Meta().ID)
+	if !ok {
+		t.Fatal("repository missing from the store")
+	}
+	if meta.Local.HistoryBranch != wantRef {
+		t.Fatalf("stored branch filter = %q, want %q", meta.Local.HistoryBranch, wantRef)
+	}
 
 	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "History Branches")
 	if !ok {

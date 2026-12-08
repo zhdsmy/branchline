@@ -341,38 +341,20 @@ func (a *app) historyFilterControls(c *ui.Context, p palette) {
 }
 
 // chooseHistoryFilters applies the history filter choices for this opening
-// — the session reloads the history with them — and writes them to the
-// repository's settings, preserving every other setting, as
-// toggleChangesTree does for its file list. A failed write surfaces as the
-// settings toast while the opening keeps the user's choice. branch is the
-// single-branch filter's target full reference, "" to clear it; the callers
-// choosing a scope clear it while the First Parent check box passes the
-// current one through, keeping the branch filter. The three session fields
-// move together and the history reloads at most once — even when clearing
-// the branch filter and changing a scope at the same time — because the
-// walk restarts exactly once per user choice.
+// through the session's atomic scope setter — reloading the history at most
+// once even when clearing the branch filter and changing a scope together —
+// and writes them to the repository's settings, preserving every other
+// setting, as toggleChangesTree does for its file list. A failed write
+// surfaces as the settings toast while the opening keeps the user's choice.
+// branch is the single-branch filter's target full reference, "" to clear
+// it; callers choosing a scope clear it while the First Parent check box
+// passes the current one through, keeping the branch filter.
 func (a *app) chooseHistoryFilters(currentBranch, firstParent bool, branch string) {
-	s := a.session
-	changed := false
-	if s.HistoryBranch() != branch {
-		s.historyBranch = branch
-		s.meta.Local.HistoryBranch = branch
-		changed = true
-	}
-	if s.HistoryCurrentBranch() != currentBranch || s.HistoryFirstParent() != firstParent {
-		s.historyCurrentBranch = currentBranch
-		s.historyFirstParent = firstParent
-		s.meta.Local.HistoryCurrentBranch = currentBranch
-		s.meta.Local.HistoryFirstParent = firstParent
-		changed = true
-	}
-	if changed {
-		s.Reload()
-	}
+	a.session.SetHistoryScope(currentBranch, firstParent, branch)
 	if a.store == nil {
 		return
 	}
-	id := s.Meta().ID
+	id := a.session.Meta().ID
 	if id == "" {
 		return
 	}

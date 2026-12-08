@@ -68,7 +68,7 @@ func TestHistoryBranchSessionReloadOnce(t *testing.T) {
 	rec := installHistoryLogRecorder(t, h)
 	before := countHistoryLogs(rec)
 
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
 
 	after := countHistoryLogs(rec)
@@ -101,7 +101,7 @@ func TestHistoryBranchSessionReloadOnce(t *testing.T) {
 
 	// The same reference again is a no-op: no reload at all.
 	before = countHistoryLogs(rec)
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
 	if got := countHistoryLogs(rec); got != before {
 		t.Fatalf("re-setting the same branch ran %d more git log commands, want 0", got-before)
@@ -158,7 +158,9 @@ func TestHistoryBranchPickBackReloadsOnce(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	// Start with Current Branch on alongside the single-branch filter so
+	// picking All Branches clears both fields together in one reload.
+	h.app.session.SetHistoryScope(true, false, "refs/heads/feature")
 	h.drain()
 	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "History Branches"); !ok || sel.Value != "feature" {
 		t.Fatalf("setup: branch select access = %+v (found=%v), want value feature", sel, ok)
@@ -186,12 +188,13 @@ func TestHistoryBranchPickBackReloadsOnce(t *testing.T) {
 	if !ok {
 		t.Fatal("repository missing from the store")
 	}
-	if meta.Local.HistoryBranch != "" {
-		t.Fatalf("stored branch filter after All Branches = %q, want cleared", meta.Local.HistoryBranch)
+	if meta.Local.HistoryBranch != "" || meta.Local.HistoryCurrentBranch {
+		t.Fatalf("stored filters after All Branches = %+v, want branch and current cleared", meta.Local)
 	}
 
-	// Filter again, then pick Current Branch: one reload, walking HEAD.
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	// Filter again with Current Branch off, then pick Current Branch: one
+	// reload, walking HEAD.
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
 	before = countHistoryLogs(rec)
 	driveHistoryBranchSelectTo(t, h, 2, 1)
@@ -237,7 +240,7 @@ func TestHistoryBranchFirstParentComposes(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
 	rec := installHistoryLogRecorder(t, h)
 	before := countHistoryLogs(rec)
@@ -275,7 +278,7 @@ func TestHistoryBranchMissingEmptyState(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	h.app.session.SetHistoryBranch("refs/heads/feature")
+	h.app.session.SetHistoryScope(false, false, "refs/heads/feature")
 	h.drain()
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("setup: filtered load failed: %v", err)
@@ -315,11 +318,38 @@ func TestHistoryBranchMissingEmptyState(t *testing.T) {
 		t.Fatalf("the way back is missing; texts=%q", h.ui.Texts())
 	}
 
-	// Show All Branches clears the filter and keeps First Parent.
+	// Reopening the repository while the filtered branch is gone lands on
+	// the same named empty state — never a load error, never falling back
+	// to HEAD.
+	h2 := newTestAppAtStore(t, h.store.Path())
+	openHistoryPage(t, h2, repo.StoreRepo())
+	if err := h2.app.session.LoadErr(); err != nil {
+		t.Fatalf("reopened load of the missing branch filter failed: %v", err)
+	}
+	if len(h2.app.session.Snapshot().Commits) != 0 {
+		t.Fatalf("reopened missing branch filter = %d commits (%q), want 0",
+			len(h2.app.session.Snapshot().Commits), historySubjects(h2))
+	}
+	if h2.ui.HasText("main work") {
+		t.Fatalf("reopened missing branch fell back to HEAD; texts=%q", h2.ui.Texts())
+	}
+	if !h2.ui.HasText("No commits on 'feature'") {
+		t.Fatalf("reopened missing branch lacks the empty state title; texts=%q", h2.ui.Texts())
+	}
+	if !h2.ui.HasText("The branch no longer exists or has no commits.") {
+		t.Fatalf("reopened missing branch lacks the empty state explanation; texts=%q", h2.ui.Texts())
+	}
+
+	// Show All Branches clears the filter in one reload and keeps First Parent.
+	rec := installHistoryLogRecorder(t, h)
+	before := countHistoryLogs(rec)
 	if err := h.ui.Click("Show All Branches"); err != nil {
 		t.Fatalf("click Show All Branches: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
+	if got := countHistoryLogs(rec) - before; got != 1 {
+		t.Fatalf("clicking Show All Branches ran %d git log commands, want exactly one reload", got)
+	}
 	if got := h.app.session.HistoryBranch(); got != "" {
 		t.Fatalf("branch filter after Show All Branches = %q, want cleared", got)
 	}
