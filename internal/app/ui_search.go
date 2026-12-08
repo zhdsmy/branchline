@@ -854,7 +854,7 @@ func (a *app) applyPendingHistoryReveal(snap repository.Snapshot) {
 	}
 	if (!snap.More || st.pendingRevealSteps >= st.revealMaxSteps) && !a.session.Loading() && !a.session.Busy() {
 		st.pendingRevealHash = ""
-		if a.session.HistoryCurrentBranch() || a.session.HistoryFirstParent() {
+		if a.session.HistoryCurrentBranch() || a.session.HistoryFirstParent() || a.session.HistoryBranch() != "" {
 			// A filter that keeps the commit out of the walk is the one
 			// cause the user can undo, so the toast says so.
 			a.toast = "Could not find the commit in the filtered history."
