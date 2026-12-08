@@ -94,7 +94,7 @@ func (st *sshHostsState) cancelResolve() {
 }
 
 func (a *app) sshHostsUI() *sshHostsState {
-	return featureState(a, func() *sshHostsState {
+	return appFeatureState(a, func() *sshHostsState {
 		return &sshHostsState{
 			open:    map[sshBrowseTarget]bool{},
 			res:     map[string]sshconfig.Host{},
@@ -450,7 +450,7 @@ type sshBrowseState struct {
 }
 
 func (a *app) sshBrowseUI() *sshBrowseState {
-	return featureState(a, func() *sshBrowseState {
+	return appFeatureState(a, func() *sshBrowseState {
 		return &sshBrowseState{highlight: -1}
 	})
 }

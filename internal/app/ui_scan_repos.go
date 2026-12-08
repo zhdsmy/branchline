@@ -125,7 +125,7 @@ type scanReposUIState struct {
 }
 
 func (a *app) scanReposUI() *scanReposUIState {
-	return featureState(a, func() *scanReposUIState { return &scanReposUIState{} })
+	return appFeatureState(a, func() *scanReposUIState { return &scanReposUIState{} })
 }
 
 // scanReposShowDialog opens the Scan for Repositories dialog with a fresh

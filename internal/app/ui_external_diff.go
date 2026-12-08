@@ -32,7 +32,7 @@ type externalDiffState struct {
 // run performs: it posts onto the UI thread before it spawns, so the sweep's
 // worker reads the state the same thread owns instead of racing it.
 func externalDiffUI(a *app) *externalDiffState {
-	return featureState(a, func() *externalDiffState {
+	return appFeatureState(a, func() *externalDiffState {
 		st := &externalDiffState{}
 		a.post(func() {
 			parent := st.snapshotParent

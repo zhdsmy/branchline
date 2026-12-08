@@ -9,14 +9,14 @@ import (
 )
 
 // activityViewState is the Activity window's own state: the entry the list
-// selected. The records themselves live on the session, so closing and
+// selected. The records themselves live on the app, so closing and
 // reopening the window loses nothing but this selection.
 type activityViewState struct {
 	pick *activityEntry
 }
 
 func activityUI(a *app) *activityViewState {
-	return featureState(a, func() *activityViewState { return &activityViewState{} })
+	return appFeatureState(a, func() *activityViewState { return &activityViewState{} })
 }
 
 // openActivity opens the Activity window, or focuses the one already open:
@@ -67,7 +67,7 @@ func (a *app) closeActivityWindow() {
 // commands on the right.
 func (a *app) activityView(c *ui.Context) {
 	p := applyPalette(c, a.themeGen)
-	l := a.session.activity
+	l := a.activity
 	st := activityUI(a)
 
 	ui.Column(c).Fill().Children(func() {

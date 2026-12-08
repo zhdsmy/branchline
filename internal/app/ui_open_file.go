@@ -59,7 +59,7 @@ type openFileState struct {
 // openFileUI returns the app's state of opening files, creating it on first
 // use — the first time one of the entries is chosen.
 func openFileUI(a *app) *openFileState {
-	return featureState(a, func() *openFileState { return &openFileState{} })
+	return appFeatureState(a, func() *openFileState { return &openFileState{} })
 }
 
 // pickOpenWithApp is the system open dialog of Open With…: one application

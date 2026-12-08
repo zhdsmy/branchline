@@ -28,7 +28,7 @@ func (a *app) commitBoxPrefs() store.Settings {
 	if a.store == nil {
 		return store.Settings{}
 	}
-	c := featureState(a, func() *commitBoxPrefsCache { return &commitBoxPrefsCache{} })
+	c := appFeatureState(a, func() *commitBoxPrefsCache { return &commitBoxPrefsCache{} })
 	rev := a.store.SettingsRev()
 	if c.hit(rev) {
 		return c.prefs

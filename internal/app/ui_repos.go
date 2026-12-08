@@ -119,7 +119,7 @@ type reposUIState struct {
 // reposUI returns the app's repository switcher state, creating it on first
 // use. It runs on the UI thread.
 func (a *app) reposUI() *reposUIState {
-	return featureState(a, func() *reposUIState { return &reposUIState{} })
+	return appFeatureState(a, func() *reposUIState { return &reposUIState{} })
 }
 
 // repoSwitcher is the sidebar-top repository switcher: a trigger

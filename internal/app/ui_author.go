@@ -74,7 +74,7 @@ type authorAvatarState struct {
 }
 
 func (a *app) authorAvatars() *authorAvatarState {
-	return featureState(a, func() *authorAvatarState { return &authorAvatarState{} })
+	return appFeatureState(a, func() *authorAvatarState { return &authorAvatarState{} })
 }
 
 // authorHasInitials reports whether the author name yields any initial, as
