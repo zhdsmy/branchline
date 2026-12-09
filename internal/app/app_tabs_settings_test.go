@@ -3,6 +3,7 @@ package app
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -225,9 +226,11 @@ func TestRepoTabSSHKeySaveRebuildsEveryTab(t *testing.T) {
 }
 
 // TestRepoTabDiffPrefsReachEveryTab clicks Ignore Whitespace in tab A while
-// tab B has a diff open in the background: the store is written once, both
-// sessions read the new choice, tab B does not re-read while hidden, and
-// switching to it re-reads its open diff once with the new option.
+// tab B has a History commit diff open in the background: the store is
+// written once, both sessions read the new choice, tab B does not re-read
+// while hidden, and switching to it re-reads its open diff once with the
+// new option. The History detail only loads a diff on a selection, so the
+// re-read on showing is the diff panel's own.
 func TestRepoTabDiffPrefsReachEveryTab(t *testing.T) {
 	fixture := func(name string) *gitRepoFixture {
 		repo := newGitRepo(t, name)
@@ -237,13 +240,18 @@ func TestRepoTabDiffPrefsReachEveryTab(t *testing.T) {
 		writeWhitespaceFixture(repo, "code.go", "var x  =  1", "var y = 2")
 		return repo
 	}
+	repoB := fixture("prefs-b")
+	repoB.Git("commit", "-qam", "ws and real change")
+	headB := strings.TrimSpace(repoB.Git("rev-parse", "HEAD"))
 	h := newTestApp(t)
-	rig := newTabRepoRig(t, h, fixture("prefs-a"), fixture("prefs-b"))
-	isIgnoreDiff := func(args []string) bool { return gitSubcommandIs(args, "diff") && hasArg(args, "-w") }
+	rig := newTabRepoRig(t, h, fixture("prefs-a"), repoB)
+	isIgnoreDiff := func(args []string) bool { return hasArg(args, "-w") && !gitSubcommandIs(args, "hash-object") }
 
 	h.app.switchTab(1)
 	h.drain()
-	mustClick(t, h, "Unstaged code.go")
+	mustClick(t, h, "History")
+	h.drain()
+	clickCommitRow(t, h, headB, "ws and real change")
 	h.drain()
 	if !slices.Contains(diffAccessLines(h.ui, ui.RoleInsertion), "var x  =  1") {
 		t.Fatalf("tab B's diff misses the whitespace-only insertion before the toggle: %q", diffAccessLines(h.ui, ui.RoleInsertion))
