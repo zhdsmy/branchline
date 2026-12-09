@@ -221,10 +221,20 @@ func TestRefParseFixRefsCommandCountUnchanged(t *testing.T) {
 		}
 		t.Fatalf("Refs ran %d commands %q, want the same 4 as before the change", len(recs), cmds)
 	}
-	for i, want := range []string{"for-each-ref", "for-each-ref", "remote", "symbolic-ref"} {
-		if len(recs[i].Args) == 0 || recs[i].Args[0] != want {
-			t.Fatalf("command %d is %q, want git %s", i, recs[i].Command, want)
+	// The branch scan runs first; the other three run side by side, so
+	// they are recorded in any order.
+	if len(recs[0].Args) == 0 || recs[0].Args[0] != "for-each-ref" {
+		t.Fatalf("command 0 is %q, want git for-each-ref", recs[0].Command)
+	}
+	var later []string
+	for _, rec := range recs[1:] {
+		if len(rec.Args) > 0 {
+			later = append(later, rec.Args[0])
 		}
+	}
+	slices.Sort(later)
+	if want := []string{"for-each-ref", "remote", "symbolic-ref"}; !slices.Equal(later, want) {
+		t.Fatalf("later commands %q, want git %q in any order", later, want)
 	}
 }
 
