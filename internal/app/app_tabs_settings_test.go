@@ -82,7 +82,10 @@ func TestRepoTabCurrentTabInsideRunInTab(t *testing.T) {
 // tabRepoRig is two tabs, each with its own repository open, whose
 // executors are built as production builds them and counted per repository:
 // builds[id] is how often openRepoFn made an executor for the repository,
-// cmds[id] records every git invocation that executor ran.
+// cmds[id] records every git invocation that executor ran. It hooks
+// openRepoFn instead of using installGitRecorder, which wraps only the
+// active repository's executor of the moment: a rebuild replaces that
+// executor, and the shared helpers count no executor builds per repository.
 type tabRepoRig struct {
 	h      *testHarness
 	tabA   *repoTab
@@ -157,7 +160,7 @@ func (r *tabRepoRig) assertEveryTabRebuilt(t *testing.T, statusB int) {
 	if got := r.buildsOf(r.idB); got != 2 {
 		t.Errorf("background tab B's executor built %d times in total, want 2 (open + one rebuild)", got)
 	}
-	isStatus := func(args []string) bool { return gitSubcommandIs(args, "status") }
+	isStatus := gitCall("status")
 	if got := r.countOf(r.idB, isStatus); got <= statusB {
 		t.Errorf("background tab B ran %d git status after the save, want a reload beyond the %d before", got, statusB)
 	}
@@ -185,7 +188,7 @@ func TestRepoTabGitSettingsSaveRebuildsEveryTab(t *testing.T) {
 		t.Fatalf("check GIT_TRACE: %v; texts=%q", err, tt.Texts())
 	}
 	tt.Frame()
-	statusB := rig.countOf(rig.idB, func(args []string) bool { return gitSubcommandIs(args, "status") })
+	statusB := rig.countOf(rig.idB, gitCall("status"))
 	if err := tt.Click("Save Git Settings"); err != nil {
 		t.Fatalf("click Save Git Settings: %v; texts=%q", err, tt.Texts())
 	}
@@ -213,7 +216,7 @@ func TestRepoTabSSHKeySaveRebuildsEveryTab(t *testing.T) {
 	rig := newTabRepoRig(t, h, repoA, repoB)
 
 	tt := openSSHKeysPage(t, h)
-	statusB := rig.countOf(rig.idB, func(args []string) bool { return gitSubcommandIs(args, "status") })
+	statusB := rig.countOf(rig.idB, gitCall("status"))
 	if err := tt.Click("Use id_ed25519"); err != nil {
 		t.Fatalf("check Use id_ed25519: %v; texts=%q", err, tt.Texts())
 	}
@@ -302,7 +305,7 @@ func TestRepoTabDateOrderReachesEveryTab(t *testing.T) {
 	repoB.CommitFile("b.txt", "one\n", "commit b1")
 	h := newTestApp(t)
 	rig := newTabRepoRig(t, h, repoA, repoB)
-	isDateLog := func(args []string) bool { return gitSubcommandIs(args, "log") && hasArg(args, "--date-order") }
+	isDateLog := gitCall("log", "--date-order")
 	if rig.countOf(rig.idA, isDateLog)+rig.countOf(rig.idB, isDateLog) != 0 {
 		t.Fatal("a history walk ran in date order before the choice")
 	}
@@ -325,5 +328,92 @@ func TestRepoTabDateOrderReachesEveryTab(t *testing.T) {
 	}
 	if got := rig.countOf(rig.idB, isDateLog); got == 0 {
 		t.Error("background tab B never walked its history with --date-order")
+	}
+}
+
+// TestRepoTabDateOrderReordersBackgroundHistory chooses By date while tab A
+// is active and tab B shows History in the background: tab B's reload lands
+// in tab B alone — the active tab keeps its session, page and selected
+// commit — and switching to tab B shows its history in date order with its
+// own selection kept.
+func TestRepoTabDateOrderReordersBackgroundHistory(t *testing.T) {
+	repoA := newGitRepo(t, "bgorder-a")
+	headA := repoA.CommitFile("a.txt", "one\n", "commit a1")
+	repoB := newGitRepo(t, "bgorder-b")
+	repoB.WriteFile("base.txt", "base\n")
+	root := commitAt(t, repoB, "2024-01-01T10:00:00Z", "root")
+	repoB.Git("checkout", "-q", "-b", "side")
+	repoB.WriteFile("s1.txt", "s1\n")
+	s1 := commitAt(t, repoB, "2024-01-01T10:01:00Z", "side one")
+	repoB.WriteFile("s2.txt", "s2\n")
+	s2 := commitAt(t, repoB, "2024-01-01T10:04:00Z", "side two")
+	repoB.Git("checkout", "-q", "main")
+	repoB.WriteFile("m1.txt", "m1\n")
+	m1 := commitAt(t, repoB, "2024-01-01T10:02:00Z", "main one")
+	repoB.WriteFile("m2.txt", "m2\n")
+	m2 := commitAt(t, repoB, "2024-01-01T10:03:00Z", "main two")
+	byDate := []string{s2, m2, m1, s1, root}
+	subjects := map[string]string{s2: "side two", m2: "main two", m1: "main one", s1: "side one", root: "root"}
+
+	h := newTestApp(t)
+	rig := newTabRepoRig(t, h, repoA, repoB)
+	order := func(s *repoSession) []string {
+		var out []string
+		for _, c := range s.Snapshot().Commits {
+			out = append(out, c.Hash)
+		}
+		return out
+	}
+	if got := order(rig.tabB.session); slices.Equal(got, byDate) {
+		t.Fatalf("tab B's history starts in date order %v: the fixture must start topological", got)
+	}
+
+	h.app.switchTab(1)
+	h.drain()
+	mustClick(t, h, "History")
+	h.drain()
+	clickCommitRow(t, h, m1, "main one")
+	h.drain()
+	h.app.switchTab(0)
+	h.drain()
+	mustClick(t, h, "History")
+	h.drain()
+	clickCommitRow(t, h, headA, "commit a1")
+	h.drain()
+	routeA := h.app.route
+
+	tt := openSettingsTester(t, h)
+	if err := tt.Click("Commit Order By date"); err != nil {
+		t.Fatalf("click Commit Order By date: %v", err)
+	}
+	tt.Frame()
+	h.drain()
+
+	if h.app.activeTab != 0 || h.app.session != rig.tabA.session {
+		t.Fatalf("the active tab or its session moved: activeTab=%d session=%p, want 0 and tab A's %p",
+			h.app.activeTab, h.app.session, rig.tabA.session)
+	}
+	if h.app.route != routeA || h.app.historyView.sel != headA {
+		t.Fatalf("tab A's interface state moved: route=%+v sel=%q, want %+v and %q", h.app.route, h.app.historyView.sel, routeA, headA)
+	}
+	if got := order(rig.tabB.session); !slices.Equal(got, byDate) {
+		t.Fatalf("hidden tab B's history = %v, want the date order %v", got, byDate)
+	}
+
+	h.app.switchTab(1)
+	h.drain()
+	if h.app.historyView.sel != m1 {
+		t.Fatalf("tab B's selected commit = %q after switching back, want %q", h.app.historyView.sel, m1)
+	}
+	prevY := -1.0
+	for _, hash := range byDate {
+		row, ok := accessNamed(h.ui, commitRowLabel(hash, subjects[hash]))
+		if !ok {
+			t.Fatalf("tab B shows no row for %q", subjects[hash])
+		}
+		if float64(row.Bounds.Y) <= prevY {
+			t.Fatalf("tab B's row %q sits at y=%v, not below the previous row at %v: the rows are not in date order", subjects[hash], row.Bounds.Y, prevY)
+		}
+		prevY = float64(row.Bounds.Y)
 	}
 }
