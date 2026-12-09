@@ -265,3 +265,79 @@ func TestRepoTabNewRepoLandsInOriginTab(t *testing.T) {
 	}
 	requireShown(t, h, "Opened fresh in its tab")
 }
+
+// TestRepoTabRemoteEditDownloadSettlesAfterTabClose starts Open for Editing
+// in an SSH tab and closes that tab while the download worker is held. The
+// window's entry still settles when the download finishes — no longer
+// downloading, the copy kept — but no editor opens for a tab that is gone. A
+// failed download of a file without a copy drops the entry instead.
+func TestRepoTabRemoteEditDownloadSettlesAfterTabClose(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{{"downloaded", false}, {"failed", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			sshRepo, srv := loopbackSSHRepo(t)
+			local, _ := landingRepo(t, "land-local")
+			h, capture, _ := openRemoteEditHarness(t, sshRepo, srv)
+			saved, err := h.store.Add(sshRepo)
+			if err != nil {
+				t.Fatalf("add ssh repo: %v", err)
+			}
+			h.openRepo(saved)
+			h.drain()
+			key := remoteEditKeyFor(h.app.session.Meta(), "a.txt")
+			h.app.addTab()
+			h.app.switchTab(1)
+			h.openRepo(local)
+			h.drain()
+			localTab := h.app.tabs[1]
+			h.app.switchTab(0)
+			// The first use of remote editing starts the cache sweep: let it
+			// run before the download is the one worker held.
+			remoteEditUI(h.app)
+			h.drain()
+
+			h.queue.PauseWorkers()
+			chooseRemoteEditItem(t, h, "a.txt", "Open for Editing")
+			w := h.queue.WaitWorker(t)
+			// Only the download stays held: switching and closing start
+			// work of their own.
+			h.queue.ResumeWorkers()
+			if entry := remoteEditUI(h.app).entries[key]; entry == nil || !entry.downloading {
+				t.Fatalf("fixture: entry %+v is not downloading", entry)
+			}
+			h.app.switchTab(1)
+			h.app.closeTabAt(0)
+			h.ui.Frame()
+			if tc.fail {
+				if err := os.Remove(filepath.Join(sshRepo.Path, "a.txt")); err != nil {
+					t.Fatalf("remove the server file: %v", err)
+				}
+			}
+			h.queue.ReleaseWorker(w)
+			h.drain()
+
+			entry := remoteEditUI(h.app).entries[key]
+			if tc.fail {
+				if entry != nil {
+					t.Fatalf("the failed download left entry %+v, want it dropped", entry)
+				}
+			} else {
+				if entry == nil || entry.downloading || !entry.hasCopy || entry.downloadHash == "" {
+					t.Fatalf("entry after the download = %+v, want settled with its copy", entry)
+				}
+				if _, err := os.Stat(entry.copy.Local); err != nil {
+					t.Fatalf("the kept copy is missing: %v", err)
+				}
+			}
+			if got := capture.openedPaths(); len(got) != 0 {
+				t.Fatalf("opened %q for a closed tab, want no editor", got)
+			}
+			requireActiveTab(t, h, localTab)
+			if err := localTab.session.ActionErr(); err != nil {
+				t.Fatalf("the local tab's action error = %v, want none", err)
+			}
+		})
+	}
+}
