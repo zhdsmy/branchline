@@ -147,6 +147,142 @@ def run_pattern(names):
     return "^(" + "|".join(re.escape(name) for name in names) + ")$"
 
 
+DURATIONS_NAME = "branchline-test-durations.json"
+MODES = ("plain", "race")
+
+
+def mode_key(race):
+    return "race" if race else "plain"
+
+
+def default_durations_path():
+    """The shared durations file in the git common directory, or None.
+
+    Every worktree of a repository shares the common directory, so they
+    share one file; it is never part of the work tree.
+    """
+    try:
+        result = subprocess.run(["git", "rev-parse", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    common = result.stdout.strip()
+    if result.returncode != 0 or not common:
+        return None
+    return Path(os.getcwd(), common) / DURATIONS_NAME
+
+
+def valid_durations(data):
+    """Whether data is {mode: {package: {test: seconds}}} with known modes."""
+    if not isinstance(data, dict):
+        return False
+    for mode, packages in data.items():
+        if mode not in MODES or not isinstance(packages, dict):
+            return False
+        for tests in packages.values():
+            if not isinstance(tests, dict):
+                return False
+            for seconds in tests.values():
+                if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+                    return False
+    return True
+
+
+def load_durations(path):
+    """Read the durations file: (data, warning or None).
+
+    A missing file is empty data without a warning; an unreadable or
+    malformed one is empty data with a warning, and is replaced by a valid
+    file after the run.
+    """
+    try:
+        text = Path(path).read_text()
+    except FileNotFoundError:
+        return {}, None
+    except OSError as exc:
+        return {}, f"ignoring unreadable durations file {path}: {exc}"
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        return {}, f"ignoring unreadable durations file {path}: {exc}"
+    if not valid_durations(data):
+        return {}, f"ignoring unreadable durations file {path}: unexpected layout"
+    return data, None
+
+
+def lookup_durations(data, race, package):
+    """{test: seconds} for package: (durations, borrowed from the other mode).
+
+    The run's own mode comes first; a package without data in it borrows
+    the other mode's. Only relative sizes within one package matter for
+    balancing, so the race slowdown does not change the plan.
+    """
+    own, other = mode_key(race), mode_key(not race)
+    tests = data.get(own, {}).get(package)
+    if tests:
+        return dict(tests), False
+    tests = data.get(other, {}).get(package)
+    if tests:
+        return dict(tests), True
+    return {}, False
+
+
+def merge_durations(data, race, results):
+    """New data with this run's {package: {test: seconds}} merged in.
+
+    Tests with a result this run replace their old value; every other
+    recorded test — not run this time — is kept.
+    """
+    merged = {mode: {package: dict(tests) for package, tests in packages.items()}
+              for mode, packages in data.items()}
+    packages = merged.setdefault(mode_key(race), {})
+    for package, tests in results.items():
+        if tests:
+            packages.setdefault(package, {}).update(tests)
+    return merged
+
+
+def save_durations(path, data):
+    """Write data atomically: a temporary file in the same directory, then
+    os.replace, so concurrent runs from several worktrees never leave a
+    partially written file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                                    dir=path.parent)
+    try:
+        with os.fdopen(handle, "w") as out:
+            json.dump(data, out, indent=1, sort_keys=True)
+            out.write("\n")
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
+
+
+def parse_elapsed(text):
+    """{test: Elapsed} of the top-level pass and fail events in `go test
+    -json` output; subtests (names with "/") and skips are left out."""
+    elapsed = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        test = event.get("Test")
+        seconds = event.get("Elapsed")
+        if (test and "/" not in test and event.get("Action") in ("pass", "fail")
+                and isinstance(seconds, (int, float))):
+            elapsed[test] = float(seconds)
+    return elapsed
+
+
 def sanitize(package):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", package)
 
