@@ -141,6 +141,7 @@ func syncStateFor(a *app) *syncUIState {
 	}
 	st := featureState(a, func() *syncUIState {
 		st := &syncUIState{}
+		st.pass.owner = a.session
 		st.ask = git.NewAskPass(st.pass.prompter(a))
 		st.silentAsk = git.NewAskPass(cancelAllPrompts)
 		return st

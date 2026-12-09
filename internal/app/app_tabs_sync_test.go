@@ -246,6 +246,95 @@ func passwordShown(h *testHarness) bool {
 	return ok
 }
 
+// answerTabQuestions answers every password question of the push in the
+// tab on screen until its completion arrives. No question may raise a toast:
+// every one arrives while its tab is on screen.
+func answerTabQuestions(t *testing.T, h *testHarness, password string) {
+	t.Helper()
+	for range 16 {
+		if passwordShown(h) {
+			h.ui.Type(password)
+			h.ui.Frame()
+			if err := h.ui.Click("OK"); err != nil {
+				t.Fatalf("click OK in the password dialog: %v", err)
+			}
+			h.ui.Frame()
+		}
+		if !h.app.session.Busy() {
+			return
+		}
+		h.queue.RunNext(t)
+		if h.app.toast != "" {
+			t.Fatalf("a question of the tab on screen raised the toast %q", h.app.toast)
+		}
+		h.ui.Frame()
+	}
+	t.Fatal("password questions did not stop after 16 rounds")
+}
+
+// TestRepoTabAskPassWaitsInOwningTab pushes from the SSH tab A behind a
+// password gate. Switched: the user goes to tab B before the first question
+// reaches the window; B shows no dialog but one toast naming A's repository,
+// and the question waits in A, where answering it lets the push land.
+// Stayed: with the user in A the dialog shows at once, as it always did.
+func TestRepoTabAskPassWaitsInOwningTab(t *testing.T) {
+	const password = "hunter2t0ps3cret"
+	for _, switched := range []bool{true, false} {
+		name := "stayed"
+		if switched {
+			name = "switched"
+		}
+		t.Run(name, func(t *testing.T) {
+			h, tabs, srv, bareDir, _ := askPassTabs(t, password)
+			stA := syncStateFor(h.app)
+			repoName := tabs[0].session.Meta().Name
+			head := srv.RunGit(t, tabs[0].session.Meta().Path, "rev-parse", "HEAD")
+			w := startHeldPush(t, h)
+
+			if switched {
+				clickTab(t, h, tabs[1])
+				h.queue.ReleaseWorker(w)
+				h.queue.RunNext(t)
+				if !passQueued(stA) {
+					t.Fatal("fixture: the first callback after the release was not the question's")
+				}
+				h.ui.Frame()
+				if passwordShown(h) {
+					t.Fatalf("tab B shows tab A's password question; texts=%q", h.ui.Texts())
+				}
+				requireShown(t, h, repoName+" is waiting for credentials")
+				h.ui.Frame()
+				if !passQueued(stA) {
+					t.Fatal("tab A's question is gone while the user is in tab B")
+				}
+				clickTab(t, h, tabs[0])
+				if !passwordShown(h) {
+					t.Fatalf("tab A shows no password question after coming back; texts=%q", h.ui.Texts())
+				}
+			} else {
+				h.queue.ReleaseWorker(w)
+				h.queue.RunNext(t)
+				if h.app.toast != "" {
+					t.Fatalf("a question of the tab on screen raised the toast %q", h.app.toast)
+				}
+				h.ui.Frame()
+				if !passwordShown(h) {
+					t.Fatalf("the password question did not show in the tab on screen; texts=%q", h.ui.Texts())
+				}
+			}
+			answerTabQuestions(t, h, password)
+			h.drain()
+
+			if err := h.app.session.ActionErr(); err != nil {
+				t.Fatalf("push from tab A failed after the answers: %v", err)
+			}
+			if got := srv.RunGit(t, bareDir, "rev-parse", "refs/heads/main"); got != head {
+				t.Fatalf("remote main = %q, want the pushed %q", got, head)
+			}
+		})
+	}
+}
+
 // TestRepoTabCloseCancelsAskPass parks tab A's push on a password question
 // while the user is in tab B, then removes A's repository from the list,
 // which closes its tab even while it works: the question is canceled, the

@@ -334,7 +334,7 @@ var postSites = map[string]postSite{
 	"open_terminal.go openInTerminal#1":                {"window", "toast only", nil},
 	"open_terminal.go openInTerminal#2":                {"window", "toast only", nil},
 	"open_terminal.go openInTerminal#3":                {"window", "toast only", nil},
-	"ui_askpass.go wait#1":                             {"window", "wakes the UI thread for a credential prompt", nil},
+	"ui_askpass.go wait#1":                             {"window", "wakes the UI thread for a credential prompt; a question of a tab not on screen waits there and toasts its repository's name", nil},
 	"ui_clone.go pickParentFolder#1":                   {"tab", "the picked folder fills the starting tab's worktree dialog or a window dialog", nil},
 	"ui_clone.go runClone#1":                           {"tab", "the clone dialog closes, then the repository opens in the starting tab through openRepoFrom", nil},
 	"ui_clone.go runCloneSSH#1":                        {"tab", "the clone dialog closes, then the repository opens in the starting tab through openRepoFrom", nil},
