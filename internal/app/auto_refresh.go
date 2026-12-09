@@ -48,18 +48,37 @@ func watchIgnoreGitDir(rel string, isDir bool) bool {
 	return isDir && (rel == ".git" || strings.HasSuffix(rel, "/.git"))
 }
 
-// autoRefreshState is the automatic repository refresh state of one app,
-// mounted through featureState. All fields are owned by the UI thread;
-// background work reaches it exclusively through callbacks it hands to
-// runOnMain or post. The clock, the watch factory, the run-on-main handoff
-// and the foreground flag live here so tests can substitute them: production
-// wires the mygo watch factory, mygo.RunOnMain and a tick goroutine in Run,
-// tests drive the pieces with their own channels and a synchronous handoff.
-type autoRefreshState struct {
+// autoRefreshWiring is the automatic refresh's window-wide part, mounted
+// through appFeatureState: the clock, the watch factory, the run-on-main
+// handoff and the application's foreground flag, one set for every tab. It
+// is apart so tests can substitute the pieces: production wires the mygo
+// watch factory, mygo.RunOnMain and a tick goroutine in Run, tests drive
+// them with their own channels and a synchronous handoff. All fields are
+// owned by the UI thread.
+type autoRefreshWiring struct {
 	clock        func() time.Time
 	watchFactory autoRefreshWatchFactory
 	runOnMain    func(func())
 	foreground   bool
+}
+
+func autoRefreshWiringFor(a *app) *autoRefreshWiring {
+	return appFeatureState(a, func() *autoRefreshWiring {
+		return &autoRefreshWiring{
+			clock:      time.Now,
+			foreground: true,
+		}
+	})
+}
+
+// autoRefreshState is the automatic repository refresh state of one tab,
+// mounted through featureState: its checks, its pending hint and its file
+// watch. It embeds the window's wiring, so st.clock or st.foreground read
+// and write the one window-wide value whichever tab's state names them.
+// All fields are owned by the UI thread; background work reaches it
+// exclusively through callbacks it hands to runOnMain or post.
+type autoRefreshState struct {
+	*autoRefreshWiring
 
 	checking    bool
 	lastSuccess time.Time
@@ -75,10 +94,7 @@ type autoRefreshState struct {
 
 func autoRefresh(a *app) *autoRefreshState {
 	return featureState(a, func() *autoRefreshState {
-		return &autoRefreshState{
-			clock:      time.Now,
-			foreground: true,
-		}
+		return &autoRefreshState{autoRefreshWiring: autoRefreshWiringFor(a)}
 	})
 }
 
@@ -93,18 +109,19 @@ func refreshIntervalSeconds(s store.Settings) int {
 }
 
 // autoRefreshTick is one beat of the automatic refresh, run on the UI thread
-// once a second in production. The automatic fetch takes its own share of the
-// beat first: it runs on its own interval and gates, so it must come before
-// every return the refresh's own gating holds. The beat then keeps the local
-// working-tree watch in step with the open repository and the setting, and
-// starts at most one status check: a hint refreshes as soon as it can, an
-// interval due only counts while automatic refresh is on and the application
-// is in front. Hints arriving in the background or while refresh is off keep
-// until the next activation.
+// once a second in production, outside any tab swap. The automatic fetch
+// takes its own share of the beat first: it runs on its own interval and
+// gates, so it must come before every return the refresh's own gating holds.
+// The beat then keeps the working-tree watch of every tab in step with its
+// open repository and the setting, and starts at most one status check, for
+// the tab on screen only — hidden tabs run no git and check once shown: a
+// hint refreshes as soon as it can, an interval due only counts while
+// automatic refresh is on and the application is in front. Hints arriving
+// in the background or while refresh is off keep until the next activation.
 func autoRefreshTick(a *app) {
 	autoFetchTick(a)
+	syncEveryTabWatch(a)
 	st := autoRefresh(a)
-	syncAutoRefreshWatch(a, st)
 	if !autoRefreshCanCheck(a, st) {
 		return
 	}
@@ -127,14 +144,35 @@ func autoRefreshTick(a *app) {
 }
 
 // autoRefreshForeground records whether the application is the active one
-// and, on becoming active, checks at once even while automatic refresh is
-// off — the manual fallback every activation is. A check already in flight
-// makes the activation a no-op.
+// and, on becoming active, checks the tab on screen at once even while
+// automatic refresh is off — the manual fallback every activation is. A
+// check already in flight makes the activation a no-op.
 func autoRefreshForeground(a *app, active bool) {
+	if !active {
+		autoRefreshResign(a)
+		return
+	}
 	st := autoRefresh(a)
-	st.foreground = active
-	if active && autoRefreshCanCheck(a, st) {
+	st.foreground = true
+	if autoRefreshCanCheck(a, st) {
 		startAutoRefreshCheck(a, st, true)
+	}
+}
+
+// autoRefreshResign records that the application went to the background.
+// The flag is the window's: no tab's state is involved.
+func autoRefreshResign(a *app) {
+	autoRefreshWiringFor(a).foreground = false
+}
+
+// syncEveryTabWatch keeps the watch of every tab in step, each inside its
+// own tab through inTab, so a tab not on screen still collects file hints
+// for when it is shown. It runs on the UI thread outside any tab swap.
+func syncEveryTabWatch(a *app) {
+	for _, tab := range a.tabs {
+		a.inTab(tab, func() {
+			syncAutoRefreshWatch(a, autoRefresh(a))
+		})
 	}
 }
 
@@ -271,10 +309,10 @@ func samePollState(snap repository.Snapshot, polled repository.State) bool {
 		urlsEqual
 }
 
-// syncAutoRefreshWatch keeps the working-tree watch in step with the open
-// repository and the automatic refresh setting: exactly the open local
-// repository is watched, only while refresh is on. It runs on the UI thread,
-// so a settings change that calls it takes effect at once.
+// syncAutoRefreshWatch keeps the current tab's working-tree watch in step
+// with its open repository and the automatic refresh setting: exactly the
+// open local repository is watched, only while refresh is on. It runs on the
+// UI thread, so a settings change that calls it takes effect at once.
 func syncAutoRefreshWatch(a *app, st *autoRefreshState) {
 	want := ""
 	if a.session.HasRepo() && a.session.Meta().Kind == store.Local && !a.store.Settings().DisableStatusUpdate {
@@ -317,13 +355,17 @@ func stopAutoRefreshWatch(st *autoRefreshState) {
 
 // runAutoRefreshWatch reads hints of one watch on its own goroutine — it is
 // the only piece of the refresh that blocks — and hands every batch to the
-// main thread through the state's run-on-main handoff, which only sets the
-// dirty flag and never redraws. It never touches app state itself. The watch
-// ending, in error, overflow or because its directory went away, is silent:
-// the interval and activation checks cover the repository regardless.
+// main thread through the run-on-main handoff, which only sets the dirty
+// flag of the watch's own tab and never redraws: the tab is captured with
+// its state when the watch starts, so a hint of a tab not on screen waits
+// for its next check instead of being dropped. It never touches app state
+// itself. The watch ending, in error, overflow or because its directory
+// went away, is silent: the interval and activation checks cover the
+// repository regardless.
 func runAutoRefreshWatch(a *app, st *autoRefreshState, ctx context.Context, watcher autoRefreshWatcher) {
 	st.watchGen++
 	gen := st.watchGen
+	tab := a.currentTab()
 	// The watch loop blocks inside Next for as long as the watch lives, so
 	// it must not run as a spawned worker: the app's worker accounting is
 	// for bounded operations a drain can wait for, and the production spawn
@@ -347,7 +389,7 @@ func runAutoRefreshWatch(a *app, st *autoRefreshState, ctx context.Context, watc
 				continue
 			}
 			st.runOnMain(func() {
-				if st.watchGen == gen && autoRefresh(a) == st {
+				if st.watchGen == gen && a.hasTab(tab) {
 					st.dirty = true
 				}
 			})
@@ -355,19 +397,23 @@ func runAutoRefreshWatch(a *app, st *autoRefreshState, ctx context.Context, watc
 	}()
 }
 
-// closeAutoRefresh ends the refresh's watch and forgets its factory, as the
-// application quits. The state itself stays mounted on the app; only the
-// operating system resources are released.
+// closeAutoRefresh ends the watch of every tab and forgets the factory, as
+// the application quits. The states themselves stay mounted on their tabs;
+// only the operating system resources are released.
 func closeAutoRefresh(a *app) {
-	st := autoRefresh(a)
-	stopAutoRefreshWatch(st)
-	st.watchFactory = nil
+	for _, tab := range a.tabs {
+		a.inTab(tab, func() {
+			stopAutoRefreshWatch(autoRefresh(a))
+		})
+	}
+	autoRefreshWiringFor(a).watchFactory = nil
 }
 
 // autoRefreshTickLoop is the refresh's tick goroutine body: one beat of the
-// ticker hands one tick to the main thread through the state's run-on-main
-// handoff, which waits for it to run and draws nothing — a tick that starts
-// no check must never cost a frame, in the background least of all. The
+// ticker hands one tick to the main thread through the run-on-main handoff
+// — the window's, which st embeds — which waits for it to run and draws
+// nothing: a tick that starts no check must never cost a frame, in the
+// background least of all. The
 // handoff is synchronous, so the loop runs at most one tick at a time, and
 // a handoff dropped after the application quits simply lets the loop go on.
 func autoRefreshTickLoop(a *app, st *autoRefreshState, ticks <-chan time.Time, stop <-chan struct{}) {
@@ -384,13 +430,15 @@ func autoRefreshTickLoop(a *app, st *autoRefreshState, ticks <-chan time.Time, s
 // startAutoRefresh wires the production refresh into a run of the
 // application: the real file watch factory and run-on-main handoff, the
 // once-a-second tick, the activation and resignation callbacks, and the
-// teardown. Tests build their apps through newApp instead, where none of
-// this starts — no real watch, no tick goroutine — and drive the pieces
-// with their own channels.
+// teardown. It writes the window's wiring only, so every tab — opened now
+// or later — watches with the real factory. Tests build their apps through
+// newApp instead, where none of this starts — no real watch, no tick
+// goroutine — and drive the pieces with their own channels.
 func startAutoRefresh(a *app) {
+	wiring := autoRefreshWiringFor(a)
+	wiring.watchFactory = mygoWatchFactory
+	wiring.runOnMain = mygo.RunOnMain
 	st := autoRefresh(a)
-	st.watchFactory = mygoWatchFactory
-	st.runOnMain = mygo.RunOnMain
 	done := make(chan struct{})
 	go func() {
 		ticker := time.NewTicker(time.Second)
@@ -398,7 +446,7 @@ func startAutoRefresh(a *app) {
 		autoRefreshTickLoop(a, st, ticker.C, done)
 	}()
 	mygo.App.OnDidBecomeActive(func() { autoRefreshForeground(a, true) })
-	mygo.App.OnDidResignActive(func() { autoRefreshForeground(a, false) })
+	mygo.App.OnDidResignActive(func() { autoRefreshResign(a) })
 	mygo.App.OnQuit(func() {
 		close(done)
 		closeAutoRefresh(a)

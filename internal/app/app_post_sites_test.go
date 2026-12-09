@@ -297,16 +297,6 @@ func taken(a *app) { post := a.postInTab(); post(func() {}) }
 	}
 }
 
-// foregroundEvents is the known problem of the foreground events: the
-// window's foreground flag lives in the active tab's auto-refresh state.
-var foregroundEvents = map[string]string{
-	"autoRefresh()":  "the window's foreground flag is stored per tab and only the active tab's changes",
-	"a.session":      "becoming active checks the tab on screen, as intended",
-	"a.changesView":  "the check of the tab on screen refreshes its Changes page",
-	"a.historyView":  "the check of the tab on screen refreshes its History page",
-	"syncStateFor()": "the check of the tab on screen waits for that tab's sync workers",
-}
-
 // postSites classifies every post site of the package. Keys are file,
 // enclosing function and the site's position within it.
 var postSites = map[string]postSite{
@@ -321,9 +311,9 @@ var postSites = map[string]postSite{
 	"auto_refresh.go autoRefreshTickLoop#1":            {"tab", "the clock ticks the tab on screen only; hidden tabs refresh when shown", nil},
 	"auto_refresh.go runAutoRefreshWatch#1":            {"tab", "the watch's end writes the captured tab's state", nil},
 	"auto_refresh.go runAutoRefreshWatch#2":            {"tab", "a change hint marks the captured state only while it is the current tab's; a hidden tab's hint is dropped", nil},
-	"auto_refresh.go startAutoRefresh#1":               {"window", "becoming active", foregroundEvents},
-	"auto_refresh.go startAutoRefresh#2":               {"window", "resigning active", foregroundEvents},
-	"auto_refresh.go startAutoRefresh#3":               {"window", "quit", map[string]string{"autoRefresh()": "stops only the active tab's file watch; other tabs' watches run until exit"}},
+	"auto_refresh.go startAutoRefresh#1":               {"tab", "becoming active sets the window's foreground flag and checks the tab on screen; it runs outside any tab swap, where the current tab is the one on screen", nil},
+	"auto_refresh.go startAutoRefresh#2":               {"window", "resigning active clears the window's foreground flag", nil},
+	"auto_refresh.go startAutoRefresh#3":               {"tab", "quit stops every tab's file watch, each inside its own tab through inTab", nil},
 	"auto_refresh.go startAutoRefreshCheck#1":          {"tab", "the check result belongs to the tab it ran for", nil},
 	"github_token.go loadGitHubToken#1":                {"window", "the token is shared by every tab", nil},
 	"github_token.go removeGitHubToken#1":              {"window", "Settings window token state", nil},

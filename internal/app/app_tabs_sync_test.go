@@ -387,3 +387,140 @@ func TestRepoTabCloseCancelsAskPass(t *testing.T) {
 		t.Fatalf("tab B shows tab A's end: action error %v, sync error %q", err, stB.syncErr)
 	}
 }
+
+// watchTabs opens two local repositories in tabs of a rigged harness, back
+// on the first, and runs one tick, which watches every local tab.
+func watchTabs(t *testing.T, prefix string) (*testHarness, *autoRefreshRig, []*repoTab) {
+	t.Helper()
+	repoA, _ := landingRepo(t, prefix+"-a")
+	repoB, _ := landingRepo(t, prefix+"-b")
+	h := newTestApp(t)
+	rig := installAutoRefresh(t, h)
+	tabs := landingTabs(t, h, repoA, repoB)
+	tickAutoRefresh(t, h)
+	return h, rig, tabs
+}
+
+// requireWatchedPaths fails unless the rig's watches, in creation order,
+// are exactly the paths of tabs.
+func requireWatchedPaths(t *testing.T, rig *autoRefreshRig, from int, tabs ...*repoTab) {
+	t.Helper()
+	var want, got []string
+	for _, tab := range tabs {
+		want = append(want, tab.session.Meta().Path)
+	}
+	for i := from; i < rig.factory.count(); i++ {
+		got = append(got, rig.factory.path(t, i))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("watched paths = %q, want %q", got, want)
+	}
+}
+
+// TestRepoTabWatchesEveryLocalTab opens two local tabs and an SSH tab: one
+// tick watches both local working trees and not the SSH one, turning
+// automatic refresh off in Settings stops both watches, and turning it on
+// again watches both once more.
+func TestRepoTabWatchesEveryLocalTab(t *testing.T) {
+	h, rig, tabs := watchTabs(t, "watch-every")
+	sshMeta, _ := loopbackSSHRepo(t)
+	h.app.addTab()
+	h.app.switchTab(2)
+	h.drain()
+	h.openRepo(sshMeta)
+	h.drain()
+	if err := h.app.session.LoadErr(); err != nil {
+		t.Fatalf("SSH snapshot load failed: %v", err)
+	}
+	h.app.switchTab(0)
+	h.drain()
+	tickAutoRefresh(t, h)
+	requireWatchedPaths(t, rig, 0, tabs...)
+
+	tt := openSettingsTester(t, h)
+	if err := tt.Click("Refresh repository status automatically"); err != nil {
+		t.Fatalf("uncheck refresh: %v", err)
+	}
+	tt.Frame()
+	tickAutoRefresh(t, h)
+	waitClosed(t, rig.factory.watch(t, 0))
+	waitClosed(t, rig.factory.watch(t, 1))
+
+	if err := tt.Click("Refresh repository status automatically"); err != nil {
+		t.Fatalf("re-check refresh: %v", err)
+	}
+	tt.Frame()
+	tickAutoRefresh(t, h)
+	requireWatchedPaths(t, rig, 2, tabs...)
+}
+
+// TestRepoTabBackgroundChangeRefreshesOnSwitch sends a file hint to tab A's
+// watch while tab B is on screen: A's state turns dirty and no git runs in
+// A; once the user switches to A, the next tick runs exactly one status
+// check there and consumes the hint.
+func TestRepoTabBackgroundChangeRefreshesOnSwitch(t *testing.T) {
+	h, rig, tabs := watchTabs(t, "watch-hint")
+	requireWatchedPaths(t, rig, 0, tabs...)
+	stA := rig.state
+	rec := installGitRecorder(t, h)
+	clickTab(t, h, tabs[1])
+	h.drain()
+
+	m := rec.mark()
+	rig.factory.watch(t, 0).hint()
+	rig.main.serveOne(t)
+	if !stA.dirty {
+		t.Fatal("tab A's file hint was dropped while tab B is on screen")
+	}
+	tickAutoRefresh(t, h)
+	if n := rec.countSince(m, gitCall("status")); n != 0 {
+		t.Fatalf("tab A ran %d status command(s) in the background, want 0", n)
+	}
+
+	clickTab(t, h, tabs[0])
+	h.drain()
+	m = rec.mark()
+	tickAutoRefresh(t, h)
+	if n := rec.countSince(m, gitCall("status", "--porcelain=v2")); n != 1 {
+		t.Fatalf("the tick after switching to tab A ran %d status check(s), want 1", n)
+	}
+	if stA.dirty {
+		t.Fatal("tab A's hint is still pending after its check")
+	}
+}
+
+// TestRepoTabCloseStopsWatch closes tab A from the strip while tab B is on
+// screen: A's watch is canceled and forgotten, B's keeps running.
+func TestRepoTabCloseStopsWatch(t *testing.T) {
+	h, rig, tabs := watchTabs(t, "watch-close")
+	requireWatchedPaths(t, rig, 0, tabs...)
+	stA := rig.state
+	clickTab(t, h, tabs[1])
+	h.drain()
+
+	nodeA, ok := findTabNode(t, h, tabs[0].session.Meta().Name)
+	if !ok {
+		t.Fatal("no strip tab for tab A")
+	}
+	h.ui.Move(nodeA.Bounds.X+nodeA.Bounds.W/2, nodeA.Bounds.Y+nodeA.Bounds.H/2)
+	h.ui.Frame()
+	if err := h.ui.Click("Close Tab '" + tabs[0].session.Meta().Name + "'"); err != nil {
+		t.Fatalf("close tab A: %v", err)
+	}
+	h.drain()
+	if len(h.app.tabs) != 1 {
+		t.Fatalf("tabs after closing A = %d, want 1", len(h.app.tabs))
+	}
+	if stA.watchStop != nil || stA.watch != nil || stA.watchPath != "" {
+		t.Fatalf("closed tab A still holds its watch of %q", stA.watchPath)
+	}
+	waitClosed(t, rig.factory.watch(t, 0))
+	select {
+	case <-rig.factory.watch(t, 1).closed:
+		t.Fatal("tab B's watch closed with tab A")
+	default:
+	}
+	if stB := autoRefresh(h.app); stB.watchStop == nil || stB.watchPath != tabs[1].session.Meta().Path {
+		t.Fatalf("tab B's watch = %q, want its own working tree", stB.watchPath)
+	}
+}
