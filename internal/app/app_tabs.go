@@ -198,8 +198,9 @@ func (a *app) newTab() {
 	a.switchTab(len(a.tabs) - 1)
 }
 
-// closeTabAt closes the tab at index i: its session closes and its
-// interface state is released with it. Closing the active tab activates
+// closeTabAt closes the tab at index i: its sync state shuts down, its
+// file watch stops, its session closes and its interface state is released
+// with it. Closing the active tab activates
 // its right-hand neighbor, or the left one when there is none on the
 // right. The last remaining tab is never closed here; closing it means
 // closing the window, which only the window-level path does.
@@ -211,6 +212,14 @@ func (a *app) closeTabAt(i int) {
 		return
 	}
 	tab := a.tabs[i]
+	// The tab's background machinery ends with it: credential questions
+	// still waiting are canceled, so workers parked on them wake and end,
+	// the askpass script directory goes once no worker uses it, and the
+	// file watch of its working tree stops.
+	a.inTab(tab, func() {
+		closeTabSyncUI(a)
+		stopAutoRefreshWatch(autoRefresh(a))
+	})
 	closingActive := i == a.activeTab
 	// Closing a tab drops its interface state rather than storing it back:
 	// the state dies with the tab. When the active tab closes, the

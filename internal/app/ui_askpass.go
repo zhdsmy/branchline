@@ -24,6 +24,11 @@ type passDialog struct {
 	queue  []*passRequest
 	closed bool
 
+	// owner is the session of the tab the dialog belongs to, set once when
+	// the tab's sync state is made: a question of a tab not on screen waits
+	// in its queue, and the tab on screen learns about it from a toast.
+	owner *repoSession
+
 	current *passRequest // UI thread; guarded by mu only inside cancelAll
 	open    bool         // UI thread
 	value   string       // UI thread
@@ -76,7 +81,10 @@ func (d *passDialog) prompter(a *app) git.Prompter {
 // wait enqueues the question, wakes the UI thread, and blocks until the dialog
 // answers. cancelAll answers ok=false so no worker ever stays parked. A dialog
 // already closed by close answers immediately: a worker arriving after
-// teardown must not park on a question nobody will ever render.
+// teardown must not park on a question nobody will ever render. The question
+// shows in the tab it belongs to; when that tab is not on screen as the
+// question reaches the window, it waits there and the tab on screen shows a
+// toast naming its repository, once per question.
 func (d *passDialog) wait(a *app, prompt string) (string, bool) {
 	req := &passRequest{prompt: strings.TrimSpace(prompt), reply: make(chan passReply, 1)}
 	d.mu.Lock()
@@ -85,10 +93,31 @@ func (d *passDialog) wait(a *app, prompt string) (string, bool) {
 		return "", false
 	}
 	d.queue = append(d.queue, req)
+	owner := d.owner
 	d.mu.Unlock()
-	a.post(func() {})
+	a.post(func() { a.noteHiddenQuestion(owner) })
 	r := <-req.reply
 	return r.answer, r.ok
+}
+
+// noteHiddenQuestion tells the user, through a toast, that a credential
+// question arrived in a tab other than the one on screen. It runs on the UI
+// thread outside any tab swap, so the active tab is the one on screen. A
+// question of the tab on screen, or of a tab already closed, needs no word.
+func (a *app) noteHiddenQuestion(owner *repoSession) {
+	if owner == nil || a.tabs[a.activeTab].session == owner {
+		return
+	}
+	for _, tab := range a.tabs {
+		if tab.session == owner {
+			name := "A repository tab"
+			if owner.HasRepo() {
+				name = owner.Meta().Name
+			}
+			a.toast = name + " is waiting for credentials"
+			return
+		}
+	}
 }
 
 // next shows the first question waiting, on the UI thread.
