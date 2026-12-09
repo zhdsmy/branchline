@@ -15,27 +15,6 @@ func tickRemoteDelete(t *testing.T, h *testHarness) {
 	h.ui.Frame()
 }
 
-// resetRecording drops the invocations a recordingRunExecutor collected so
-// far, so the count of one batch operation measures that operation alone.
-func resetRecording(e *recordingRunExecutor) {
-	e.mu.Lock()
-	e.cmds = nil
-	e.mu.Unlock()
-}
-
-// countMatching reports how many recorded invocations match the predicate.
-func countMatching(e *recordingRunExecutor, match func(args []string) bool) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	n := 0
-	for _, args := range e.cmds {
-		if match(args) {
-			n++
-		}
-	}
-	return n
-}
-
 // anyArgContains reports whether any argument holds sub as a substring.
 func anyArgContains(args []string, sub string) bool {
 	for _, a := range args {
@@ -60,7 +39,7 @@ func TestTagBatchLeaseVerifyRunsOneCommand(t *testing.T) {
 	h := newTestApp(t)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	isTagScan := func(args []string) bool {
 		return len(args) > 0 && args[0] == "for-each-ref" && hasArg(args, "refs/tags/rel-1")
@@ -71,7 +50,7 @@ func TestTagBatchLeaseVerifyRunsOneCommand(t *testing.T) {
 
 	selectTagsForBatch(t, h, "rel-1", "rel-2")
 	chooseBatchItem(t, h, "rel-1", "Push 2 Tags to 'origin'…")
-	resetRecording(rec)
+	start := rec.mark()
 	if err := h.ui.Click("Confirm Push Tags"); err != nil {
 		t.Fatalf("click Confirm Push Tags: %v", err)
 	}
@@ -79,16 +58,16 @@ func TestTagBatchLeaseVerifyRunsOneCommand(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("batch push failed: %v", err)
 	}
-	if n := countMatching(rec, isTagScan); n != 1 {
+	if n := rec.countSince(start, isTagScan); n != 1 {
 		t.Fatalf("%d for-each-ref invocations naming rel-1 during the push, want exactly the one re-verification", n)
 	}
-	if n := countMatching(rec, isPeelRead); n != 0 {
+	if n := rec.countSince(start, isPeelRead); n != 0 {
 		t.Fatalf("%d rev-parse ^{} invocations during the push, want none: the comparison reads like the snapshot", n)
 	}
 
 	selectTagsForBatch(t, h, "rel-1", "rel-2")
 	chooseBatchItem(t, h, "rel-1", "Delete 2 Tags…")
-	resetRecording(rec)
+	start = rec.mark()
 	if err := h.ui.Click("Confirm Delete Tags"); err != nil {
 		t.Fatalf("click Confirm Delete Tags: %v", err)
 	}
@@ -96,10 +75,10 @@ func TestTagBatchLeaseVerifyRunsOneCommand(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("batch delete failed: %v", err)
 	}
-	if n := countMatching(rec, isTagScan); n != 1 {
+	if n := rec.countSince(start, isTagScan); n != 1 {
 		t.Fatalf("%d for-each-ref invocations naming rel-1 during the delete, want exactly the one re-verification", n)
 	}
-	if n := countMatching(rec, isPeelRead); n != 0 {
+	if n := rec.countSince(start, isPeelRead); n != 0 {
 		t.Fatalf("%d rev-parse ^{} invocations during the delete, want none: the comparison reads like the snapshot", n)
 	}
 	if !bareHasTag(t, bareDir, "rel-1") {

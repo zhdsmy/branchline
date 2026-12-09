@@ -581,7 +581,7 @@ func TestPullDialogGuardHeadMoved(t *testing.T) {
 
 	openToolbarPullDialog(t, h)
 	moved := repo.CommitFile("ext.txt", "ext\n", "external commit")
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	if err := h.ui.Click("Confirm Pull"); err != nil {
 		t.Fatalf("click Confirm Pull: %v\ntexts=%q", err, h.ui.Texts())
@@ -595,7 +595,7 @@ func TestPullDialogGuardHeadMoved(t *testing.T) {
 	if got := gitOutTrim(t, repo.Path(), "rev-list", "--merges", "--count", "HEAD"); got != "0" {
 		t.Fatalf("merge commits after the refused pull = %q, want 0 — nothing may have been merged", got)
 	}
-	if got := rec.count("pull"); got != 0 {
+	if got := rec.countInvocations(gitCall("pull")); got != 0 {
 		t.Fatalf("guard let %d pull command(s) through, want 0", got)
 	}
 	if _, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "--quiet", "MERGE_HEAD"); err == nil {
@@ -612,7 +612,7 @@ func TestPullDialogGuardRemoteRemoved(t *testing.T) {
 	openSyncRepo(t, h, repo.StoreRepo())
 
 	openToolbarPullDialog(t, h)
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	repo.Git("remote", "remove", "origin")
 
 	mainBefore := gitOutTrim(t, repo.Path(), "rev-parse", "refs/heads/main")
@@ -625,7 +625,7 @@ func TestPullDialogGuardRemoteRemoved(t *testing.T) {
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", "refs/heads/main"); got != mainBefore {
 		t.Fatalf("main moved to %q despite the refused pull, want %q", got, mainBefore)
 	}
-	if got := rec.count("pull"); got != 0 {
+	if got := rec.countInvocations(gitCall("pull")); got != 0 {
 		t.Fatalf("guard let %d pull command(s) through, want 0", got)
 	}
 }
@@ -641,7 +641,7 @@ func TestPullDialogPreflightChecks(t *testing.T) {
 
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 
 		if err := h.ui.Click("Pull"); err != nil {
 			t.Fatalf("click Pull: %v", err)
@@ -660,7 +660,7 @@ func TestPullDialogPreflightChecks(t *testing.T) {
 		if h.app.session.Busy() {
 			t.Fatal("session busy for a pull that should not have started")
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("no-remote validation ran %d git command(s), want 0", total)
 		}
 	})
@@ -674,7 +674,7 @@ func TestPullDialogPreflightChecks(t *testing.T) {
 		repo.Git("checkout", "--detach", "HEAD")
 		h.app.session.Reload()
 		h.drain()
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 
 		if err := h.ui.Click("Pull"); err != nil {
 			t.Fatalf("click Pull: %v", err)
@@ -693,7 +693,7 @@ func TestPullDialogPreflightChecks(t *testing.T) {
 		if h.app.session.Busy() {
 			t.Fatal("session busy for a pull that should not have started")
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("detached validation ran %d git command(s), want 0", total)
 		}
 	})
@@ -709,7 +709,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		repo, _ := pullDialogFixture(t, name)
 		return repo
 	}
-	verify := func(t *testing.T, h *testHarness, rec *recordingRunExecutor) {
+	verify := func(t *testing.T, h *testHarness, rec *commandRecorder) {
 		t.Helper()
 		h.ui.Frame()
 		if syncStateFor(h.app).pullDlg.open {
@@ -719,7 +719,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("closing the dialog produced an action error: %v", err)
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("close path ran %d git command(s), want 0", total)
 		}
 	}
@@ -729,7 +729,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarPullDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		if err := h.ui.Click("Cancel"); err != nil {
 			t.Fatalf("click Cancel: %v", err)
 		}
@@ -741,7 +741,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarPullDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		h.ui.Key(0, ui.KeyEscape)
 		verify(t, h, rec)
 	})
@@ -751,7 +751,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarPullDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		// The modal is centered in the 1200x800 test window; its top-left
 		// corner is the dimmed backdrop outside the dialog.
 		h.ui.ClickAt(20, 20)
@@ -768,7 +768,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		h.openRepo(repoA.StoreRepo())
 		h.drain()
 		openToolbarPullDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 
 		// The modal covers the switcher, so a switch with the dialog open is
 		// programmatic — as opening a repository of the recent list is in the
@@ -779,7 +779,7 @@ func TestPullDialogClosePathsNeverPull(t *testing.T) {
 		if syncStateFor(h.app).pullDlg.open {
 			t.Fatal("Pull dialog survived the repository switch")
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("repository switch ran %d git command(s) against the old repository, want 0", total)
 		}
 	})
@@ -796,7 +796,7 @@ func TestPullDialogOptionClickQuickPull(t *testing.T) {
 
 	h := newTestApp(t)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	if err := h.ui.ClickWith(ui.Alt, "Pull"); err != nil {
 		t.Fatalf("Option+click Pull: %v", err)
@@ -815,14 +815,7 @@ func TestPullDialogOptionClickQuickPull(t *testing.T) {
 	}
 	// The recorded pull is exactly the quick pull of before the dialog: the
 	// upstream by configuration, merging, no rebase.
-	rec.mu.Lock()
-	var pulls [][]string
-	for _, args := range rec.cmds {
-		if len(args) > 0 && args[0] == "pull" {
-			pulls = append(pulls, args)
-		}
-	}
-	rec.mu.Unlock()
+	pulls := rec.calls(gitCall("pull"))
 	if len(pulls) != 1 {
 		t.Fatalf("recorded %d pull commands, want 1", len(pulls))
 	}

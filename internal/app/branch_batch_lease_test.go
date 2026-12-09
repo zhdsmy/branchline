@@ -66,19 +66,6 @@ func peerMovesServerBranch(t *testing.T, bareDir, branch string) string {
 	return gitOutTrim(t, peer, "rev-parse", "HEAD")
 }
 
-// recordedPushes copies the recorded git invocations that were pushes.
-func recordedPushes(e *recordingRunExecutor) [][]string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	var out [][]string
-	for _, args := range e.cmds {
-		if len(args) > 0 && args[0] == "push" {
-			out = append(out, append([]string(nil), args...))
-		}
-	}
-	return out
-}
-
 // hasArg reports whether args holds want as one exact argument.
 func hasArg(args []string, want string) bool {
 	for _, a := range args {
@@ -211,7 +198,7 @@ func TestBranchBatchDeleteLeaseDeletesLocalsAndUpstreams(t *testing.T) {
 	for _, br := range []string{"rb1", "rb2"} {
 		wantHash[br] = gitOutTrim(t, repo.Path(), "rev-parse", "refs/remotes/origin/"+br)
 	}
-	recording := installRecordingExecutor(t, h)
+	recording := installGitRecorder(t, h)
 
 	openLeaseDeleteDialog(t, h)
 	confirmLeaseDelete(t, h)
@@ -229,7 +216,7 @@ func TestBranchBatchDeleteLeaseDeletesLocalsAndUpstreams(t *testing.T) {
 	}
 
 	// Every push that deletes is leased on the commit the dialog captured.
-	pushes := recordedPushes(recording)
+	pushes := recording.calls(gitCall("push"))
 	if len(pushes) != 2 {
 		t.Fatalf("recorded %d pushes, want exactly the two deletions: %v", len(pushes), pushes)
 	}
@@ -299,7 +286,7 @@ func TestBranchBatchDeleteLeaseUntickedRunsNoPush(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	recording := installRecordingExecutor(t, h)
+	recording := installGitRecorder(t, h)
 
 	selectBranchesForBatch(t, h, "rb1", "rb2")
 	chooseBatchItem(t, h, "rb1", "Delete 2 Branches…")
@@ -311,7 +298,7 @@ func TestBranchBatchDeleteLeaseUntickedRunsNoPush(t *testing.T) {
 	if err := h.app.session.ActionErr(); err != nil {
 		t.Fatalf("unexpected batch delete error: %v", err)
 	}
-	if pushes := recordedPushes(recording); len(pushes) != 0 {
+	if pushes := recording.calls(gitCall("push")); len(pushes) != 0 {
 		t.Fatalf("the unticked box still ran %d pushes: %v", len(pushes), pushes)
 	}
 	for _, br := range []string{"rb1", "rb2"} {
@@ -344,7 +331,7 @@ func TestBranchBatchDeleteLeaseSharedUpstreamDeletesOnce(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	recording := installRecordingExecutor(t, h)
+	recording := installGitRecorder(t, h)
 	openLeaseDeleteDialog(t, h)
 	confirmLeaseDelete(t, h)
 
@@ -359,7 +346,7 @@ func TestBranchBatchDeleteLeaseSharedUpstreamDeletesOnce(t *testing.T) {
 	if bareHasBranch(t, bareDir, "shared") {
 		t.Fatal("origin/shared survived on the server")
 	}
-	pushes := recordedPushes(recording)
+	pushes := recording.calls(gitCall("push"))
 	if len(pushes) != 1 {
 		t.Fatalf("recorded %d pushes for a shared upstream, want 1: %v", len(pushes), pushes)
 	}

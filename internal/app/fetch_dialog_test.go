@@ -1,75 +1,17 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // --- helpers ---
-
-// recordingRunExecutor wraps an executor and remembers every command it ran,
-// so a test can prove a close path never started git.
-type recordingRunExecutor struct {
-	real git.Executor
-
-	mu   sync.Mutex
-	cmds [][]string
-}
-
-func (e *recordingRunExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	e.mu.Lock()
-	e.cmds = append(e.cmds, append([]string(nil), args...))
-	e.mu.Unlock()
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *recordingRunExecutor) Describe() string { return e.real.Describe() }
-
-// count reports how many recorded commands started with the subcommand.
-func (e *recordingRunExecutor) count(sub string) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	n := 0
-	for _, args := range e.cmds {
-		if len(args) > 0 && args[0] == sub {
-			n++
-		}
-	}
-	return n
-}
-
-// total reports how many commands were recorded at all.
-func (e *recordingRunExecutor) total() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return len(e.cmds)
-}
-
-// installRecordingExecutor wraps the open repository's executor in a
-// recording one, restoring it when the test ends.
-func installRecordingExecutor(t *testing.T, h *testHarness) *recordingRunExecutor {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("cannot install recording executor without an open repository")
-	}
-	wrapped := &recordingRunExecutor{real: repo.Exec}
-	repo.Exec = wrapped
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		repo.Exec = wrapped.real
-	})
-	return wrapped
-}
 
 // openToolbarFetchDialog clicks the toolbar Fetch button and asserts the
 // Fetch dialog opened.
@@ -597,7 +539,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		repo.AddBareRemote("origin")
 		return repo
 	}
-	verify := func(t *testing.T, h *testHarness, rec *recordingRunExecutor) {
+	verify := func(t *testing.T, h *testHarness, rec *commandRecorder) {
 		t.Helper()
 		h.ui.Frame()
 		if syncStateFor(h.app).fetchDlg.open {
@@ -607,7 +549,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		if err := h.app.session.ActionErr(); err != nil {
 			t.Fatalf("closing the dialog produced an action error: %v", err)
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("close path ran %d git command(s), want 0", total)
 		}
 	}
@@ -617,7 +559,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarFetchDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		if err := h.ui.Click("Cancel"); err != nil {
 			t.Fatalf("click Cancel: %v", err)
 		}
@@ -629,7 +571,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarFetchDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		h.ui.Key(0, ui.KeyEscape)
 		verify(t, h, rec)
 	})
@@ -639,7 +581,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		h := newTestApp(t)
 		openSyncRepo(t, h, repo.StoreRepo())
 		openToolbarFetchDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 		// The modal is centered in the 1200x800 test window; its top-left
 		// corner is the dimmed backdrop outside the dialog.
 		h.ui.ClickAt(20, 20)
@@ -656,7 +598,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		h.openRepo(repoA.StoreRepo())
 		h.drain()
 		openToolbarFetchDialog(t, h)
-		rec := installRecordingExecutor(t, h)
+		rec := installGitRecorder(t, h)
 
 		// The modal covers the switcher, so a switch with the dialog open is
 		// programmatic — as opening a repository of the recent list is in the
@@ -667,7 +609,7 @@ func TestFetchDialogClosePathsNeverFetch(t *testing.T) {
 		if syncStateFor(h.app).fetchDlg.open {
 			t.Fatal("Fetch dialog survived the repository switch")
 		}
-		if total := rec.total(); total != 0 {
+		if total := rec.mark(); total != 0 {
 			t.Fatalf("repository switch ran %d git command(s) against the old repository, want 0", total)
 		}
 	})
@@ -686,7 +628,7 @@ func TestFetchDialogOptionClickQuickFetch(t *testing.T) {
 
 	h := newTestApp(t)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	if err := h.ui.ClickWith(ui.Alt, "Fetch"); err != nil {
 		t.Fatalf("Option+click Fetch: %v", err)
@@ -705,14 +647,7 @@ func TestFetchDialogOptionClickQuickFetch(t *testing.T) {
 	}
 	// The recorded fetch is exactly the quick fetch of before the dialog:
 	// all remotes, pruning, no tags with a fresh store.
-	rec.mu.Lock()
-	var fetches [][]string
-	for _, args := range rec.cmds {
-		if len(args) > 0 && args[0] == "fetch" {
-			fetches = append(fetches, args)
-		}
-	}
-	rec.mu.Unlock()
+	fetches := rec.calls(gitCall("fetch"))
 	if len(fetches) != 1 {
 		t.Fatalf("recorded %d fetch commands, want 1", len(fetches))
 	}
@@ -730,7 +665,7 @@ func TestFetchDialogNoRemote(t *testing.T) {
 
 	h := newTestApp(t)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	if err := h.ui.Click("Fetch"); err != nil {
 		t.Fatalf("click Fetch: %v", err)
@@ -749,7 +684,7 @@ func TestFetchDialogNoRemote(t *testing.T) {
 	if h.app.session.Busy() {
 		t.Fatal("session busy for a fetch that should not have started")
 	}
-	if total := rec.total(); total != 0 {
+	if total := rec.mark(); total != 0 {
 		t.Fatalf("no-remote validation ran %d git command(s), want 0", total)
 	}
 }
@@ -767,7 +702,7 @@ func TestFetchDialogRemoteRemovedBeforeSubmit(t *testing.T) {
 	openSyncRepo(t, h, repo.StoreRepo())
 
 	openToolbarFetchDialog(t, h)
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	repo.Git("remote", "remove", "origin")
 
 	if err := h.ui.Click("Confirm Fetch"); err != nil {
@@ -782,7 +717,7 @@ func TestFetchDialogRemoteRemovedBeforeSubmit(t *testing.T) {
 	if !strings.Contains(err.Error(), "The remote origin no longer exists.") {
 		t.Fatalf("guard error = %q, want it to name the removed remote", err)
 	}
-	if got := rec.count("fetch"); got != 0 {
+	if got := rec.countInvocations(gitCall("fetch")); got != 0 {
 		t.Fatalf("guard let %d fetch command(s) through, want 0", got)
 	}
 	if _, ok := h.ui.AccessByRole(ui.RoleStatus, "Repository Error"); !ok {

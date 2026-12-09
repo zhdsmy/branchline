@@ -67,6 +67,20 @@ func (r *commandRecorder) countSince(mark int, match func(args []string) bool) i
 	return n
 }
 
+// calls copies the recorded invocations that match accepts, or every one
+// when match is nil, so a test can read their arguments.
+func (r *commandRecorder) calls(match func(args []string) bool) [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out [][]string
+	for _, args := range r.args {
+		if match == nil || match(args) {
+			out = append(out, append([]string(nil), args...))
+		}
+	}
+	return out
+}
+
 // gitCall matches invocations of the git subcommand sub, past any leading
 // -c or -C pairs, whose arguments also hold every one of with.
 func gitCall(sub string, with ...string) func(args []string) bool {
