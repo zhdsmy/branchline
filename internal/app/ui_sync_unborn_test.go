@@ -39,7 +39,7 @@ func newLoggedApp(t *testing.T, initial ...store.Repo) (*testHarness, *git.Comma
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
 		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
-	mirrorActivityCommands(h.app, cmdLog)
+	mirrorActivityCommands(t, h.app, cmdLog)
 	return h, cmdLog
 }
 

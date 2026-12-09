@@ -47,13 +47,18 @@ func activityEntries(h *testHarness) []*activityEntry {
 // mirrorActivityCommands copies every command recorded in Activity write
 // entries into dst whenever entries change, so test helpers observing all Git
 // commands through one CommandLog see writes without the session sharing dst
-// across entries.
-func mirrorActivityCommands(a *app, dst *git.CommandLog) {
+// across entries. An entry that dropped records past the cap fails the test
+// through t.Errorf, which is safe from whichever goroutine fires onChange:
+// dst would otherwise miss the dropped commands silently.
+func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
 	seen := map[*activityEntry]int{}
 	prev := a.session.activity.onChange
 	a.session.activity.onChange = func() {
 		for _, e := range a.session.activity.entries {
-			cmds, _ := e.commands()
+			cmds, dropped := e.commands()
+			if dropped > 0 {
+				t.Errorf("the activity entry %q dropped %d record(s) past the %d-entry cap: the mirrored command log misses them", e.label, dropped, git.MaxLoggedCommands)
+			}
 			for _, cmd := range cmds[seen[e]:] {
 				var err error
 				if cmd.ExitCode != 0 {
