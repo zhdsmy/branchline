@@ -101,28 +101,11 @@ func TestRemoteBranchPullIntoMergeAndUpToDateToast(t *testing.T) {
 		t.Fatalf("right-click origin/feature: %v", err)
 	}
 	h.ui.Frame()
-	want := []string{
-		"Checkout…",
-		"-",
-		"Pull into 'main'…",
-		"-",
-		"Merge into 'main'…",
-		"Rebase 'main' on 'origin/feature'…",
-		"Interactively Rebase on 'origin/feature'…",
-		"-",
-		"New Branch…",
-		"New Tag…",
-		"New Worktree…",
-		"-",
-		"Delete 'origin/feature'…",
-		"-",
-		"Show Only 'origin/feature' in History",
-		"-",
-		"Copy Branch Name",
-	}
-	if menu := h.ui.Menu(); !slices.Equal(menu, want) {
-		t.Fatalf("remote branch menu = %q, want %q", menu, want)
-	}
+	// The full remote-branch menu shape is pinned by
+	// TestRemoteBranchCheckoutCreatesTrackingBranch.
+	menu := h.ui.Menu()
+	requireMenuGroupStart(t, menu, "Checkout…")
+	requireMenuAdjacent(t, menu, "Checkout…", "-", "Pull into 'main'…", "-", "Merge into 'main'…")
 	if err := h.ui.ChooseMenuItem("Pull into 'main'…"); err != nil {
 		t.Fatalf("choose Pull into 'main'…: %v", err)
 	}

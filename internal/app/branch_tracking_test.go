@@ -833,6 +833,7 @@ func TestBranchMenuFastForwardGuardUpstreamConfigChangedExternally(t *testing.T)
 // The local branch context menu orders Merge, Rebase, Fast-Forward/Tracking,
 // Pull/Push, and Rename/Delete/Copy with single separators between sections
 // both with and without remotes.
+// This is the only shape pin of the local branch context menu: adding an item there updates it here.
 func TestBranchMenuOrderWithTrackingSyncAndManage(t *testing.T) {
 	repo := newGitRepo(t, "branch-menu-order")
 	trackingFixture(t, repo)

@@ -123,6 +123,8 @@ func TestChangedFileListHistoryRowContextMenu(t *testing.T) {
 // context menu — File History and Blame belong to one commit, not to a
 // range — while the rows of the search detail carry none: right-clicking
 // them opens nothing.
+// This exclusivity check repeats the comparison file row shape that
+// TestOpenFileMenuOrder pins: adding an item to that menu updates both.
 func TestChangedFileListCompareAndSearchRowsHaveNoMenu(t *testing.T) {
 	h, _, base, head := openBigCommitDetail(t, "cfl-nomenu", 20)
 

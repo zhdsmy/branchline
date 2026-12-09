@@ -498,9 +498,8 @@ func TestBranchCopyNameRemoteBranch(t *testing.T) {
 		t.Fatalf("right-click remote branch row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	menu := h.ui.Menu()
-	if len(menu) < 2 || menu[len(menu)-2] != "-" || menu[len(menu)-1] != "Copy Branch Name" {
-		t.Fatalf("remote branch menu %q does not end with separator + Copy Branch Name", menu)
-	}
+	requireMenuLast(t, menu, "Copy Branch Name")
+	requireMenuGroupStart(t, menu, "Copy Branch Name")
 	if err := h.ui.ChooseMenuItem("Copy Branch Name"); err != nil {
 		t.Fatalf("choose Copy Branch Name: %v; menu=%q", err, menu)
 	}

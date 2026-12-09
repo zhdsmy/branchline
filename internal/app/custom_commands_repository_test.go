@@ -274,11 +274,9 @@ func TestCustomCommandRepositoryMenuShapeAndOrder(t *testing.T) {
 		t.Errorf("the item before Custom Commands is %q, want a separator opening its group", repoMenu[parentIdx-1].Type)
 	}
 	// Reflog…, Add .gitignore Template…, Git LFS… and Statistics… share the
-	// settings group right before Repository Settings…, so the separator
-	// opening the group sits four items earlier.
-	if repoMenu[settingsIdx-5].Type != mygo.MenuItemSeparator {
-		t.Errorf("the item opening the settings group is %q, want a separator", repoMenu[settingsIdx-5].Type)
-	}
+	// settings group right before Repository Settings…, so a separator
+	// opens the group at Reflog….
+	requireMenuGroupStart(t, menuBarEntries(repoMenu), menuIDReflog)
 	parent := repoMenu[parentIdx]
 	if parent.Label != "Custom Commands" {
 		t.Errorf("submenu label = %q, want Custom Commands", parent.Label)

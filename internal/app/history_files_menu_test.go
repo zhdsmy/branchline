@@ -35,6 +35,7 @@ func rightClickAllFilesRow(t *testing.T, h *testHarness, rowLabel string) []stri
 
 // The file row's menu is Open, Open With…, Quick Look, a separator, File
 // History…, Blame…, a separator, Copy Path — nothing else.
+// This is the only shape pin of the All Files file row menu: adding an item there updates it here.
 func TestHistoryAllFilesFileRowMenuOrder(t *testing.T) {
 	repo, head, _ := historyFilesMenuFixture(t, "hfiles-menu-order")
 	h := openAllFilesAtCommit(t, repo, head, "menu fixture")
@@ -156,6 +157,9 @@ func TestHistoryAllFilesFileRowCopyPath(t *testing.T) {
 
 // The submodule row's menu keeps the same shape but disables every item
 // but Copy Path, which still copies.
+// This repeats the All Files file row shape that
+// TestHistoryAllFilesFileRowMenuOrder pins: adding an item to that menu
+// updates both.
 func TestHistoryAllFilesSubmoduleRowMenuDisabledItems(t *testing.T) {
 	repo, head, _ := historyFilesMenuFixture(t, "hfiles-menu-sub")
 	h := openAllFilesAtCommit(t, repo, head, "menu fixture")

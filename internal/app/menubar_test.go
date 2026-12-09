@@ -139,6 +139,7 @@ type menuSpecItem struct {
 // meet only when they touch the same menu. The application menu's label is
 // the running app's name, so the group names here document the position
 // instead of matching a label.
+// This is the only shape pin of the menu bar's ID-bearing items: adding an item there updates it here.
 var menuBarSpec = []struct {
 	menu  string
 	items []menuSpecItem
@@ -222,6 +223,8 @@ func idsOfSpec(items []menuSpecItem) []string {
 // the ID-bearing items inside each menu matches the specification, and
 // every entry holds its exact label, accelerator and a Click handler. No
 // two items of the whole bar share one accelerator.
+// This is the only pin of the top-level menu order: adding a top-level
+// menu updates it here.
 func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)

@@ -17,6 +17,7 @@ import (
 // build the name in exactly as the menu does. The Edit and Window menus
 // hold no custom item, so they are out of this pin as they are out of the
 // command table.
+// This is the only shape pin of the application, File, View and Repository menus: adding an item there updates it here.
 var menuBarShapeSpec = []struct {
 	menu  string
 	lines []string
@@ -148,6 +149,8 @@ func quickLaunchCommandRows(items []command.Item) []command.Item {
 // order: the application menu's Settings… first, then the File, View and
 // Repository menus' commands in menu order, without Quick Launch… — the
 // palette never lists itself. The triple is ID, title and detail.
+// This is the only pin of the palette's command rows: adding a menu-bar
+// command updates it here.
 var wantCommandRows = [][3]string{
 	{"cmd:menu.check-for-updates", "Check for Updates…", "App menu"},
 	{"cmd:menu.settings", "Settings…", "App menu"},

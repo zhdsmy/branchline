@@ -114,20 +114,14 @@ func TestFileResetAtCommitRestoresModifiedFile(t *testing.T) {
 	clickCommitRow(t, h, fx.c3, "a v3")
 	h.drain()
 
-	// The menu order is exact: the two read-only entries, a separator, then
-	// the two reset entries.
+	// The two reset entries close the menu in a group of their own; the
+	// row menu's full shape is pinned by TestOpenFileMenuOrder.
 	if err := h.ui.RightClick(fileRowLabel("a.txt")); err != nil {
 		t.Fatalf("right-click %q: %v\ntexts=%q", fileRowLabel("a.txt"), err, h.ui.Texts())
 	}
 	menu := h.ui.Menu()
-	wantMenu := []string{
-		"Open", "Open With…", "Quick Look", "-",
-		"Open in External Diff Tool", "File History…", "Blame…", "Copy as Patch", "-",
-		"Reset File to State at Commit…", "Reset File to State Before Commit…",
-	}
-	if !slices.Equal(menu, wantMenu) {
-		t.Fatalf("file row menu = %q, want %q", menu, wantMenu)
-	}
+	requireMenuAdjacent(t, menu, "-", "Reset File to State at Commit…", "Reset File to State Before Commit…")
+	requireMenuLast(t, menu, "Reset File to State Before Commit…")
 	if err := h.ui.ChooseMenuItem("Reset File to State at Commit…"); err != nil {
 		t.Fatalf("choose reset-at item: %v", err)
 	}
