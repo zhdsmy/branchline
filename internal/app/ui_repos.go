@@ -394,10 +394,12 @@ func (a *app) switcherFootButton(c *ui.Context, st *reposUIState, label string, 
 // addLocalRepo picks a folder in the background, reduces it to the root of
 // the repository it is in, saves and opens it. Canceling the picker is
 // silent; a folder outside any repository opens the not-a-git notice. The
-// saved settings are captured on the UI thread: the picker worker never reads
-// the store.
+// saved settings and the starting tab are captured on the UI thread: the
+// picker worker never reads the store, and the repository opens in the tab
+// the add started in.
 func (a *app) addLocalRepo(st *reposUIState) {
 	win := a.win
+	origin := a.currentTab()
 	var prefs store.Settings
 	if a.store != nil {
 		prefs = a.store.Settings()
@@ -407,16 +409,17 @@ func (a *app) addLocalRepo(st *reposUIState) {
 		if err != nil || dir == "" {
 			return
 		}
-		a.addLocalRepoAt(st, prefs, dir)
+		a.addLocalRepoAt(st, origin, prefs, dir)
 	})
 }
 
 // addLocalRepoAt is the worker body everything adding a local folder shares —
 // the picker of Add Local Repository and a folder dropped on the window. It
 // runs inside a background worker: dir reduces to the root of the repository
-// it is in, saves and opens it. A folder outside any repository opens the
-// not-a-git notice; any other error reads as a toast.
-func (a *app) addLocalRepoAt(st *reposUIState, prefs store.Settings, dir string) {
+// it is in, saves and opens it in origin, the tab the add started in (see
+// openRepoFrom). A folder outside any repository opens the not-a-git notice;
+// any other error reads as a toast.
+func (a *app) addLocalRepoAt(st *reposUIState, origin *repoTab, prefs store.Settings, dir string) {
 	repo := git.New(store.Repo{Kind: store.Local, Path: dir}.ExecutorFor(prefs))
 	top, topErr := repo.TopLevel()
 	a.post(func() {
@@ -429,22 +432,39 @@ func (a *app) addLocalRepoAt(st *reposUIState, prefs store.Settings, dir string)
 			a.toast = fmt.Sprintf("Cannot open %s: %s", dir, git.RedactText(topErr.Error()))
 			return
 		}
-		a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
+		a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 	})
 }
 
 // addAndOpenRepo saves meta in the store and opens it, surfacing a
 // persistence failure instead of opening an unsaved repository.
 func (a *app) addAndOpenRepo(meta store.Repo) {
-	if a.store != nil {
-		saved, err := a.store.Add(meta)
-		if err != nil {
-			a.toast = "Cannot save the repository list: " + err.Error()
-			return
-		}
-		meta = saved
+	if saved, ok := a.addRepo(meta); ok {
+		a.openRepo(saved)
 	}
-	a.openRepo(meta)
+}
+
+// addAndOpenRepoFrom is addAndOpenRepo for a window-level completion of a
+// flow that started in origin: the saved repository opens through
+// openRepoFrom.
+func (a *app) addAndOpenRepoFrom(origin *repoTab, meta store.Repo) {
+	if saved, ok := a.addRepo(meta); ok {
+		a.openRepoFrom(origin, saved)
+	}
+}
+
+// addRepo saves meta in the store and returns the saved entry; a failure
+// reads as a toast and reports false. Without a store meta is returned as is.
+func (a *app) addRepo(meta store.Repo) (store.Repo, bool) {
+	if a.store == nil {
+		return meta, true
+	}
+	saved, err := a.store.Add(meta)
+	if err != nil {
+		a.toast = "Cannot save the repository list: " + err.Error()
+		return meta, false
+	}
+	return saved, true
 }
 
 // removeRepo drops r from the repository list without touching any file.
@@ -756,6 +776,7 @@ func (a *app) checkSSHForm(st *reposUIState, add bool) {
 	repo := a.sshRepoForForm(r)
 	st.sshBusy, st.sshResult = true, ""
 	gen := st.sshGen
+	origin := a.currentTab()
 
 	a.spawn(func() {
 		top, err := repo.TopLevel()
@@ -803,7 +824,7 @@ func (a *app) checkSSHForm(st *reposUIState, add bool) {
 					st.sshResult, st.sshFailed = "Cannot save the repository list: "+addErr.Error(), true
 					return
 				}
-				a.openRepo(saved)
+				a.openRepoFrom(origin, saved)
 				st.sshGen++
 				st.sshOpen = false
 			}

@@ -39,6 +39,7 @@ func (a *app) repoDropTarget(e ui.Element) {
 	}
 	dir := paths[0]
 	st := a.reposUI()
+	origin := a.currentTab()
 	var prefs store.Settings
 	if a.store != nil {
 		prefs = a.store.Settings()
@@ -50,6 +51,6 @@ func (a *app) repoDropTarget(e ui.Element) {
 			})
 			return
 		}
-		a.addLocalRepoAt(st, prefs, dir)
+		a.addLocalRepoAt(st, origin, prefs, dir)
 	})
 }

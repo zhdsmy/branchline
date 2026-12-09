@@ -1,6 +1,10 @@
 package app
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/zhdsmy/branchline/internal/store"
+)
 
 // repoTab is one repository tab: its session, and its interface state while
 // the tab is not active. The active tab's interface state lives in the
@@ -145,6 +149,36 @@ func (a *app) postInTab() func(func()) {
 			a.inTab(tab, fn)
 		})
 	}
+}
+
+// openRepoFrom opens meta for a flow that started in origin — the tab
+// current when the flow began, captured on the UI thread — from a
+// window-level completion, never inside a tab swap. With the user still in
+// origin it opens exactly as openRepo does, switching to a tab already
+// holding the repository. Once the user went elsewhere it never takes the
+// window away from the tab on screen: a repository already open in some tab
+// stays there with a toast, otherwise it opens in origin, or in a new tab
+// added behind the strip when origin was closed meanwhile, with a toast
+// naming it. The tab on screen and its interface state stay untouched.
+func (a *app) openRepoFrom(origin *repoTab, meta store.Repo) {
+	if origin == a.tabs[a.activeTab] {
+		a.openRepo(meta)
+		return
+	}
+	if meta.ID != "" {
+		for _, tab := range a.tabs {
+			if tab.session.HasRepo() && tab.session.Meta().ID == meta.ID {
+				a.toast = meta.Name + " is already open in its tab"
+				return
+			}
+		}
+	}
+	if !a.hasTab(origin) {
+		a.addTab()
+		origin = a.tabs[len(a.tabs)-1]
+	}
+	a.inTab(origin, func() { a.openRepo(meta) })
+	a.toast = "Opened " + meta.Name + " in its tab"
 }
 
 // cycleTab activates the tab delta positions from the active one, wrapping
