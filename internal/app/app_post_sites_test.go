@@ -297,17 +297,6 @@ func taken(a *app) { post := a.postInTab(); post(func() {}) }
 	}
 }
 
-// openInCurrentTab is the known problem of the repository-adding flows:
-// the completion opens the repository in whichever tab is current when it
-// arrives, not the tab the flow started in.
-var openInCurrentTab = map[string]string{
-	"a.session":        "opens the repository in the tab current at completion, not the tab the flow started in",
-	"a.route":          "openRepo resets the navigation of that same current tab",
-	"a.history":        "openRepo resets the navigation of that same current tab",
-	"a.forward":        "openRepo resets the navigation of that same current tab",
-	"a.selectedRepoID": "openRepo resets the navigation of that same current tab",
-}
-
 // foregroundEvents is the known problem of the foreground events: the
 // window's foreground flag lives in the active tab's auto-refresh state.
 var foregroundEvents = map[string]string{
@@ -346,15 +335,15 @@ var postSites = map[string]postSite{
 	"open_terminal.go openInTerminal#3":                {"window", "toast only", nil},
 	"ui_askpass.go wait#1":                             {"window", "wakes the UI thread for a credential prompt", nil},
 	"ui_clone.go pickParentFolder#1":                   {"tab", "the picked folder fills the starting tab's worktree dialog or a window dialog", nil},
-	"ui_clone.go runClone#1":                           {"window", "clone dialog state", openInCurrentTab},
-	"ui_clone.go runCloneSSH#1":                        {"window", "clone dialog state", openInCurrentTab},
+	"ui_clone.go runClone#1":                           {"tab", "the clone dialog closes, then the repository opens in the starting tab through openRepoFrom", nil},
+	"ui_clone.go runCloneSSH#1":                        {"tab", "the clone dialog closes, then the repository opens in the starting tab through openRepoFrom", nil},
 	"ui_external_diff.go externalDiffUI#1":             {"window", "sweeps the window's snapshot folder", nil},
 	"ui_external_diff.go openExternalDiff#1":           {"window", "toast only; the repository was captured at the click", nil},
 	"ui_merge_tool.go runMergeTool#1":                  {"window", "lifts the running mark of the window's merge tool state", nil},
 	"ui_merge_tool.go runMergeTool#2":                  {"window", "toast only", nil},
 	"ui_merge_tool.go runMergeTool#3":                  {"tab", "keeps the result in the window's state; the direct write back runs in the starting tab through inTab", nil},
-	"ui_new_repo.go initNewRepoHere#1":                 {"window", "Add Repository notice", openInCurrentTab},
-	"ui_new_repo.go runNewRepo#1":                      {"window", "New Repository dialog state", openInCurrentTab},
+	"ui_new_repo.go initNewRepoHere#1":                 {"tab", "the Add Repository notice closes, then the repository opens in the starting tab through openRepoFrom", nil},
+	"ui_new_repo.go runNewRepo#1":                      {"tab", "the New Repository dialog closes, then the repository opens in the starting tab through openRepoFrom", nil},
 	"ui_open_file.go startOpenFile#1":                  {"window", "toast only", nil},
 	"ui_open_file.go startOpenFile#2":                  {"window", "window picker state and toast", nil},
 	"ui_open_file.go startOpenFile#3":                  {"window", "window picker state", nil},
@@ -367,12 +356,12 @@ var postSites = map[string]postSite{
 	"ui_remote_edit.go deleteRemoteEditCopy#1":         {"window", "window remote-edit entries", nil},
 	"ui_remote_edit.go discardRemoteEdit#1":            {"window", "window remote-edit entries", nil},
 	"ui_remote_edit.go discardRemoteEdit#2":            {"window", "window remote-edit entries", nil},
-	"ui_remote_edit.go openRemoteEdit#1":               {"tab", "opens the copy in the starting tab; the window entry stays downloading when that tab closes first", nil},
-	"ui_remote_web.go remoteWebFrame#1":                {"window", "native browser callback", map[string]string{"a.session": "a browser failure after a tab switch lands in the tab on screen"}},
+	"ui_remote_edit.go openRemoteEdit#1":               {"tab", "settles the window entry, then shows the error or opens the copy in the starting tab through inTab", nil},
+	"ui_remote_web.go remoteWebFrame#1":                {"tab", "the browser failure shows in the starting tab through inTab, dropped once it closed", nil},
 	"ui_repo_drop.go repoDropTarget#1":                 {"window", "toast only", nil},
 	"ui_repo_settings.go submitRepoSettings#1":         {"tab", "the starting tab's repository settings", nil},
-	"ui_repos.go addLocalRepoAt#1":                     {"window", "Add Local notice", openInCurrentTab},
-	"ui_repos.go checkSSHForm#1":                       {"window", "Add SSH form", openInCurrentTab},
+	"ui_repos.go addLocalRepoAt#1":                     {"tab", "the Add Local notice, or the repository opening in the starting tab through openRepoFrom", nil},
+	"ui_repos.go checkSSHForm#1":                       {"tab", "the Add SSH form closes, then the repository opens in the starting tab through openRepoFrom", nil},
 	"ui_scan_repos.go scanReposAdd#1":                  {"window", "scan dialog progress", nil},
 	"ui_scan_repos.go scanReposAdd#2":                  {"window", "scan dialog adds to the repository list", nil},
 	"ui_scan_repos.go scanReposPickFolder#1":           {"window", "scan dialog folder", nil},
