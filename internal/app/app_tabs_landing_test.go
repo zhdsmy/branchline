@@ -341,3 +341,107 @@ func TestRepoTabRemoteEditDownloadSettlesAfterTabClose(t *testing.T) {
 		})
 	}
 }
+
+// landingHistoryTabs opens repoA's History page in a first tab and repoB's in
+// a second, and returns to the first.
+func landingHistoryTabs(t *testing.T, h *testHarness, repoA, repoB store.Repo) []*repoTab {
+	t.Helper()
+	openHistoryPage(t, h, repoA)
+	h.app.addTab()
+	h.app.switchTab(1)
+	openHistoryPage(t, h, repoB)
+	h.app.switchTab(0)
+	h.drain()
+	return append([]*repoTab(nil), h.app.tabs...)
+}
+
+// TestRepoTabCopyPatchBackgroundWritesClipboard chooses Copy as Patch in tab
+// A and switches to tab B while the read is held: the patch reaches the
+// clipboard on the next frame, with tab B still on screen.
+func TestRepoTabCopyPatchBackgroundWritesClipboard(t *testing.T) {
+	fa := newGitRepo(t, "land-copy-a")
+	hashA := fa.CommitFile("a.txt", "one\n", "commit of a")
+	fb := newGitRepo(t, "land-copy-b")
+	fb.CommitFile("b.txt", "one\n", "commit of b")
+
+	h := newTestApp(t)
+	tabs := landingHistoryTabs(t, h, fa.StoreRepo(), fb.StoreRepo())
+	h.ui.SetClipboard("")
+	h.queue.PauseWorkers()
+	chooseCopyAsPatch(t, h, hashA, "commit of a")
+	w := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.drain()
+
+	requireActiveTab(t, h, tabs[1])
+	want := gitShowEmail(t, fa.Path(), hashA)
+	if got := h.ui.Clipboard(); got != want {
+		t.Fatalf("clipboard after tab A's copy = %d bytes %q, want tab A's patch %q", len(got), firstLine(got), firstLine(want))
+	}
+	requireShown(t, h, "Patch copied")
+}
+
+// runQueuedUntil runs queued UI callbacks one at a time until done reports
+// true, failing after max callbacks.
+func runQueuedUntil(t *testing.T, h *testHarness, max int, done func() bool, what string) {
+	t.Helper()
+	for range max {
+		if done() {
+			return
+		}
+		h.queue.RunNext(t)
+	}
+	if !done() {
+		t.Fatalf("%s after %d callbacks", what, max)
+	}
+}
+
+// TestRepoTabPatchExportSamePathAcrossTabs saves a patch from tab A and then
+// one from tab B to the same file, tab A's read started first and finishing
+// last: only the export started last counts, so the file keeps tab B's patch
+// and tab A reports no success.
+func TestRepoTabPatchExportSamePathAcrossTabs(t *testing.T) {
+	fa := newGitRepo(t, "land-export-a")
+	hashA := fa.CommitFile("a.txt", "one\n", "commit of a")
+	fb := newGitRepo(t, "land-export-b")
+	hashB := fb.CommitFile("b.txt", "two\n", "commit of b")
+	out := filepath.Join(t.TempDir(), "shared.patch")
+	installPatchSavePicker(t, func() (string, error) { return out, nil })
+
+	h := newTestApp(t)
+	landingHistoryTabs(t, h, fa.StoreRepo(), fb.StoreRepo())
+	h.queue.PauseWorkers()
+	chooseSaveAsPatch(t, h, hashA, "commit of a")
+	h.queue.ReleaseWorker(h.queue.WaitWorker(t)) // tab A's save panel
+	h.queue.RunNext(t)
+	readA := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+
+	h.app.switchTab(1)
+	h.ui.Frame()
+	chooseSaveAsPatch(t, h, hashB, "commit of b")
+	wantB := gitShowEmail(t, fb.Path(), hashB)
+	runQueuedUntil(t, h, 50, func() bool {
+		got, err := os.ReadFile(out)
+		return err == nil && string(got) == wantB
+	}, "tab B's export never wrote its patch")
+	runQueuedUntil(t, h, 50, func() bool { return h.app.toast != "" }, "tab B's export never reported")
+	h.ui.Frame()
+	requireShown(t, h, "Saved shared.patch")
+	h.ui.Frame()
+
+	// The toast of tab B's export stays on screen for a while, so tab A's
+	// outcome is read before any frame takes it: nothing must be pending.
+	h.queue.ReleaseWorker(readA)
+	h.queue.Drain(t)
+	if h.app.toast != "" {
+		t.Fatalf("tab A's superseded export reported %q, want nothing", h.app.toast)
+	}
+	h.ui.Frame()
+	if got := readFileString(t, out); got != wantB {
+		t.Fatalf("the file holds %q after tab A's older export finished, want tab B's patch %q", firstLine(got), firstLine(wantB))
+	}
+}
