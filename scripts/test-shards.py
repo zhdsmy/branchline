@@ -4,14 +4,26 @@
 Uses only the Python 3 standard library. Run from the repository root:
 
     python3 scripts/test-shards.py [--race] [--shards N] [--timeout 30m]
-        [--split PKG ...] [--keep-logs] [PKG ...]
+        [--split PKG ...] [--pkg-shards PKG=N ...] [--durations FILE]
+        [--keep-logs] [PKG ...]
 
 The package patterns default to ./... and are expanded with `go list`.
 Every package's top-level test names are collected with `go test -list '.*'`.
 Packages named by --split (default ./internal/app) are divided into --shards
-processes (default 4) by round-robin over the sorted test names, each shard
-running `go test -run '^(name1|name2|...)$'`; every other package runs as one
-process. All processes start at the same time, write `go test -json` output
+processes (default 4); --pkg-shards PKG=N divides PKG into N processes
+(default ./internal/git=2, none with --race). Each shard runs
+`go test -run '^(name1|name2|...)$'`; every other package runs as one process.
+
+Shards are balanced by each test's seconds in earlier runs: longest first,
+each into the shard with the smallest planned total. The seconds are kept
+per mode (plain, race), package and top-level test in
+branchline-test-durations.json in the git common directory (shared by all
+worktrees; --durations FILE picks another file) and merged after every run
+that was not interrupted. A race run without race data borrows the plain
+data; a test without data costs its package's median; a package without
+data is split by round-robin over the sorted test names.
+
+All processes start at the same time, write `go test -json` output
 to per-process log files in a temporary directory, and run with the default
 SIGHUP disposition (this script is often invoked from environments where
 SIGHUP is ignored, and tests must not inherit that).
@@ -461,6 +473,53 @@ def build_jobs(packages, split_counts, listed, log_dir, durations_for=None):
     return jobs
 
 
+def plan_summary(jobs, path, warning, borrowed, race):
+    """One line naming how the split packages were divided."""
+    split = sorted({job.package for job in jobs if job.shard_index is not None})
+    balanced = sorted({job.package for job in jobs
+                       if job.shard_index is not None and job.planned is not None})
+    if not split:
+        return "round-robin (no package is split)"
+    if not balanced:
+        if path is None:
+            reason = "no durations: not in a git repository"
+        elif warning:
+            reason = f"unreadable durations file {path}"
+        else:
+            reason = f"no durations for the split packages in {path}"
+        return f"round-robin ({reason})"
+    line = f"balanced by durations ({path})"
+    unbalanced = [package for package in split if package not in balanced]
+    if unbalanced:
+        line += f"; round-robin for {', '.join(unbalanced)} (no durations)"
+    lent = [package for package in balanced if package in borrowed]
+    if lent:
+        line += (f"; {mode_key(race)} run uses {mode_key(not race)} "
+                 f"durations for {', '.join(lent)}")
+    return line
+
+
+def record_durations(path, jobs, race):
+    """Merge this run's top-level test seconds into the durations file.
+
+    The file is read again just before the merge, so another run that
+    finished in the meantime keeps its tests.
+    """
+    results = {}
+    for job in jobs:
+        try:
+            text = job.log_path.read_text(errors="replace")
+        except OSError:
+            continue
+        results.setdefault(job.package, {}).update(parse_elapsed(text))
+    data, _ = load_durations(path)
+    try:
+        save_durations(path, merge_durations(data, race, results))
+    except OSError as exc:
+        print(f"test-shards: warning: cannot write durations file {path}: {exc}",
+              file=sys.stderr)
+
+
 def run_jobs(jobs, race, timeout):
     """Start all jobs at once and wait for them.
 
@@ -530,6 +589,9 @@ def main():
                         help="split PKG into N shards (repeatable; N=1 runs it "
                              "whole); default ./internal/git=2 without --race, "
                              "none with --race")
+    parser.add_argument("--durations", default=None, metavar="FILE",
+                        help="per-test durations file (default "
+                             f"{DURATIONS_NAME} in the git common directory)")
     parser.add_argument("--keep-logs", action="store_true",
                         help="keep the per-process log directory even on success")
     parser.add_argument("packages", nargs="*", metavar="PKG",
@@ -566,8 +628,30 @@ def main():
               f"({list_errors[package]}); running the package whole, "
               "individual results cannot be verified", file=sys.stderr)
 
+    if arguments.durations:
+        durations_path = Path(arguments.durations)
+    else:
+        durations_path = default_durations_path()
+    durations, durations_warning = {}, None
+    if durations_path is None:
+        print("test-shards: warning: no git directory; durations are not "
+              "recorded (use --durations FILE)", file=sys.stderr)
+    else:
+        durations, durations_warning = load_durations(durations_path)
+        if durations_warning:
+            print(f"test-shards: warning: {durations_warning}", file=sys.stderr)
+    borrowed = set()
+
+    def durations_for(package):
+        tests, borrow = lookup_durations(durations, arguments.race, package)
+        if borrow:
+            borrowed.add(package)
+        return tests
+
     log_dir = Path(tempfile.mkdtemp(prefix="branchline-test-shards-"))
-    jobs = build_jobs(packages, split_counts, listed, log_dir)
+    jobs = build_jobs(packages, split_counts, listed, log_dir, durations_for)
+    print("test-shards: shard plan: " + plan_summary(
+        jobs, durations_path, durations_warning, borrowed, arguments.race))
     total = sum(len(names) for names, error in listed.values() if not error)
     shards_note = ""
     if split_counts:
@@ -594,10 +678,13 @@ def main():
     skipped_names = []
     process_failures = 0
     for job in sorted(jobs, key=lambda j: (j.package, j.shard_index or 0)):
+        planned = "" if job.planned is None else f", planned {job.planned:.1f} s"
         print(f"{job.label()}: {len(job.names)} tests, "
-              f"exit {job.returncode}, {job.elapsed:.1f} s")
+              f"exit {job.returncode}, {job.elapsed:.1f} s{planned}")
         if job.returncode != 0:
             process_failures += 1
+    if durations_path is not None:
+        record_durations(durations_path, jobs, arguments.race)
     for package in sorted(packages):
         names, error = listed[package]
         if error:
