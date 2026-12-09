@@ -191,67 +191,24 @@ func TestStatisticsOpenReadsCurrentBranch(t *testing.T) {
 	}
 }
 
-// statsLogCounter counts git log invocations. The mutex covers the counter
-// against the session's other background traffic on loaded machines.
-type statsLogCounter struct {
-	real git.Executor
-	mu   sync.Mutex
-	logs int
-}
-
-func (e *statsLogCounter) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "log" {
-		e.mu.Lock()
-		e.logs++
-		e.mu.Unlock()
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *statsLogCounter) Describe() string { return e.real.Describe() }
-
-func (e *statsLogCounter) count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.logs
-}
-
-// installStatsLogCounter wraps the open repository's executor so every git
-// log invocation counts, and returns the counter.
-func installStatsLogCounter(t *testing.T, h *testHarness) *statsLogCounter {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("no open repository to wrap")
-	}
-	counting := &statsLogCounter{real: repo.Exec}
-	repo.Exec = counting
-	t.Cleanup(func() {
-		if repo.Exec == counting {
-			repo.Exec = counting.real
-		}
-	})
-	return counting
-}
-
 // Switching the scope to All Branches reads once; switching back to the
 // already-read Current Branch runs no git log at all, and neither does
 // moving between the periods. Closing and reopening reads again.
 func TestStatisticsScopeCacheAndPeriodSwitch(t *testing.T) {
 	repo := statsUIFixture(t, "stats-cache")
 	h := openChangesHarness(t, repo)
-	counting := installStatsLogCounter(t, h)
+	counting := installGitRecorder(t, h)
 
 	openStatisticsThroughMenu(t, h)
 	h.drain()
-	if got := counting.count(); got != 1 {
+	if got := counting.countInvocations(gitCall("log")); got != 1 {
 		t.Fatalf("opening the dialog ran %d log commands, want 1", got)
 	}
 
 	// Switching to All Branches reads the other scope.
 	clickStatsRadio(t, h, "All Branches")
 	h.drain()
-	if got := counting.count(); got != 2 {
+	if got := counting.countInvocations(gitCall("log")); got != 2 {
 		t.Fatalf("switching to All Branches read %d logs total, want 2", got)
 	}
 	if st := statsStateOf(h); st.scope != 1 {
@@ -262,16 +219,16 @@ func TestStatisticsScopeCacheAndPeriodSwitch(t *testing.T) {
 	// this opening.
 	clickStatsRadio(t, h, "Current Branch")
 	h.drain()
-	if got := counting.count(); got != 2 {
+	if got := counting.countInvocations(gitCall("log")); got != 2 {
 		t.Fatalf("switching back to Current Branch read again: %d logs, want 2", got)
 	}
 
 	// Switching periods never runs git, and the numbers change: Last 30
 	// Days drops the fixture's old commits.
-	before := counting.count()
+	before := counting.countInvocations(gitCall("log"))
 	clickStatsRadio(t, h, "Last 30 Days")
 	h.ui.Frame()
-	if got := counting.count(); got != before {
+	if got := counting.countInvocations(gitCall("log")); got != before {
 		t.Fatalf("switching the period ran %d extra log commands, want none", got-before)
 	}
 	if h.ui.HasText(statsFixtureSummary()) {
@@ -282,12 +239,12 @@ func TestStatisticsScopeCacheAndPeriodSwitch(t *testing.T) {
 	}
 	clickStatsRadio(t, h, "Last 12 Months")
 	h.ui.Frame()
-	if got := counting.count(); got != before {
+	if got := counting.countInvocations(gitCall("log")); got != before {
 		t.Fatalf("switching to Last 12 Months ran git: %d logs, want %d", got, before)
 	}
 	clickStatsRadio(t, h, "All Time")
 	h.ui.Frame()
-	if got := counting.count(); got != before {
+	if got := counting.countInvocations(gitCall("log")); got != before {
 		t.Fatalf("switching back to All Time ran git: %d logs, want %d", got, before)
 	}
 	if !h.ui.HasText(statsFixtureSummary()) {
@@ -299,7 +256,7 @@ func TestStatisticsScopeCacheAndPeriodSwitch(t *testing.T) {
 	clickMenuItem(t, installMenuBar(h), menuIDStatistics)
 	h.ui.Frame()
 	h.drain()
-	if got := counting.count(); got != 3 {
+	if got := counting.countInvocations(gitCall("log")); got != 3 {
 		t.Fatalf("reopening the dialog read %d logs total, want 3", got)
 	}
 }

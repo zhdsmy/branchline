@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -567,33 +568,9 @@ func TestReflogQuickLaunchFindsCommand(t *testing.T) {
 	}
 }
 
-// reflogCountExecutor counts how many reflog reads git ran without relying
-// on the capped command log.
-type reflogCountExecutor struct {
-	real  git.Executor
-	mu    sync.Mutex
-	reads int
-}
-
-func (e *reflogCountExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	for _, a := range args {
-		if a == "--date=unix" {
-			e.mu.Lock()
-			e.reads++
-			e.mu.Unlock()
-			break
-		}
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *reflogCountExecutor) Describe() string { return e.real.Describe() }
-
-func (e *reflogCountExecutor) count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.reads
-}
+// isReflogRead matches the reflog page reads, the only git commands the
+// reflog view runs with --date=unix.
+func isReflogRead(args []string) bool { return slices.Contains(args, "--date=unix") }
 
 // When the reflog length is an exact multiple of the page size (100 or
 // 200), Load More never offers a trailing empty page: 100 entries omit the
@@ -605,14 +582,7 @@ func TestReflogLoadMoreExactMultiple(t *testing.T) {
 		h := newTestApp(t)
 		h.openRepo(repo.StoreRepo())
 		h.drain()
-		repoGit := h.app.session.Repo()
-		counter := &reflogCountExecutor{real: repoGit.Exec}
-		repoGit.Exec = counter
-		t.Cleanup(func() {
-			if repoGit.Exec == counter {
-				repoGit.Exec = counter.real
-			}
-		})
+		counter := installGitRecorder(t, h)
 
 		openReflogThroughMenu(t, h)
 		h.drain()
@@ -624,7 +594,7 @@ func TestReflogLoadMoreExactMultiple(t *testing.T) {
 		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Load More"); ok {
 			t.Fatal("Load More appeared when the reflog holds exactly 100 entries")
 		}
-		if got := counter.count(); got != 1 {
+		if got := counter.countInvocations(isReflogRead); got != 1 {
 			t.Fatalf("reflog reads = %d, want 1", got)
 		}
 		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
@@ -635,14 +605,7 @@ func TestReflogLoadMoreExactMultiple(t *testing.T) {
 		h := newTestApp(t)
 		h.openRepo(repo.StoreRepo())
 		h.drain()
-		repoGit := h.app.session.Repo()
-		counter := &reflogCountExecutor{real: repoGit.Exec}
-		repoGit.Exec = counter
-		t.Cleanup(func() {
-			if repoGit.Exec == counter {
-				repoGit.Exec = counter.real
-			}
-		})
+		counter := installGitRecorder(t, h)
 
 		openReflogThroughMenu(t, h)
 		h.drain()
@@ -669,7 +632,7 @@ func TestReflogLoadMoreExactMultiple(t *testing.T) {
 		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Load More"); ok {
 			t.Fatal("Load More survived the final full page of 200 entries")
 		}
-		if got := counter.count(); got != 2 {
+		if got := counter.countInvocations(isReflogRead); got != 2 {
 			t.Fatalf("reflog reads = %d, want 2", got)
 		}
 		escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })

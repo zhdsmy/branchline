@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -79,46 +78,9 @@ func exportPatchTo(t *testing.T, h *testHarness, hash, subject, path string) {
 	h.drain()
 }
 
-// patchShowCountingExecutor counts the git show invocations of FormatPatch —
-// the "show" commands whose arguments contain --format=email — so a canceled
-// export can prove its git read never ran.
-type patchShowCountingExecutor struct {
-	real  git.Executor
-	mu    sync.Mutex
-	shows int
-}
-
-func (e *patchShowCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "show" && slices.Contains(args, "--format=email") {
-		e.mu.Lock()
-		e.shows++
-		e.mu.Unlock()
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *patchShowCountingExecutor) Describe() string { return e.real.Describe() }
-
-func (e *patchShowCountingExecutor) count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.shows
-}
-
-func installPatchShowCounter(t *testing.T, h *testHarness) *patchShowCountingExecutor {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("no open repository to wrap")
-	}
-	counting := &patchShowCountingExecutor{real: repo.Exec}
-	repo.Exec = counting
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		repo.Exec = counting.real
-	})
-	return counting
-}
+// isPatchShow matches the git show invocations of FormatPatch: the show
+// commands whose arguments contain --format=email.
+var isPatchShow = gitCall("show", "--format=email")
 
 // gitShowEmail is the Git CLI oracle every exported patch compares against:
 // exactly the command FormatPatch runs.
@@ -325,7 +287,7 @@ func TestPatchExportCancelRunsNoGit(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	counting := installPatchShowCounter(t, h)
+	counting := installGitRecorder(t, h)
 
 	capture := installPatchSavePicker(t, func() (string, error) { return "", nil })
 	chooseSaveAsPatch(t, h, c2, "add f v1")
@@ -334,7 +296,7 @@ func TestPatchExportCancelRunsNoGit(t *testing.T) {
 	if capture.count() != 1 {
 		t.Fatalf("picker ran %d times, want 1", capture.count())
 	}
-	if n := counting.count(); n != 0 {
+	if n := counting.countInvocations(isPatchShow); n != 0 {
 		t.Fatalf("canceled export ran git show %d times, want 0", n)
 	}
 	if h.ui.HasText("Saved ") {
@@ -623,7 +585,7 @@ func TestPatchExportRepoSwitchDuringPickerDropsExport(t *testing.T) {
 	// executor without racing.
 	h.openRepo(repoB.StoreRepo())
 	reloadB := h.queue.WaitWorker(t)
-	countingB := installPatchShowCounter(t, h)
+	countingB := installGitRecorder(t, h)
 
 	h.queue.ResumeWorkers()
 	h.queue.ReleaseWorker(reloadB)
@@ -633,7 +595,7 @@ func TestPatchExportRepoSwitchDuringPickerDropsExport(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("export from old repository wrote %s after repo switch: err=%v", path, err)
 	}
-	if n := countingB.count(); n != 0 {
+	if n := countingB.countInvocations(isPatchShow); n != 0 {
 		t.Fatalf("repo switch export ran git show %d times on the new repository, want 0", n)
 	}
 }

@@ -75,8 +75,11 @@ func repoSettingsSaveButton(t *testing.T, h *testHarness) ui.AccessInfo {
 
 // countConfigWrites answers how many configuration-writing invocations of
 // the repository the command log holds: git config writes name a scope and
-// never a read-only --get or --list.
-func countConfigWrites(l *git.CommandLog) int {
+// never a read-only --get or --list. A full log fails the test, since a
+// dropped write would leave the count unchanged.
+func countConfigWrites(t *testing.T, l *git.CommandLog) int {
+	t.Helper()
+	requireCommandLogComplete(t, l)
 	records, _ := l.Snapshot()
 	n := 0
 	for _, r := range records {
@@ -427,7 +430,7 @@ func TestRepoSettingsUnchangedSaveDisabledWritesNothing(t *testing.T) {
 	h, cmdLog := openLoggedRepoSettingsHarness(t, repo)
 	openRepoSettingsThroughMenu(t, h)
 	h.drain()
-	writesBefore := countConfigWrites(cmdLog)
+	writesBefore := countConfigWrites(t, cmdLog)
 
 	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
 		t.Fatal("Save is enabled without any change to the draft")
@@ -444,7 +447,7 @@ func TestRepoSettingsUnchangedSaveDisabledWritesNothing(t *testing.T) {
 	if btn := repoSettingsSaveButton(t, h); !btn.Disabled {
 		t.Fatal("Save is enabled for a draft that trims back to the read value")
 	}
-	if got := countConfigWrites(cmdLog); got != writesBefore {
+	if got := countConfigWrites(t, cmdLog); got != writesBefore {
 		t.Fatalf("an unchanged dialog wrote %d configuration command(s), want none beyond %d", got-writesBefore, writesBefore)
 	}
 }
@@ -600,14 +603,14 @@ func TestRepoSettingsCancelWritesNothing(t *testing.T) {
 	h.drain()
 
 	typeInRepoSettingsField(t, h, "Repository user name", "Discarded Draft")
-	writesBefore := countConfigWrites(cmdLog)
+	writesBefore := countConfigWrites(t, cmdLog)
 
 	h.ui.Key(0, ui.KeyEscape)
 	h.ui.Frame()
 	if repoSettingsUI(h.app).open {
 		t.Fatalf("Escape did not close the dialog; texts=%q", h.ui.Texts())
 	}
-	if got := countConfigWrites(cmdLog); got != writesBefore {
+	if got := countConfigWrites(t, cmdLog); got != writesBefore {
 		t.Fatalf("Escape wrote %d configuration command(s), want none", got-writesBefore)
 	}
 	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.name")); got != "Branchline Test" {
@@ -624,7 +627,7 @@ func TestRepoSettingsCancelWritesNothing(t *testing.T) {
 	if repoSettingsUI(h.app).open {
 		t.Fatal("Cancel did not close the dialog")
 	}
-	if got := countConfigWrites(cmdLog); got != writesBefore {
+	if got := countConfigWrites(t, cmdLog); got != writesBefore {
 		t.Fatalf("Cancel wrote %d configuration command(s), want none", got-writesBefore)
 	}
 	if got := strings.TrimSpace(repo.Git("config", "--local", "--get", "user.name")); got != "Branchline Test" {

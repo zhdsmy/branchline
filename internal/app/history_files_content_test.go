@@ -22,49 +22,6 @@ func openAllFilesAtCommit(t *testing.T, repo *gitRepoFixture, hash, subject stri
 	return h
 }
 
-// catFileCountingExecutor counts cat-file invocations at the executor,
-// where nothing caps or truncates the record.
-type catFileCountingExecutor struct {
-	real git.Executor
-	mu   sync.Mutex
-	cat  int
-}
-
-func (e *catFileCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if gitSubcommandIs(args, "cat-file") {
-		e.mu.Lock()
-		e.cat++
-		e.mu.Unlock()
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *catFileCountingExecutor) Describe() string { return e.real.Describe() }
-
-func (e *catFileCountingExecutor) catFiles() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.cat
-}
-
-// installCatFileCounter wraps the open repository's executor with the
-// cat-file counter.
-func installCatFileCounter(t *testing.T, h *testHarness) *catFileCountingExecutor {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("cannot count cat-file without an open repository")
-	}
-	counting := &catFileCountingExecutor{real: repo.Exec}
-	real := repo.Exec
-	repo.Exec = counting
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		repo.Exec = real
-	})
-	return counting
-}
-
 // historyContentTexts joins the text nodes of the frame for substring
 // assertions on the content pane.
 func historyContentTexts(h *testHarness) string {
@@ -154,14 +111,14 @@ func TestHistoryAllFilesContentTooLargeNeverReads(t *testing.T) {
 	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 	h := openAllFilesAtCommit(t, repo, head, "add huge log")
-	counting := installCatFileCounter(t, h)
+	counting := installGitRecorder(t, h)
 	mustClick(t, h, fileRowLabel("huge.log"))
 	h.drain()
 
 	if !h.ui.HasText("This file is too large to show.") {
 		t.Fatalf("the too-large text is missing; texts=%q", historyContentTexts(h))
 	}
-	if got := counting.catFiles(); got != 0 {
+	if got := counting.countInvocations(gitCall("cat-file")); got != 0 {
 		t.Fatalf("cat-file invocations = %d, want 0: a file past the limit must never read its blob", got)
 	}
 	st := &h.app.historyView.filesView
@@ -200,7 +157,7 @@ func TestHistoryAllFilesContentEntryKinds(t *testing.T) {
 	head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 	h := openAllFilesAtCommit(t, repo, head, "add submodule entry")
-	counting := installCatFileCounter(t, h)
+	counting := installGitRecorder(t, h)
 
 	mustClick(t, h, fileRowLabel("bin.dat"))
 	h.drain()
@@ -226,13 +183,13 @@ func TestHistoryAllFilesContentEntryKinds(t *testing.T) {
 	// The submodule row sits inside libs: expand the folder first.
 	mustClick(t, h, "Folder libs")
 	h.ui.Frame()
-	before := counting.catFiles()
+	before := counting.countInvocations(gitCall("cat-file"))
 	mustClick(t, h, fileRowLabel("libs/libsub"))
 	h.drain()
 	if !h.ui.HasText("Submodule at " + subHead[:7]) {
 		t.Fatalf("the submodule text is missing; texts=%q", historyContentTexts(h))
 	}
-	if got := counting.catFiles() - before; got != 0 {
+	if got := counting.countInvocations(gitCall("cat-file")) - before; got != 0 {
 		t.Fatalf("cat-file invocations for the submodule = %d, want 0: a submodule never reads", got)
 	}
 }

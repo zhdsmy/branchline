@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,55 +19,11 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// lineHistoryCountExec counts git log invocations carrying a -L range spec
-// while delegating everything to the real executor, so mode-switch tests
-// can prove no re-read runs.
-type lineHistoryCountExec struct {
-	delegate git.Executor
-
-	mu     sync.Mutex
-	lruns  int
-	largs  [][]string
-	totalc int
-}
-
-func (e *lineHistoryCountExec) Describe() string { return e.delegate.Describe() }
-
-func (e *lineHistoryCountExec) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	e.mu.Lock()
-	e.totalc++
-	// The defensive -c pairs of the line-history read lead the invocation,
-	// so the range spec is not necessarily the first argument.
-	for _, a := range args {
-		if strings.HasPrefix(a, "-L") {
-			e.lruns++
-			e.largs = append(e.largs, append([]string(nil), args...))
-			break
-		}
-	}
-	e.mu.Unlock()
-	return e.delegate.Run(ctx, stdin, args...)
-}
-
-func (e *lineHistoryCountExec) lcount() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.lruns
-}
-
-func (e *lineHistoryCountExec) totalCount() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.totalc
-}
-
-func (e *lineHistoryCountExec) lastLArgs() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if len(e.largs) == 0 {
-		return nil
-	}
-	return append([]string(nil), e.largs[len(e.largs)-1]...)
+// isLineRangeLog matches the git log invocations carrying a -L range spec.
+// The defensive -c pairs of the line-history read lead the invocation, so
+// the range spec is not necessarily the first argument.
+func isLineRangeLog(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-L") })
 }
 
 // lineHistoryBlockerExecutor blocks the first git invocation carrying a -L
@@ -469,7 +426,9 @@ func TestLineHistoryModeEmptyAndLimitCopy(t *testing.T) {
 		repo.CommitFile("f.txt", "a\nv3\nc\n", "c3")
 		repo.WriteFile("f.txt", "a\nv3\nc\ndirty\n")
 
-		ex := &lineHistoryCountExec{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+		rec := &commandRecorder{}
+
+		ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 		h := openBlameHarness(t, repo, "f.txt", ex)
 		h.drain()
 		openBlameLinesHarness(t, h, 2, 2)
@@ -477,7 +436,11 @@ func TestLineHistoryModeEmptyAndLimitCopy(t *testing.T) {
 
 		// Exactly 3 commits with limit 3: git was asked for -n 4 (limit+1),
 		// all 3 commits render, and no truncation notice appears.
-		args := ex.lastLArgs()
+		ranged := rec.calls(isLineRangeLog)
+		if len(ranged) == 0 {
+			t.Fatal("no git log -L invocation ran")
+		}
+		args := ranged[len(ranged)-1]
 		hasN4 := false
 		for i := 0; i+1 < len(args); i++ {
 			if args[i] == "-n" && args[i+1] == "4" {
@@ -590,7 +553,8 @@ func TestLineHistoryMergeCommitInList(t *testing.T) {
 // and its patch as they were left.
 func TestLineHistoryModeSwitchDoesNotReRead(t *testing.T) {
 	repo := blameStreamFixture(t, "lh-noreload")
-	ex := &lineHistoryCountExec{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 	h := newTestApp(t)
 	h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
 	h.openRepo(repo.StoreRepo())
@@ -605,7 +569,7 @@ func TestLineHistoryModeSwitchDoesNotReRead(t *testing.T) {
 	if len(st.lines.commits) == 0 {
 		t.Fatal("setup: line history empty")
 	}
-	if n := ex.lcount(); n != 1 {
+	if n := rec.countInvocations(isLineRangeLog); n != 1 {
 		t.Fatalf("git log -L invocations after opening = %d, want 1", n)
 	}
 	loaded := len(st.lines.commits)
@@ -660,7 +624,7 @@ func TestLineHistoryModeSwitchDoesNotReRead(t *testing.T) {
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); len(ins) == 0 {
 		t.Fatal("diff panel empty after switching back to Line History")
 	}
-	if n := ex.lcount(); n != 1 {
+	if n := rec.countInvocations(isLineRangeLog); n != 1 {
 		t.Fatalf("git log -L invocations across the round trip = %d, want exactly 1", n)
 	}
 }
@@ -1066,7 +1030,8 @@ func TestLineHistoryFromHistoryAllFilesBlame(t *testing.T) {
 func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 	t.Run("zero git on diff selection, no stage buttons, and File History diff restored", func(t *testing.T) {
 		repo := blameStreamFixture(t, "lh-shared-diff")
-		ex := &lineHistoryCountExec{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+		rec := &commandRecorder{}
+		ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 		h := newTestApp(t)
 		h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
 		h.openRepo(repo.StoreRepo())
@@ -1104,13 +1069,13 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 
 		// Switching between commits in Line History must parse cached patches
 		// without running any git command.
-		before := ex.totalCount()
+		before := rec.mark()
 		second := st.lines.commits[1]
 		if err := h.ui.Click("Line History Commit " + short7(second.Hash) + " " + second.Subject); err != nil {
 			t.Fatalf("click second Line History commit: %v", err)
 		}
 		h.drain()
-		if after := ex.totalCount(); after != before {
+		if after := rec.mark(); after != before {
 			t.Fatalf("selecting a Line History commit ran %d git commands, want 0", after-before)
 		}
 		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 3") {

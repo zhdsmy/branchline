@@ -1247,6 +1247,7 @@ func TestWorktreeRemoveGuardRefusesMainCurrentAndReadError(t *testing.T) {
 
 	assertNoRemove := func(t *testing.T, label string, log *git.CommandLog, wantList bool) {
 		t.Helper()
+		requireCommandLogComplete(t, log)
 		cmds, _ := log.Snapshot()
 		ranList, ranRemove := false, false
 		for _, cmd := range cmds {

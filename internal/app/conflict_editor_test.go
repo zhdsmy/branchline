@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -1682,33 +1681,6 @@ func TestConflictEditorProgressBadgeAndManualMarkerRecount(t *testing.T) {
 	}
 }
 
-// diffTrackingExecutor wraps a git.Executor and counts any "diff" subcommand
-// invocations behind a mutex, proving conflict row selection skips combined
-// diff loading.
-type diffTrackingExecutor struct {
-	real git.Executor
-
-	mu        sync.Mutex
-	diffCalls int
-}
-
-func (e *diffTrackingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "diff" {
-		e.mu.Lock()
-		e.diffCalls++
-		e.mu.Unlock()
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *diffTrackingExecutor) Describe() string { return e.real.Describe() }
-
-func (e *diffTrackingExecutor) count() int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.diffCalls
-}
-
 // Clicking a conflicted file row selects it directly for the conflict editor
 // without starting a spurious git diff read that the next frame would cancel.
 func TestConflictEditorSelectConflictSkipsCombinedDiff(t *testing.T) {
@@ -1716,16 +1688,11 @@ func TestConflictEditorSelectConflictSkipsCombinedDiff(t *testing.T) {
 	multiTypeMergeFixture(t, repo)
 
 	h := openConflictedMerge(t, repo)
-	tracker := &diffTrackingExecutor{real: h.app.session.Repo().Exec}
-	h.app.session.Repo().Exec = tracker
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		h.app.session.Repo().Exec = tracker.real
-	})
+	tracker := installGitRecorder(t, h)
 
 	selectConflictRow(t, h, "uu.txt")
 	selectConflictRow(t, h, "aa.txt")
-	if got := tracker.count(); got != 0 {
+	if got := tracker.countInvocations(gitCall("diff")); got != 0 {
 		t.Fatalf("selecting conflicted rows started %d git diff invocations, want 0", got)
 	}
 }
