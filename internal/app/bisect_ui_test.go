@@ -1,13 +1,11 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -154,47 +152,9 @@ func bisectTestCount(left, steps int) string {
 	return fmt.Sprintf("about %d %s left (%d %s)", left, commits, steps, stepWord)
 }
 
-// bisectMarkCountingExecutor counts the git bisect good and bad invocations
-// passing through it. Unlike a command log it has no capacity to fill, so a
-// long test still counts the marks of its last writes exactly.
-type bisectMarkCountingExecutor struct {
-	real   git.Executor
-	count  atomic.Int64
-	resets atomic.Int64
-}
-
-func (e *bisectMarkCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) >= 2 && args[0] == "bisect" {
-		switch args[1] {
-		case "good", "bad":
-			e.count.Add(1)
-		case "reset":
-			e.resets.Add(1)
-		}
-	}
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *bisectMarkCountingExecutor) Describe() string { return e.real.Describe() }
-
-// installBisectMarkCounter wraps the open repository's executor with the
-// bisect mark counter. Writes share the repository's executor through the
-// shallow copies of the write path, so the wrapper sees every mark the UI
-// runs, and the snapshot reads it counts too are filtered out by their
-// arguments.
-func installBisectMarkCounter(t *testing.T, h *testHarness) *bisectMarkCountingExecutor {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("no open repository to wrap")
-	}
-	counting := &bisectMarkCountingExecutor{real: repo.Exec}
-	repo.Exec = counting
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		repo.Exec = counting.real
-	})
-	return counting
+// isBisectMark matches a git bisect good or bad invocation.
+func isBisectMark(args []string) bool {
+	return gitCall("bisect", "good")(args) || gitCall("bisect", "bad")(args)
 }
 
 // --- tests ---
@@ -701,7 +661,7 @@ func TestBisectUIGuardTerminalReset(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	marks := installBisectMarkCounter(t, h)
+	marks := installGitRecorder(t, h)
 
 	// Start and bound the bisect so the banner offers its marks.
 	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
@@ -715,7 +675,7 @@ func TestBisectUIGuardTerminalReset(t *testing.T) {
 	// Positive control: one banner mark runs exactly one git bisect good or
 	// bad command.
 	countBisectMarks := func() int {
-		return int(marks.count.Load())
+		return marks.countInvocations(isBisectMark)
 	}
 	before := countBisectMarks()
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
@@ -1224,7 +1184,7 @@ func TestBisectUIEndRelaxedGuard(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	counter := installBisectMarkCounter(t, h)
+	counter := installGitRecorder(t, h)
 
 	// Part 1: drive to completed, then check out a different commit in the
 	// terminal (HEAD changes underneath). End Bisect still succeeds and
@@ -1284,12 +1244,12 @@ func TestBisectUIEndRelaxedGuard(t *testing.T) {
 	repo.Git("bisect", "start")
 	repo.Git("bisect", "bad", hashes[6])
 
-	resetsBefore := counter.resets.Load()
+	resetsBefore := counter.countInvocations(gitCall("bisect", "reset"))
 	if err := h.ui.Click("Confirm End Bisect"); err != nil {
 		t.Fatalf("click Confirm End Bisect on stale confirmation: %v", err)
 	}
 	h.drain()
-	if got := counter.resets.Load(); got != resetsBefore {
+	if got := counter.countInvocations(gitCall("bisect", "reset")); got != resetsBefore {
 		t.Fatalf("git bisect reset count = %d, want %d (must not run on new bisect)", got, resetsBefore)
 	}
 	if err := h.app.session.ActionErr(); err == nil {
@@ -1319,12 +1279,12 @@ func TestBisectUIEndRelaxedGuard(t *testing.T) {
 	repo.Git("bisect", "start", "--term-old=fast", "--term-new=slow")
 	repo.Git("bisect", "slow", tip)
 
-	resetsBefore = counter.resets.Load()
+	resetsBefore = counter.countInvocations(gitCall("bisect", "reset"))
 	if err := h.ui.Click("Confirm End Bisect"); err != nil {
 		t.Fatalf("click Confirm End Bisect on term-changed replacement: %v", err)
 	}
 	h.drain()
-	if got := counter.resets.Load(); got != resetsBefore {
+	if got := counter.countInvocations(gitCall("bisect", "reset")); got != resetsBefore {
 		t.Fatalf("git bisect reset count after term change = %d, want %d", got, resetsBefore)
 	}
 	if err := h.app.session.ActionErr(); err == nil {
@@ -1349,7 +1309,7 @@ func TestBisectUIMenuMarkGuardFinished(t *testing.T) {
 
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
-	counter := installBisectMarkCounter(t, h)
+	counter := installGitRecorder(t, h)
 
 	chooseBisectMenu(t, h, tip, "revision 8", "Start Bisect: This Commit Is Bad")
 	h.drain()
@@ -1373,10 +1333,10 @@ func TestBisectUIMenuMarkGuardFinished(t *testing.T) {
 		}
 	}
 
-	marksBefore := counter.count.Load()
+	marksBefore := counter.countInvocations(isBisectMark)
 	chooseBisectMenu(t, h, hashes[2], "revision 3", "Mark as Good")
 	h.drain()
-	if got := counter.count.Load(); got != marksBefore {
+	if got := counter.countInvocations(isBisectMark); got != marksBefore {
 		t.Fatalf("git bisect mark count = %d, want %d — menu mark ran on a finished bisect", got, marksBefore)
 	}
 	if err := h.app.session.ActionErr(); err == nil {

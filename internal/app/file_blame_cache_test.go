@@ -1,37 +1,17 @@
 package app
 
 import (
-	"context"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// totalGitCountingExecutor counts every git command executed (not only blame)
-// so cache-hit tests prove zero git invocations — neither BlobContent nor
-// blame — run when the cache serves a result.
-type totalGitCountingExecutor struct {
-	delegate git.Executor
-	total    atomic.Int32
-	blames   atomic.Int32
-}
-
-func (e *totalGitCountingExecutor) Describe() string { return e.delegate.Describe() }
-
-func (e *totalGitCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	e.total.Add(1)
-	if len(args) > 0 && args[0] == "blame" {
-		e.blames.Add(1)
-	}
-	return e.delegate.Run(ctx, stdin, args...)
-}
-
 // The tests of this file drive the blame cache through the real UI of real
 // repositories, opening Blame through the real context menu entries, and count
-// git blame invocations through blameCountingExecutor: a finished blame of one
+// git invocations through a recorder wrapped around the real executor, so a
+// cache hit can be shown to run no git command at all: a finished blame of one
 // file at one commit never changes, so a second open of it must not run git
 // again, while anything that could change the answer — a moved HEAD, another
 // commit, another repository, a failed or canceled read — must.
@@ -65,7 +45,8 @@ func closeInspector(t *testing.T, h *testHarness) {
 // field by field the ones a direct blame read of the revision produces.
 func TestFileBlameCacheSecondOpenHitsWithoutGit(t *testing.T) {
 	repo := blameStreamFixture(t, "fbc-second-open")
-	ex := &totalGitCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "code.txt", ex)
 	h.drain()
@@ -74,7 +55,7 @@ func TestFileBlameCacheSecondOpenHitsWithoutGit(t *testing.T) {
 	if st.blameErr != nil {
 		t.Fatalf("first blame errored: %v", st.blameErr)
 	}
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after the first open = %d, want 1", n)
 	}
 	local := git.New(&git.LocalExecutor{Dir: repo.Path()})
@@ -93,7 +74,7 @@ func TestFileBlameCacheSecondOpenHitsWithoutGit(t *testing.T) {
 	firstLines := len(st.blameLines)
 
 	closeInspector(t, h)
-	totalBeforeHit := ex.total.Load()
+	totalBeforeHit := rec.mark()
 
 	// The second open serves the cache: zero git commands of any kind run,
 	// and the first frame after the menu choice already shows the finished
@@ -102,10 +83,10 @@ func TestFileBlameCacheSecondOpenHitsWithoutGit(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 
-	if n := ex.total.Load(); n != totalBeforeHit {
+	if n := rec.mark(); n != totalBeforeHit {
 		t.Fatalf("total git invocations after the cached reopen = %d (before=%d), want 0 new git commands", n, totalBeforeHit)
 	}
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after the cached reopen = %d, want still 1", n)
 	}
 	if st.blameLoading {
@@ -135,7 +116,8 @@ func TestFileBlameCacheNewCommitInvalidatesHead(t *testing.T) {
 	repo := newGitRepo(t, "fbc-head-move")
 	repo.CommitFile("code.txt", blameLinesText("alpha", "beta", "gamma"), "create code")
 	repo.WriteFile("code.txt", blameLinesText("alpha", "beta", "gamma", "dirty"))
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "code.txt", ex)
 	h.drain()
@@ -147,7 +129,7 @@ func TestFileBlameCacheNewCommitInvalidatesHead(t *testing.T) {
 	if got := st.blameLines[0].Subject; got != "create code" {
 		t.Fatalf("line 1 of the first blame belongs to %q, want create code", got)
 	}
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after the first open = %d, want 1", n)
 	}
 	closeInspector(t, h)
@@ -162,7 +144,7 @@ func TestFileBlameCacheNewCommitInvalidatesHead(t *testing.T) {
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
 
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after HEAD moved = %d, want 2: the new HEAD must be re-blamed", n)
 	}
 	if st.blameErr != nil {
@@ -184,7 +166,7 @@ func TestFileBlameCacheNewCommitInvalidatesHead(t *testing.T) {
 	closeInspector(t, h)
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after reopening at the same HEAD = %d, want still 2", n)
 	}
 }
@@ -197,7 +179,9 @@ func TestFileBlameCacheHistoryCommitsHitPerCommit(t *testing.T) {
 	first := repo.CommitFile("target.txt", "l1\nl2\n", "add target")
 	second := repo.CommitFile("target.txt", "l1\nl2\nl3\n", "extend target")
 
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 	h := newTestApp(t)
 	h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
 	openHistoryPage(t, h, repo.StoreRepo())
@@ -214,7 +198,7 @@ func TestFileBlameCacheHistoryCommitsHitPerCommit(t *testing.T) {
 	if st.blameRev != second {
 		t.Fatalf("blame rev = %q, want the shown commit %q", st.blameRev, second)
 	}
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after opening extend target = %d, want 1", n)
 	}
 	closeInspector(t, h)
@@ -230,7 +214,7 @@ func TestFileBlameCacheHistoryCommitsHitPerCommit(t *testing.T) {
 	if len(st.blameLines) != 2 {
 		t.Fatalf("blame lines at add target = %d, want 2", len(st.blameLines))
 	}
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after opening add target = %d, want 2: another commit, another blame", n)
 	}
 	closeInspector(t, h)
@@ -242,7 +226,7 @@ func TestFileBlameCacheHistoryCommitsHitPerCommit(t *testing.T) {
 	chooseFileMenuItem(t, h, fileRowLabel("target.txt"), "Blame…")
 	h.drain()
 
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after returning to extend target = %d, want still 2", n)
 	}
 	if st.blameErr != nil || st.blameLoading {
@@ -261,7 +245,8 @@ func TestFileBlameCacheHistoryCommitsHitPerCommit(t *testing.T) {
 func TestFileBlameCacheFailureNotCached(t *testing.T) {
 	repo := blameStreamFixture(t, "fbc-failure")
 	fake := writeBlameFakeGit(t, syntheticPartialHunk(8, 3), true)
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path(), Git: fake}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path(), Git: fake}, rec)
 
 	h := openBlameHarness(t, repo, "code.txt", ex)
 	h.drain()
@@ -270,7 +255,7 @@ func TestFileBlameCacheFailureNotCached(t *testing.T) {
 	if st.blameErr == nil {
 		t.Fatal("expected the first blame to fail")
 	}
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after the failure = %d, want 1", n)
 	}
 	closeInspector(t, h)
@@ -279,7 +264,7 @@ func TestFileBlameCacheFailureNotCached(t *testing.T) {
 	// again, and the fake git now delegates to the real one.
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after reopening the failed blame = %d, want 2: a failure must not cache", n)
 	}
 	if st.blameErr != nil {
@@ -292,7 +277,7 @@ func TestFileBlameCacheFailureNotCached(t *testing.T) {
 	closeInspector(t, h)
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after the successful rerun = %d, want still 2", n)
 	}
 }
@@ -303,7 +288,8 @@ func TestFileBlameCacheFailureNotCached(t *testing.T) {
 func TestFileBlameCacheCanceledReadNotCached(t *testing.T) {
 	repo := blameStreamFixture(t, "fbc-cancel")
 	blocker := newBlameBlockerExecutor(t, &git.LocalExecutor{Dir: repo.Path()})
-	ex := &blameCountingExecutor{delegate: blocker}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(blocker, rec)
 
 	h := openBlameHarness(t, repo, "code.txt", ex)
 	// The read posts the file's content and then stands inside the blocked
@@ -311,7 +297,7 @@ func TestFileBlameCacheCanceledReadNotCached(t *testing.T) {
 	h.queue.RunNext(t) // the content batch
 	h.ui.Frame()
 	blocker.awaitEntered(t)
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations while blocked = %d, want 1", n)
 	}
 
@@ -328,7 +314,7 @@ func TestFileBlameCacheCanceledReadNotCached(t *testing.T) {
 
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("git blame invocations after reopening the canceled blame = %d, want 2: a canceled read must not cache", n)
 	}
 	if st.blameErr != nil {
@@ -355,12 +341,12 @@ func TestFileBlameCacheRepoSwitchClears(t *testing.T) {
 	// Every open of a repository builds its own counting executor, so the
 	// count of the second session of repository A is exactly the blame
 	// invocations that session ran.
-	executors := map[string]*blameCountingExecutor{}
+	recorders := map[string]*commandRecorder{}
 	h := newTestApp(t, repoB.StoreRepo())
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: meta.Path}}
-		executors[meta.Path] = ex
-		return git.New(ex)
+		rec := &commandRecorder{}
+		recorders[meta.Path] = rec
+		return git.New(wrapRecordingExecutor(&git.LocalExecutor{Dir: meta.Path}, rec))
 	}
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
@@ -370,7 +356,7 @@ func TestFileBlameCacheRepoSwitchClears(t *testing.T) {
 
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.drain()
-	if n := executors[repoA.Path()].blames.Load(); n != 1 {
+	if n := recorders[repoA.Path()].countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations of the first open in repository A = %d, want 1", n)
 	}
 	closeInspector(t, h)
@@ -399,7 +385,7 @@ func TestFileBlameCacheRepoSwitchClears(t *testing.T) {
 	if st.blameErr != nil {
 		t.Fatalf("blame after the repository roundtrip errored: %v", st.blameErr)
 	}
-	if n := executors[repoA.Path()].blames.Load(); n != 1 {
+	if n := recorders[repoA.Path()].countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations of the second session of repository A = %d, want 1: the cache must not survive a repository switch", n)
 	}
 	if len(st.blameLines) != 1 || st.blameLines[0].Text != "a1" {
@@ -419,7 +405,8 @@ func TestFileBlameCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	for _, f := range []string{"f1.txt", "f2.txt", "f3.txt"} {
 		repo.WriteFile(f, f+" line one\n"+f+" line two\n"+f+" line three\ndirty\n")
 	}
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "f1.txt", ex)
 	h.drain()
@@ -434,9 +421,9 @@ func TestFileBlameCacheEvictsLeastRecentlyUsed(t *testing.T) {
 		}
 		closeInspector(t, h)
 	}
-	wantBlames := func(want int32, what string) {
+	wantBlames := func(want int, what string) {
 		t.Helper()
-		if n := ex.blames.Load(); n != want {
+		if n := rec.countInvocations(gitCall("blame")); n != want {
 			t.Fatalf("git blame invocations %s = %d, want %d", what, n, want)
 		}
 	}
@@ -475,12 +462,13 @@ func TestFileBlameCacheOversizedFileNotStored(t *testing.T) {
 	repo.CommitFile("big.txt", big, "add big")
 	repo.WriteFile("small.txt", "s1\ns2\ns3\ndirty\n")
 	repo.WriteFile("big.txt", big+"dirty\n")
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "small.txt", ex)
 	h.drain()
 	closeInspector(t, h)
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations after opening small = %d, want 1", n)
 	}
 
@@ -494,7 +482,7 @@ func TestFileBlameCacheOversizedFileNotStored(t *testing.T) {
 		}
 		closeInspector(t, h)
 	}
-	if n := ex.blames.Load(); n != 3 {
+	if n := rec.countInvocations(gitCall("blame")); n != 3 {
 		t.Fatalf("git blame invocations after opening big twice = %d, want 3: an oversized file must never cache", n)
 	}
 
@@ -502,7 +490,7 @@ func TestFileBlameCacheOversizedFileNotStored(t *testing.T) {
 	// oversized file never entered the cache, so it evicted nothing.
 	chooseFileMenuItem(t, h, "Unstaged small.txt", "Blame…")
 	h.drain()
-	if n := ex.blames.Load(); n != 3 {
+	if n := rec.countInvocations(gitCall("blame")); n != 3 {
 		t.Fatalf("git blame invocations after reopening small = %d, want still 3: the oversized file must not evict the cached one", n)
 	}
 }
@@ -512,7 +500,8 @@ func TestFileBlameCacheOversizedFileNotStored(t *testing.T) {
 // streaming read or after a cache hit — never corrupts the cached copy.
 func TestFileBlameCacheIsolatesStoredSlices(t *testing.T) {
 	repo := blameStreamFixture(t, "fbc-slice-iso")
-	ex := &totalGitCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "code.txt", ex)
 	h.drain()
@@ -530,15 +519,15 @@ func TestFileBlameCacheIsolatesStoredSlices(t *testing.T) {
 	st.blameLines[0].First = !origFirst.First
 
 	closeInspector(t, h)
-	totalBefore := ex.total.Load()
+	totalBefore := rec.mark()
 
 	// Reopen: cache hit must serve the pristine line, zero git calls.
 	chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 	h.ui.Frame()
 	h.drain()
 
-	if ex.total.Load() != totalBefore {
-		t.Fatalf("cache hit ran git commands: before=%d after=%d", totalBefore, ex.total.Load())
+	if rec.mark() != totalBefore {
+		t.Fatalf("cache hit ran git commands: before=%d after=%d", totalBefore, rec.mark())
 	}
 	if st.blameLines[0] != origFirst {
 		t.Fatalf("mutating UI slice after put corrupted cache: got %+v, want %+v", st.blameLines[0], origFirst)
@@ -554,8 +543,8 @@ func TestFileBlameCacheIsolatesStoredSlices(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 
-	if ex.total.Load() != totalBefore {
-		t.Fatalf("second cache hit ran git commands: before=%d after=%d", totalBefore, ex.total.Load())
+	if rec.mark() != totalBefore {
+		t.Fatalf("second cache hit ran git commands: before=%d after=%d", totalBefore, rec.mark())
 	}
 	if st.blameLines[0] != origFirst {
 		t.Fatalf("mutating UI slice after get corrupted cache: got %+v, want %+v", st.blameLines[0], origFirst)
@@ -572,7 +561,8 @@ func TestFileBlameCacheLineCapEvictsLRU(t *testing.T) {
 		repo.CommitFile(f, f+" l1\n"+f+" l2\n"+f+" l3\n", "add "+f)
 		repo.WriteFile(f, f+" l1\n"+f+" l2\n"+f+" l3\ndirty\n")
 	}
-	ex := &totalGitCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "f1.txt", ex)
 	h.drain()
@@ -590,29 +580,29 @@ func TestFileBlameCacheLineCapEvictsLRU(t *testing.T) {
 
 	// f1 (3) + f2 (3) = 6 lines: both fit.
 	open("f2.txt")
-	if n := ex.blames.Load(); n != 2 {
+	if n := rec.countInvocations(gitCall("blame")); n != 2 {
 		t.Fatalf("blames after f1 and f2 = %d, want 2", n)
 	}
 	// Touch f1 so f2 becomes least recently used.
-	totalBefore := ex.total.Load()
+	totalBefore := rec.mark()
 	open("f1.txt")
-	if ex.total.Load() != totalBefore {
-		t.Fatalf("reopening f1 ran git commands: before=%d after=%d", totalBefore, ex.total.Load())
+	if rec.mark() != totalBefore {
+		t.Fatalf("reopening f1 ran git commands: before=%d after=%d", totalBefore, rec.mark())
 	}
 	// Opening f3 (3 lines) brings total to 9 > 6: evicts f2, keeps f1 and f3.
 	open("f3.txt")
-	if n := ex.blames.Load(); n != 3 {
+	if n := rec.countInvocations(gitCall("blame")); n != 3 {
 		t.Fatalf("blames after f3 = %d, want 3", n)
 	}
 	// f1 still hits with zero git commands.
-	totalBefore = ex.total.Load()
+	totalBefore = rec.mark()
 	open("f1.txt")
-	if ex.total.Load() != totalBefore {
-		t.Fatalf("f1 was unexpectedly evicted by line cap: git calls before=%d after=%d", totalBefore, ex.total.Load())
+	if rec.mark() != totalBefore {
+		t.Fatalf("f1 was unexpectedly evicted by line cap: git calls before=%d after=%d", totalBefore, rec.mark())
 	}
 	// f2 was evicted and must re-run blame.
 	open("f2.txt")
-	if n := ex.blames.Load(); n != 4 {
+	if n := rec.countInvocations(gitCall("blame")); n != 4 {
 		t.Fatalf("blames after reopening evicted f2 = %d, want 4", n)
 	}
 }
@@ -635,7 +625,8 @@ func TestFileBlameCacheEmptyFileAndUnresolvedHead(t *testing.T) {
 	repo := newGitRepo(t, "fbc-empty")
 	repo.CommitFile("empty.txt", "", "add empty")
 	repo.WriteFile("empty.txt", "dirty\n")
-	ex := &totalGitCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "empty.txt", ex)
 	h.drain()
@@ -644,15 +635,15 @@ func TestFileBlameCacheEmptyFileAndUnresolvedHead(t *testing.T) {
 		t.Fatalf("first empty-file blame state: err=%v lines=%#v sel=%d", st.blameErr, st.blameLines, st.blameSel)
 	}
 	closeInspector(t, h)
-	totalBefore := ex.total.Load()
+	totalBefore := rec.mark()
 
 	// Reopening the cached empty file runs zero git commands (not even
 	// BlobContent) and renders the empty-file placeholder cleanly.
 	chooseFileMenuItem(t, h, "Unstaged empty.txt", "Blame…")
 	h.ui.Frame()
 	h.drain()
-	if ex.total.Load() != totalBefore {
-		t.Fatalf("cached empty-file reopen ran git commands: before=%d after=%d", totalBefore, ex.total.Load())
+	if rec.mark() != totalBefore {
+		t.Fatalf("cached empty-file reopen ran git commands: before=%d after=%d", totalBefore, rec.mark())
 	}
 	if st.blameLines == nil || len(st.blameLines) != 0 || st.blameSel != -1 || st.blameLoading || st.blameErr != nil {
 		t.Fatalf("cached empty-file state = {lines:%#v sel:%d loading:%v err:%v}", st.blameLines, st.blameSel, st.blameLoading, st.blameErr)
@@ -671,7 +662,9 @@ func TestFileBlameCacheIncompleteAndSupersededNotCached(t *testing.T) {
 	t.Run("incomplete coverage not cached", func(t *testing.T) {
 		repo := blameStreamFixture(t, "fbc-incomplete")
 		fake := writeBlameFakeGit(t, syntheticPartialHunk(8, 3), false)
-		ex := &totalGitCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path(), Git: fake}}
+		rec := &commandRecorder{}
+		local := &git.LocalExecutor{Dir: repo.Path(), Git: fake}
+		ex := wrapRecordingExecutor(local, rec)
 
 		h := openBlameHarness(t, repo, "code.txt", ex)
 		h.drain()
@@ -679,12 +672,12 @@ func TestFileBlameCacheIncompleteAndSupersededNotCached(t *testing.T) {
 		if st.blameErr == nil || !strings.Contains(st.blameErr.Error(), "blame did not cover every line") {
 			t.Fatalf("expected incomplete blame error, got %v", st.blameErr)
 		}
-		if n := ex.blames.Load(); n != 1 {
+		if n := rec.countInvocations(gitCall("blame")); n != 1 {
 			t.Fatalf("blames after incomplete read = %d, want 1", n)
 		}
-		// Switch delegate to real git and click Retry Blame: must re-run and
-		// then cache the completed result.
-		ex.delegate = &git.LocalExecutor{Dir: repo.Path()}
+		// Switch the executor to real git and click Retry Blame: must re-run
+		// and then cache the completed result.
+		local.Git = ""
 		if err := h.ui.Click("Retry Blame"); err != nil {
 			t.Fatalf("click Retry Blame: %v", err)
 		}
@@ -692,16 +685,16 @@ func TestFileBlameCacheIncompleteAndSupersededNotCached(t *testing.T) {
 		if st.blameErr != nil {
 			t.Fatalf("retry blame failed: %v", st.blameErr)
 		}
-		if n := ex.blames.Load(); n != 2 {
+		if n := rec.countInvocations(gitCall("blame")); n != 2 {
 			t.Fatalf("blames after retry = %d, want 2", n)
 		}
 		closeInspector(t, h)
-		totalBefore := ex.total.Load()
+		totalBefore := rec.mark()
 		chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 		h.ui.Frame()
 		h.drain()
-		if ex.total.Load() != totalBefore {
-			t.Fatalf("reopen after clean retry ran git commands: before=%d after=%d", totalBefore, ex.total.Load())
+		if rec.mark() != totalBefore {
+			t.Fatalf("reopen after clean retry ran git commands: before=%d after=%d", totalBefore, rec.mark())
 		}
 	})
 
@@ -711,13 +704,14 @@ func TestFileBlameCacheIncompleteAndSupersededNotCached(t *testing.T) {
 		otherCommit := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 		blocker := newBlameBlockerExecutor(t, &git.LocalExecutor{Dir: repo.Path()})
-		ex := &totalGitCountingExecutor{delegate: blocker}
+		rec := &commandRecorder{}
+		ex := wrapRecordingExecutor(blocker, rec)
 
 		h := openBlameHarness(t, repo, "code.txt", ex)
 		h.queue.RunNext(t) // content batch of code.txt
 		h.ui.Frame()
 		blocker.awaitEntered(t)
-		if n := ex.blames.Load(); n != 1 {
+		if n := rec.countInvocations(gitCall("blame")); n != 1 {
 			t.Fatalf("blames while code.txt blocked = %d, want 1", n)
 		}
 
@@ -746,11 +740,11 @@ func TestFileBlameCacheIncompleteAndSupersededNotCached(t *testing.T) {
 			t.Fatalf("click Changes: %v", err)
 		}
 		h.ui.Frame()
-		blamesBefore := ex.blames.Load()
+		blamesBefore := rec.countInvocations(gitCall("blame"))
 		chooseFileMenuItem(t, h, "Unstaged code.txt", "Blame…")
 		h.drain()
-		if ex.blames.Load() != blamesBefore+1 {
-			t.Fatalf("reopening superseded code.txt ran %d blames, want 1", ex.blames.Load()-blamesBefore)
+		if rec.countInvocations(gitCall("blame")) != blamesBefore+1 {
+			t.Fatalf("reopening superseded code.txt ran %d blames, want 1", rec.countInvocations(gitCall("blame"))-blamesBefore)
 		}
 		if st.blameErr != nil {
 			t.Fatalf("code.txt blame after superseding errored: %v", st.blameErr)
