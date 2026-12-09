@@ -89,36 +89,60 @@ func (a *app) hasTab(tab *repoTab) bool {
 	return false
 }
 
+// currentTab returns the tab owning a.session: inside a runInTab swap the
+// swapped-in tab, outside it the active tab by the session invariant. The
+// active tab is the answer when no tab owns the session.
+func (a *app) currentTab() *repoTab {
+	for _, t := range a.tabs {
+		if t.session == a.session {
+			return t
+		}
+	}
+	return a.tabs[a.activeTab]
+}
+
+// inTab runs fn with tab's session and interface state active, through
+// runInTab, and reports true; a tab the user closed runs nothing and reports
+// false, so work it started no longer publishes into it.
+func (a *app) inTab(tab *repoTab, fn func()) bool {
+	if !a.hasTab(tab) {
+		return false
+	}
+	a.runInTab(tab, fn)
+	return true
+}
+
+// forEachSession calls fn once with the session of every tab, the active
+// one included, skipping tabs without one. It touches the sessions only and
+// swaps no interface state, so window-level changes — settings that decide
+// how git runs, global view preferences — reach every tab at once.
+func (a *app) forEachSession(fn func(*repoSession)) {
+	for _, t := range a.tabs {
+		if t.session != nil {
+			fn(t.session)
+		}
+	}
+}
+
 // postInTab returns the poster every repository-scoped background operation
 // uses for its UI-thread completions: a func(func()) captured on the UI
 // thread before spawning the worker. Use postInTab whenever the completion
 // reads or writes a.session, per-tab featureState, or repoUIState fields;
 // use a.post directly only for window-level completions (settings, update
 // checks, repository-list management, global dialogs). Completions posted
-// through postInTab run inside runInTab with the tab they started in, so a
+// through postInTab run inside the tab they started in through inTab, so a
 // completion finishing after the user switched away still mutates the tab
 // it belongs to; once the tab is closed its completions are dropped.
 //
-// The capture binds the tab owning the current session rather than the
-// active tab's index, because they differ inside a runInTab swap: a
-// completion starting follow-up work of its own — inside the swap, where
-// the active tab is not the tab it belongs to — must still bind the tab it
-// runs in. Outside a swap the two are the same tab by the session
-// invariant.
+// The capture binds currentTab rather than the active tab's index, because
+// they differ inside a runInTab swap: a completion starting follow-up work
+// of its own — inside the swap, where the active tab is not the tab it
+// belongs to — must still bind the tab it runs in.
 func (a *app) postInTab() func(func()) {
-	tab := a.tabs[a.activeTab]
-	for _, t := range a.tabs {
-		if t.session == a.session {
-			tab = t
-			break
-		}
-	}
+	tab := a.currentTab()
 	return func(fn func()) {
 		a.post(func() {
-			if !a.hasTab(tab) {
-				return
-			}
-			a.runInTab(tab, fn)
+			a.inTab(tab, fn)
 		})
 	}
 }
