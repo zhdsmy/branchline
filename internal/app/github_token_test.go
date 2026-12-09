@@ -651,7 +651,7 @@ func TestGitHubTokenFetchEndToEndHTTP(t *testing.T) {
 			if strings.Contains(entry.label, githubTestToken) || strings.Contains(entry.err, githubTestToken) {
 				t.Fatalf("activity entry leaked token: label=%q err=%q", entry.label, entry.err)
 			}
-			recs, _ := entry.commands()
+			recs := entryCommands(t, entry)
 			for _, rec := range recs {
 				for _, field := range []string{rec.Command, strings.Join(rec.Args, " "), rec.Stdout, rec.Stderr} {
 					if strings.Contains(field, githubTestToken) || strings.Contains(field, "ghp_0000") {

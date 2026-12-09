@@ -129,7 +129,7 @@ func TestDialogFocusDeinitSubmoduleEnterCancels(t *testing.T) {
 		if strings.Contains(e.label, "Deinit submodule") {
 			t.Fatalf("Enter ran the destructive write %q", e.label)
 		}
-		commands, _ := e.commands()
+		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
 				t.Fatalf("git submodule deinit ran although Enter must cancel; entry %q commands %v", e.label, commands)
@@ -648,7 +648,7 @@ func TestDialogFocusDeinitSubmoduleSpaceCancels(t *testing.T) {
 		if strings.Contains(e.label, "Deinit submodule") {
 			t.Fatalf("Space ran the destructive write %q", e.label)
 		}
-		commands, _ := e.commands()
+		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
 				t.Fatalf("git submodule deinit ran although Space must cancel; entry %q commands %v", e.label, commands)

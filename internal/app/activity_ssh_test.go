@@ -235,7 +235,7 @@ func TestConfiguredLinuxActivityFetchPush(t *testing.T) {
 		t.Fatalf("fetch entry status = %q, want Succeeded (err %q)", fetchEntry.status(), fetchEntry.err)
 	}
 	assertGitCommandsRecorded(t, fetchEntry, "$ git fetch")
-	cmds, _ := fetchEntry.commands()
+	cmds := entryCommands(t, fetchEntry)
 	fetchOutput := ""
 	for _, cmd := range cmds {
 		if strings.HasPrefix(cmd.Command, "$ git fetch") {

@@ -871,7 +871,7 @@ func TestSubmoduleUpdateEntersActivity(t *testing.T) {
 		}
 		t.Fatalf("no Update submodule entry among the activity entries %q", labels)
 	}
-	commands, _ := updateEntry.commands()
+	commands := entryCommands(t, updateEntry)
 	ranUpdate := false
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "update" {
@@ -928,7 +928,7 @@ func TestSubmoduleUpdateRefusesWhenPathRemoved(t *testing.T) {
 	if updateEntry == nil {
 		t.Fatalf("no Update submodule entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := updateEntry.commands()
+	commands := entryCommands(t, updateEntry)
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "update" {
 			t.Fatalf("git submodule update ran although the guard must refuse; commands %v", commands)
@@ -1064,7 +1064,7 @@ func TestSubmoduleUpdateConfirmStateChangedRefuses(t *testing.T) {
 	if updateEntry == nil {
 		t.Fatalf("no Update submodule entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := updateEntry.commands()
+	commands := entryCommands(t, updateEntry)
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "update" {
 			t.Fatalf("git submodule update ran although the state changed; commands %v", commands)

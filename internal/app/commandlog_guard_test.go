@@ -19,6 +19,17 @@ func requireCommandLogComplete(t *testing.T, l *git.CommandLog) {
 	}
 }
 
+// entryCommands is e's recorded commands for a test that asserts from
+// them; it fails when the log dropped records (see requireCommandLogComplete).
+func entryCommands(t *testing.T, e *activityEntry) []git.CommandRecord {
+	t.Helper()
+	cmds, dropped := e.commands()
+	if dropped > 0 {
+		t.Fatalf("the activity entry %q dropped %d record(s) past the %d-entry cap: assertions read only a prefix of the commands it ran, so what did not run is invisible", e.label, dropped, git.MaxLoggedCommands)
+	}
+	return cmds
+}
+
 // wrapRecordingExecutor preserves only the optional interfaces the wrapped
 // executor itself satisfies: local executors expose Worktree without remote
 // shell hooks, while SSH executors expose remote shell and edit hooks without

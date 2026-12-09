@@ -93,7 +93,7 @@ func TestAutoFetchLoopbackSSHExcludedRemote(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("automatic Activity entries = %d, want exactly 1", len(entries))
 	}
-	fetches := fetchRecords(entries[0])
+	fetches := fetchRecords(t, entries[0])
 	if len(fetches) != 1 {
 		t.Fatalf("automatic fetch commands = %d, want exactly the one remote's", len(fetches))
 	}

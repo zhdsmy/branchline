@@ -1799,7 +1799,7 @@ func setupScreenshotActivityWindow(t *testing.T) *testHarness {
 		t.Fatal("activity-window state produced no records")
 	}
 	selected := entries[len(entries)-1]
-	cmds, _ := selected.commands()
+	cmds := entryCommands(t, selected)
 	if len(cmds) < 2 {
 		t.Fatalf("activity-window state: the newest record holds %d commands, want at least 2", len(cmds))
 	}

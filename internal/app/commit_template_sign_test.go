@@ -366,7 +366,7 @@ func commitSignLastCommitCommands(t *testing.T, h *testHarness) []string {
 	if len(entries) == 0 {
 		t.Fatal("no activity entries recorded for commit")
 	}
-	cmds, _ := entries[len(entries)-1].commands()
+	cmds := entryCommands(t, entries[len(entries)-1])
 	return commandLines(cmds)
 }
 

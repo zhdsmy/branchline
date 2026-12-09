@@ -752,7 +752,7 @@ func TestWorktreeRemoveClean(t *testing.T) {
 		if !strings.Contains(e.label, "Remove worktree") {
 			continue
 		}
-		cmds, _ := e.commands()
+		cmds := entryCommands(t, e)
 		for i := range cmds {
 			if len(cmds[i].Args) >= 2 && cmds[i].Args[0] == "worktree" && cmds[i].Args[1] == "remove" {
 				removeCmd = &cmds[i]
@@ -859,7 +859,7 @@ func TestWorktreeRemoveGuardRejectsExternallyRemoved(t *testing.T) {
 	if removeEntry == nil {
 		t.Fatalf("no Remove worktree entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := removeEntry.commands()
+	commands := entryCommands(t, removeEntry)
 	ranRemove, ranList := false, false
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "worktree" {
