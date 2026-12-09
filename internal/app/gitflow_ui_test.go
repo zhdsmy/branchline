@@ -1180,14 +1180,19 @@ func mergeCommands(records []git.CommandRecord) int {
 }
 
 // finishWriteCommands returns the command records of the newest activity
-// entry, the write the last click started.
+// entry, the write the last click started. The entry's log is capped, so a
+// dropped record fails the test: a merge past the cap would be invisible to
+// the absence checks reading these records.
 func finishWriteCommands(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
 	entries := h.app.session.activity.entries
 	if len(entries) == 0 {
 		t.Fatal("no activity entries recorded")
 	}
-	records, _ := entries[len(entries)-1].commands()
+	records, dropped := entries[len(entries)-1].commands()
+	if dropped > 0 {
+		t.Fatalf("the finish write's activity log dropped %d record(s) past the %d-entry cap: a merge among them would be invisible", dropped, git.MaxLoggedCommands)
+	}
 	return records
 }
 
