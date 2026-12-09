@@ -385,21 +385,6 @@ func TestRepoTabCopyPatchBackgroundWritesClipboard(t *testing.T) {
 	requireShown(t, h, "Patch copied")
 }
 
-// runQueuedUntil runs queued UI callbacks one at a time until done reports
-// true, failing after max callbacks.
-func runQueuedUntil(t *testing.T, h *testHarness, max int, done func() bool, what string) {
-	t.Helper()
-	for range max {
-		if done() {
-			return
-		}
-		h.queue.RunNext(t)
-	}
-	if !done() {
-		t.Fatalf("%s after %d callbacks", what, max)
-	}
-}
-
 // TestRepoTabPatchExportSamePathAcrossTabs saves a patch from tab A and then
 // one from tab B to the same file, tab A's read started first and finishing
 // last: only the export started last counts, so the file keeps tab B's patch
@@ -425,11 +410,12 @@ func TestRepoTabPatchExportSamePathAcrossTabs(t *testing.T) {
 	h.ui.Frame()
 	chooseSaveAsPatch(t, h, hashB, "commit of b")
 	wantB := gitShowEmail(t, fb.Path(), hashB)
-	runQueuedUntil(t, h, 50, func() bool {
+	runNext := func() { h.queue.RunNext(t) }
+	stepUntil(t, h, 50, func() bool {
 		got, err := os.ReadFile(out)
 		return err == nil && string(got) == wantB
-	}, "tab B's export never wrote its patch")
-	runQueuedUntil(t, h, 50, func() bool { return h.app.toast != "" }, "tab B's export never reported")
+	}, runNext, "tab B's export writing its patch")
+	stepUntil(t, h, 50, func() bool { return h.app.toast != "" }, runNext, "tab B's export reporting")
 	h.ui.Frame()
 	requireShown(t, h, "Saved shared.patch")
 	h.ui.Frame()
