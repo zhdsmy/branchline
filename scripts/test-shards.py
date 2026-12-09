@@ -93,6 +93,35 @@ def expand_packages(patterns, required):
     return set(packages)
 
 
+# Without -race, internal/git is the slowest single process unless split;
+# with -race the split packages dominate and another process only adds
+# contention, so it stays whole.
+DEFAULT_PKG_SHARDS = ["./internal/git=2"]
+
+
+def pkg_shard_counts(specs, race, packages, expand=expand_packages):
+    """{package: shard count} from --pkg-shards PKG=N specs.
+
+    specs None means the default: DEFAULT_PKG_SHARDS without race, none
+    with race. Each PKG is expanded like a package pattern; packages not in
+    this run are ignored.
+    """
+    if specs is None:
+        specs = [] if race else DEFAULT_PKG_SHARDS
+    counts = {}
+    for spec in specs:
+        pattern, separator, value = spec.rpartition("=")
+        try:
+            count = int(value)
+        except ValueError:
+            count = 0
+        if not separator or not pattern or count < 1:
+            raise ShardsError(f"--pkg-shards {spec!r}: expected PKG=N with N >= 1")
+        for package in expand([pattern], required=False) & set(packages):
+            counts[package] = count
+    return counts
+
+
 def go_test_args(race, extra):
     args = ["test", "-count=1"]
     if race:
@@ -342,6 +371,7 @@ class Job:
         self.process = None
         self.returncode = None
         self.elapsed = 0.0
+        self.planned = None           # planned seconds, None without data
 
     def label(self):
         if self.shard_index is None:
@@ -405,19 +435,29 @@ def parse_events(text):
     return passed, failed, skipped, package_failed
 
 
-def build_jobs(packages, split_packages, listed, shard_count, log_dir):
-    """Plan the test processes: shards for split packages, whole otherwise."""
+def build_jobs(packages, split_counts, listed, log_dir, durations_for=None):
+    """Plan the test processes: shards for split packages, whole otherwise.
+
+    split_counts maps each package to split to its shard count;
+    durations_for(package) gives that package's {test: seconds}.
+    """
     jobs = []
     for package in sorted(packages):
         names, error = listed[package]
-        if package in split_packages and not error and names:
-            shards = assign_shards(names, shard_count)
+        durations = durations_for(package) if durations_for else {}
+        count = split_counts.get(package)
+        if count and not error and names:
+            shards, loads = assign_shards_balanced(names, count, durations)
             for index, shard in enumerate(shards, 1):
                 log_path = log_dir / f"{sanitize(package)}.shard{index}of{len(shards)}.log"
-                jobs.append(Job(package, shard, index, len(shards), log_path))
+                job = Job(package, shard, index, len(shards), log_path)
+                job.planned = loads[index - 1] if loads else None
+                jobs.append(job)
         else:
             log_path = log_dir / f"{sanitize(package)}.log"
-            jobs.append(Job(package, names, None, 0, log_path))
+            job = Job(package, names, None, 0, log_path)
+            job.planned = planned_seconds(names, durations)
+            jobs.append(job)
     return jobs
 
 
@@ -485,6 +525,11 @@ def main():
                         help="packages to shard by test name "
                              "(default ./internal/app); put positional PKG "
                              "arguments before this flag")
+    parser.add_argument("--pkg-shards", action="append", default=None,
+                        metavar="PKG=N",
+                        help="split PKG into N shards (repeatable; N=1 runs it "
+                             "whole); default ./internal/git=2 without --race, "
+                             "none with --race")
     parser.add_argument("--keep-logs", action="store_true",
                         help="keep the per-process log directory even on success")
     parser.add_argument("packages", nargs="*", metavar="PKG",
@@ -501,6 +546,13 @@ def main():
     try:
         packages = expand_packages(patterns, required=True)
         split_packages = expand_packages(split_patterns, required=False) & packages
+        split_counts = {package: arguments.shards for package in split_packages}
+        for package, count in pkg_shard_counts(
+                arguments.pkg_shards, arguments.race, packages).items():
+            if count == 1:
+                split_counts.pop(package, None)
+            else:
+                split_counts[package] = count
     except ShardsError as error:
         print(f"test-shards: {error}", file=sys.stderr)
         return 1
@@ -515,12 +567,13 @@ def main():
               "individual results cannot be verified", file=sys.stderr)
 
     log_dir = Path(tempfile.mkdtemp(prefix="branchline-test-shards-"))
-    jobs = build_jobs(packages, split_packages, listed, arguments.shards, log_dir)
+    jobs = build_jobs(packages, split_counts, listed, log_dir)
     total = sum(len(names) for names, error in listed.values() if not error)
     shards_note = ""
-    if split_packages:
-        shards_note = (f"; splitting {', '.join(sorted(split_packages))} "
-                       f"into {arguments.shards} shards")
+    if split_counts:
+        shards_note = "; splitting " + ", ".join(
+            f"{package} into {split_counts[package]} shards"
+            for package in sorted(split_counts))
     print(f"test-shards: running {len(jobs)} processes, {total} tests{shards_note}")
 
     started = time.monotonic()
