@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -131,14 +132,18 @@ func saveButton(t *testing.T, h *testHarness) ui.AccessInfo {
 }
 
 // countingExecutor counts every Git invocation, proving a frame started no
-// repository read at all.
+// repository read at all. A poll runs some reads side by side, so the count
+// is taken under mu; tests read reads only after draining the workers.
 type countingExecutor struct {
 	real  git.Executor
+	mu    sync.Mutex
 	reads int
 }
 
 func (e *countingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	e.mu.Lock()
 	e.reads++
+	e.mu.Unlock()
 	return e.real.Run(ctx, stdin, args...)
 }
 
