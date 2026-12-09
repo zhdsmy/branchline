@@ -227,6 +227,9 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 	st.busy, st.err = true, ""
 	st.gen++
 	gen := st.gen
+	// The new repository opens in the tab the create started in (see
+	// openRepoFrom).
+	origin := a.currentTab()
 
 	st2.syncWorkerStarted()
 	a.spawn(func() {
@@ -247,7 +250,7 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 			}
 			st.open = false
 			if onServer {
-				a.addAndOpenRepo(store.Repo{
+				a.addAndOpenRepoFrom(origin, store.Repo{
 					Kind:     store.SSH,
 					Host:     remote.Host,
 					User:     remote.User,
@@ -257,7 +260,7 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 					Name:     store.DefaultName(top),
 				})
 			} else {
-				a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
+				a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 			}
 		})
 	})
@@ -315,6 +318,7 @@ func (a *app) initNewRepoHere(st *reposUIState) {
 	st.notGitBusy, st.notGitErr = true, ""
 	st.notGitGen++
 	gen := st.notGitGen
+	origin := a.currentTab()
 
 	a.spawn(func() {
 		err := repo.Init("main")
@@ -341,7 +345,7 @@ func (a *app) initNewRepoHere(st *reposUIState) {
 				if r.Name == "" {
 					r.Name = store.DefaultName(top)
 				}
-				a.addAndOpenRepo(r)
+				a.addAndOpenRepoFrom(origin, r)
 				// The create answered the Add the dialog was checking for:
 				// the dialog closes with its notice, as it does when the
 				// check itself succeeds.
@@ -349,7 +353,7 @@ func (a *app) initNewRepoHere(st *reposUIState) {
 				st.sshOpen = false
 				return
 			}
-			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
+			a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})
 }

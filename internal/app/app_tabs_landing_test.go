@@ -7,6 +7,8 @@ package app
 // and merge tool states no longer follow one tab.
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -181,4 +183,85 @@ func TestRepoTabAddLocalAlreadyOpenStaysPut(t *testing.T) {
 		requireActiveTab(t, h, tabs[2])
 		requireTabRepo(t, "tab A", tabs[0], repoA.Path, headA)
 	})
+}
+
+// TestRepoTabCloneLandsInOriginTab clones a local repository from tab A's
+// Clone dialog and switches to tab B while the clone worker is held: the
+// clone opens in tab A, tab B keeps its repository and stays on screen.
+func TestRepoTabCloneLandsInOriginTab(t *testing.T) {
+	repoA, _ := landingRepo(t, "land-a")
+	repoB, headB := landingRepo(t, "land-b")
+	root := t.TempDir()
+	bare := filepath.Join(root, "up.git")
+	wantHead := newBareCloneSource(t, "up", bare)
+	parent := filepath.Join(root, "code")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatalf("mkdir parent: %v", err)
+	}
+
+	h := newTestApp(t)
+	closeSync(t, h)
+	tabs := landingTabs(t, h, repoA, repoB)
+	openCloneDialog(t, h)
+	h.ui.Type(bare)
+	h.ui.Frame()
+	replaceField(t, h, "Parent Folder", parent)
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Clone"); err != nil {
+		t.Fatalf("click Clone: %v", err)
+	}
+	w := h.queue.WaitWorker(t)
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if h.app.cloneUI().open {
+		t.Fatalf("the Clone dialog stayed open; err %q", h.app.cloneUI().err)
+	}
+	requireTabRepo(t, "tab B", tabs[1], repoB.Path, headB)
+	requireActiveTab(t, h, tabs[1])
+	requireTabRepo(t, "tab A", tabs[0], resolvedRoot(t, filepath.Join(parent, "up")), wantHead)
+	requireShown(t, h, "Opened up in its tab")
+}
+
+// TestRepoTabNewRepoLandsInOriginTab creates a repository from tab A's New
+// Repository dialog and switches to tab B while the create worker is held:
+// the new repository opens in tab A, tab B stays as it was.
+func TestRepoTabNewRepoLandsInOriginTab(t *testing.T) {
+	repoA, _ := landingRepo(t, "land-a")
+	repoB, headB := landingRepo(t, "land-b")
+	parent := filepath.Join(t.TempDir(), "code")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatalf("mkdir parent: %v", err)
+	}
+
+	h := newTestApp(t)
+	closeSync(t, h)
+	tabs := landingTabs(t, h, repoA, repoB)
+	openNewRepoDialog(t, h)
+	replaceField(t, h, "Parent Folder", parent)
+	replaceField(t, h, "Name", "fresh")
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Create"); err != nil {
+		t.Fatalf("click Create: %v", err)
+	}
+	w := h.queue.WaitWorker(t)
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.queue.ResumeWorkers()
+	h.drain()
+
+	if h.app.newRepoUI().open {
+		t.Fatalf("the New Repository dialog stayed open; err %q", h.app.newRepoUI().err)
+	}
+	requireTabRepo(t, "tab B", tabs[1], repoB.Path, headB)
+	requireActiveTab(t, h, tabs[1])
+	requireTabRepo(t, "tab A", tabs[0], filepath.Join(resolvedPath(t, parent), "fresh"), "")
+	if got := tabs[0].session.Snapshot().Status.Branch; got != "main" {
+		t.Fatalf("tab A branch = %q, want the new repository's unborn main", got)
+	}
+	requireShown(t, h, "Opened fresh in its tab")
 }

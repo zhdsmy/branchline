@@ -373,7 +373,10 @@ func (a *app) runClone(st *cloneUIState) {
 	// check, exactly as the session's write path closes its entries. The
 	// record's repository is the folder the clone creates, which is what the
 	// repository will be named.
-	entry := a.session.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	entry := a.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	// The clone opens in the tab it started in, wherever the user is when
+	// it finishes (see openRepoFrom).
+	origin := a.currentTab()
 
 	st2.syncWorkerStarted()
 	a.spawn(func() {
@@ -381,7 +384,7 @@ func (a *app) runClone(st *cloneUIState) {
 		defer st2.syncWorkerDone()
 		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.log)
 		a.post(func() {
-			a.session.activity.finishEntry(entry, err)
+			a.activity.finishEntry(entry, err)
 			if !st.open || st.gen != gen {
 				return
 			}
@@ -396,7 +399,7 @@ func (a *app) runClone(st *cloneUIState) {
 			parent := expandCloneHome(parentInput)
 			lastCloneParent = parent
 			st.open = false
-			a.addAndOpenRepo(store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
+			a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})
 }
@@ -474,7 +477,10 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 
 	// As in runClone: the entry opens on the UI thread and closes in the
 	// completion before the generation check.
-	entry := a.session.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	entry := a.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	// The clone opens in the tab it started in, wherever the user is when
+	// it finishes (see openRepoFrom).
+	origin := a.currentTab()
 
 	st2.syncWorkerStarted()
 	a.spawn(func() {
@@ -482,7 +488,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 		defer st2.syncWorkerDone()
 		top, err := cloneIntoSSH(ctx, url, remote, name, prefs, ask, entry.log)
 		a.post(func() {
-			a.session.activity.finishEntry(entry, err)
+			a.activity.finishEntry(entry, err)
 			if !st.open || st.gen != gen {
 				return
 			}
@@ -497,7 +503,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 			lastCloneSSHFolder = folderInput
 			lastCloneSSHIdentity = identity
 			st.open = false
-			a.addAndOpenRepo(store.Repo{
+			a.addAndOpenRepoFrom(origin, store.Repo{
 				Kind:     store.SSH,
 				Host:     remote.Host,
 				User:     remote.User,
