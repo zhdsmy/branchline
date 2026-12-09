@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -140,6 +141,48 @@ def assign_shards(names, count):
         if shard:
             shards.append(shard)
     return shards
+
+
+def costs_for(names, durations):
+    """{name: seconds} for every name, or None when none has a duration.
+
+    A name without a duration costs the median of the known names'
+    durations, so every listed test is planned and assigned.
+    """
+    known = [durations[name] for name in names if name in durations]
+    if not known:
+        return None
+    fill = statistics.median(known)
+    return {name: durations.get(name, fill) for name in names}
+
+
+def planned_seconds(names, durations):
+    """Sum of the names' durations (median-filled), or None without data."""
+    costs = costs_for(names, durations)
+    return None if costs is None else sum(costs.values())
+
+
+def assign_shards_balanced(names, count, durations):
+    """Longest-processing-time-first shards: (shards, planned seconds).
+
+    Names are taken by duration, longest first (ties by name), each into
+    the shard with the smallest planned total so far (ties to the lowest
+    index); each shard's names are then sorted. The same names and
+    durations always give the same plan. Without any duration for the
+    names this is assign_shards with planned seconds None.
+    """
+    costs = costs_for(names, durations)
+    if costs is None:
+        return assign_shards(names, count), None
+    slots = min(count, len(names))
+    loads = [0.0] * slots
+    shards = [[] for _ in range(slots)]
+    for name in sorted(names, key=lambda name: (-costs[name], name)):
+        index = min(range(slots), key=loads.__getitem__)
+        loads[index] += costs[name]
+        shards[index].append(name)
+    pairs = [(sorted(shard), load) for shard, load in zip(shards, loads) if shard]
+    return [shard for shard, _ in pairs], [load for _, load in pairs]
 
 
 def run_pattern(names):
