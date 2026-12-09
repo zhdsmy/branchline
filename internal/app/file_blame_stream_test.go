@@ -226,22 +226,6 @@ func (e *blameBlockerExecutor) awaitEntered(t *testing.T) {
 	}
 }
 
-// blameCountingExecutor counts git blame invocations while delegating
-// everything to the real executor.
-type blameCountingExecutor struct {
-	delegate git.Executor
-	blames   atomic.Int32
-}
-
-func (e *blameCountingExecutor) Describe() string { return e.delegate.Describe() }
-
-func (e *blameCountingExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	if len(args) > 0 && args[0] == "blame" {
-		e.blames.Add(1)
-	}
-	return e.delegate.Run(ctx, stdin, args...)
-}
-
 // openBlameHarness builds the test app with its repository opened through
 // the wrapped executor and opens path's blame through the real context menu
 // of its Local Changes row. Nothing is drained after the menu choice: the
@@ -944,7 +928,8 @@ func TestFileBlameStreamModeSwitchKeepsReading(t *testing.T) {
 	h := newTestApp(t)
 	clock := &blameFakeClock{}
 	ts := newBlameTurnstile(t)
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 	h.app.openRepoFn = func(store.Repo) *git.Repo { return git.New(ex) }
 	installBlameStreamHooks(t, clock, ts.wrap)
 	h.openRepo(repo.StoreRepo())
@@ -1005,7 +990,7 @@ func TestFileBlameStreamModeSwitchKeepsReading(t *testing.T) {
 	h.drain()
 	assertBlameLinesMatchPorcelain(t, st.blameLines,
 		repo.Git("blame", "--porcelain", "-w", "HEAD", "--", "code.txt"))
-	if n := ex.blames.Load(); n != 1 {
+	if n := rec.countInvocations(gitCall("blame")); n != 1 {
 		t.Fatalf("git blame invocations = %d, want exactly 1 across both mode switches", n)
 	}
 }
@@ -1016,7 +1001,8 @@ func TestFileBlameStreamEmptyFileRunsNoBlame(t *testing.T) {
 	repo := newGitRepo(t, "fbs-empty")
 	repo.CommitFile("empty.txt", "", "add empty file")
 	repo.WriteFile("empty.txt", "dirty\n")
-	ex := &blameCountingExecutor{delegate: &git.LocalExecutor{Dir: repo.Path()}}
+	rec := &commandRecorder{}
+	ex := wrapRecordingExecutor(&git.LocalExecutor{Dir: repo.Path()}, rec)
 
 	h := openBlameHarness(t, repo, "empty.txt", ex)
 	h.drain()
@@ -1031,7 +1017,7 @@ func TestFileBlameStreamEmptyFileRunsNoBlame(t *testing.T) {
 	if !h.ui.HasText("This file has no lines") {
 		t.Fatalf("missing empty-file state; texts=%q", h.ui.Texts())
 	}
-	if n := ex.blames.Load(); n != 0 {
+	if n := rec.countInvocations(gitCall("blame")); n != 0 {
 		t.Fatalf("git blame invocations for the empty file = %d, want 0", n)
 	}
 }

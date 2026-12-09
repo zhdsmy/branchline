@@ -139,6 +139,7 @@ type menuSpecItem struct {
 // meet only when they touch the same menu. The application menu's label is
 // the running app's name, so the group names here document the position
 // instead of matching a label.
+// This is the only shape pin of the menu bar's ID-bearing items: adding an item there updates it here.
 var menuBarSpec = []struct {
 	menu  string
 	items []menuSpecItem
@@ -222,6 +223,8 @@ func idsOfSpec(items []menuSpecItem) []string {
 // the ID-bearing items inside each menu matches the specification, and
 // every entry holds its exact label, accelerator and a Click handler. No
 // two items of the whole bar share one accelerator.
+// This is the only pin of the top-level menu order: adding a top-level
+// menu updates it here.
 func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
@@ -330,31 +333,31 @@ func TestMenuBarSyncDialogsOpenWithoutSyncing(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	st := syncStateFor(h.app)
 	clickMenuItem(t, rig, menuIDFetch)
 	if !st.fetchDlg.open {
 		t.Fatal("Fetch… did not open the Fetch dialog")
 	}
-	if rec.count("fetch") != 0 {
-		t.Fatalf("opening the Fetch dialog ran %d fetch command(s)", rec.count("fetch"))
+	if rec.countInvocations(gitCall("fetch")) != 0 {
+		t.Fatalf("opening the Fetch dialog ran %d fetch command(s)", rec.countInvocations(gitCall("fetch")))
 	}
 
 	clickMenuItem(t, rig, menuIDPull)
 	if !st.pullDlg.open {
 		t.Fatal("Pull… did not open the Pull dialog")
 	}
-	if rec.count("pull") != 0 {
-		t.Fatalf("opening the Pull dialog ran %d pull command(s)", rec.count("pull"))
+	if rec.countInvocations(gitCall("pull")) != 0 {
+		t.Fatalf("opening the Pull dialog ran %d pull command(s)", rec.countInvocations(gitCall("pull")))
 	}
 
 	clickMenuItem(t, rig, menuIDPush)
 	if !pushDialogUI(h.app).open {
 		t.Fatal("Push… did not open the Push dialog")
 	}
-	if rec.count("push") != 0 {
-		t.Fatalf("opening the Push dialog ran %d push command(s)", rec.count("push"))
+	if rec.countInvocations(gitCall("push")) != 0 {
+		t.Fatalf("opening the Push dialog ran %d push command(s)", rec.countInvocations(gitCall("push")))
 	}
 	if ran := h.queue.Drain(t); ran != 0 {
 		t.Fatalf("opening the dialogs posted %d worker callback(s), want 0", ran)

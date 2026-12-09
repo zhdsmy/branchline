@@ -283,7 +283,7 @@ func TestRepoSettingsPartialSaveKeepsWrittenParts(t *testing.T) {
 	}
 	// The count includes the filter lookups the load miscounts as writes;
 	// what matters is that it does not move on the second save.
-	writesAfterFirst := countConfigWrites(cmdLog)
+	writesAfterFirst := countConfigWrites(t, cmdLog)
 
 	// Saving again: the identity must not fail as changed — it counts as
 	// applied since it was written — and it is not written a second time.
@@ -299,7 +299,7 @@ func TestRepoSettingsPartialSaveKeepsWrittenParts(t *testing.T) {
 	if !strings.Contains(texts, "Issue tracker") {
 		t.Fatalf("the second save lost the issue tracker error; texts=%q", h.ui.Texts())
 	}
-	if got := countConfigWrites(cmdLog); got != writesAfterFirst {
+	if got := countConfigWrites(t, cmdLog); got != writesAfterFirst {
 		t.Fatalf("the second save rewrote the identity: %d writes, want the unchanged %d", got, writesAfterFirst)
 	}
 }

@@ -1,17 +1,14 @@
 package app
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -134,47 +131,6 @@ func chooseCheckoutSyncAction(t *testing.T, h *testHarness, from, title string) 
 	}
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
-}
-
-// gitCallRecorder records every Git invocation through the executor it wraps,
-// proving a UI path started no repository command at all.
-type gitCallRecorder struct {
-	real git.Executor
-
-	mu   sync.Mutex
-	args [][]string
-}
-
-func (e *gitCallRecorder) Run(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	e.mu.Lock()
-	e.args = append(e.args, append([]string(nil), args...))
-	e.mu.Unlock()
-	return e.real.Run(ctx, stdin, args...)
-}
-
-func (e *gitCallRecorder) Describe() string { return e.real.Describe() }
-
-func (e *gitCallRecorder) calls() [][]string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return append([][]string(nil), e.args...)
-}
-
-// installGitCallRecorder wraps the open repository's executor so every later
-// Git invocation is recorded.
-func installGitCallRecorder(t *testing.T, h *testHarness) *gitCallRecorder {
-	t.Helper()
-	repo := h.app.session.Repo()
-	if repo == nil {
-		t.Fatal("cannot install the recording executor without an open repository")
-	}
-	rec := &gitCallRecorder{real: repo.Exec}
-	repo.Exec = rec
-	t.Cleanup(func() {
-		h.queue.releaseAllAndWait()
-		repo.Exec = rec.real
-	})
-	return rec
 }
 
 // The Checkout and… submenu shows on a non-current branch with a live
@@ -873,11 +829,11 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 
 	t.Run("cancel", func(t *testing.T) {
 		repo, h := newFixtureHarness(t, "cs-close-cancel")
-		rec := installGitCallRecorder(t, h)
+		rec := installGitRecorder(t, h)
 		chooseCheckoutAnd(t, h, "feature", "Merge…")
 		cancelCheckoutSync(t, h)
 		h.drain()
-		if calls := rec.calls(); len(calls) != 0 {
+		if calls := rec.calls(nil); len(calls) != 0 {
 			t.Fatalf("canceling ran git commands %v, want none", calls)
 		}
 		if got := currentBranch(t, repo); got != "main" {
@@ -887,7 +843,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 
 	t.Run("escape", func(t *testing.T) {
 		repo, h := newFixtureHarness(t, "cs-close-escape")
-		rec := installGitCallRecorder(t, h)
+		rec := installGitRecorder(t, h)
 		chooseCheckoutAnd(t, h, "feature", "Merge…")
 		h.ui.Key(0, ui.KeyEscape)
 		h.ui.Frame()
@@ -895,7 +851,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 			t.Fatal("dialog stayed open after Escape")
 		}
 		h.drain()
-		if calls := rec.calls(); len(calls) != 0 {
+		if calls := rec.calls(nil); len(calls) != 0 {
 			t.Fatalf("Escape ran git commands %v, want none", calls)
 		}
 		if got := currentBranch(t, repo); got != "main" {
@@ -905,7 +861,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 
 	t.Run("backdrop", func(t *testing.T) {
 		repo, h := newFixtureHarness(t, "cs-close-backdrop")
-		rec := installGitCallRecorder(t, h)
+		rec := installGitRecorder(t, h)
 		chooseCheckoutAnd(t, h, "feature", "Merge…")
 		// The modal is centered in the 1200x800 test window; the top-left
 		// corner is well inside the dimmed backdrop, outside the dialog.
@@ -915,7 +871,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 			t.Fatal("dialog stayed open after the backdrop click")
 		}
 		h.drain()
-		if calls := rec.calls(); len(calls) != 0 {
+		if calls := rec.calls(nil); len(calls) != 0 {
 			t.Fatalf("the backdrop click ran git commands %v, want none", calls)
 		}
 		if got := currentBranch(t, repo); got != "main" {
@@ -925,7 +881,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 
 	t.Run("switch repository", func(t *testing.T) {
 		repo, h := newFixtureHarness(t, "cs-close-switch")
-		rec := installGitCallRecorder(t, h)
+		rec := installGitRecorder(t, h)
 		chooseCheckoutAnd(t, h, "feature", "Merge…")
 
 		other := newGitRepo(t, "cs-close-other")
@@ -939,7 +895,7 @@ func TestCheckoutSyncCloseRunsNoGitCommands(t *testing.T) {
 		if st := checkoutSyncUI(h.app); st.open {
 			t.Fatal("dialog state still open after switching repositories")
 		}
-		if calls := rec.calls(); len(calls) != 0 {
+		if calls := rec.calls(nil); len(calls) != 0 {
 			t.Fatalf("switching repositories ran git commands on the first repository %v, want none", calls)
 		}
 		if got := currentBranch(t, repo); got != "main" {
@@ -978,14 +934,14 @@ func TestCheckoutSyncEnterDisabledDuringOperation(t *testing.T) {
 		t.Fatalf("confirm button = %+v found=%v during the merge, want disabled", btn, ok)
 	}
 
-	rec := installGitCallRecorder(t, h)
+	rec := installGitRecorder(t, h)
 	mainTip := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 	h.ui.Key(0, ui.KeyEnter)
 	h.drain()
 	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Checkout and Sync"); !ok {
 		t.Fatal("dialog closed although Enter must not submit while disabled")
 	}
-	if calls := rec.calls(); len(calls) != 0 {
+	if calls := rec.calls(nil); len(calls) != 0 {
 		t.Fatalf("Enter while disabled ran git commands %v, want none", calls)
 	}
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); got != mainTip {

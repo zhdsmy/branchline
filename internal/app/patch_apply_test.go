@@ -208,7 +208,7 @@ func TestPatchApplyCancelPickerRunsNothing(t *testing.T) {
 	rig := installMenuBar(h)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	stubPatchPicker(t, func() (string, error) { return "", nil })
 	clickMenuItem(t, rig, menuIDApplyPatch)
@@ -217,7 +217,7 @@ func TestPatchApplyCancelPickerRunsNothing(t *testing.T) {
 	if patchDialogOpen(h) {
 		t.Fatal("a canceled picker opened the Apply Patch dialog")
 	}
-	if got := rec.total(); got != 0 {
+	if got := rec.mark(); got != 0 {
 		t.Fatalf("a canceled picker ran %d git command(s), want 0", got)
 	}
 	if patchApplyUI(h.app).open {
@@ -409,14 +409,14 @@ func TestPatchApplyRechecksAndDropsStaleResults(t *testing.T) {
 	rig := installMenuBar(h)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	stubPatchPicker(t, func() (string, error) { return patchPath, nil })
 
 	clickApplyPatchMenu(t, h, rig)
 	if !h.ui.HasText("Applies cleanly.") {
 		t.Fatalf("fixture: the first prediction is not clean; texts=%q", h.ui.Texts())
 	}
-	checksAfterOpen := rec.count("apply")
+	checksAfterOpen := rec.countInvocations(gitCall("apply"))
 
 	// Ticking Reverse re-checks: the reverse of an add cannot apply to a tree
 	// without the file, so the line reports the failure instead of the clean
@@ -425,7 +425,7 @@ func TestPatchApplyRechecksAndDropsStaleResults(t *testing.T) {
 	if !h.ui.HasText("Cannot apply:") {
 		t.Fatalf("the reverse prediction does not report the failure; texts=%q", h.ui.Texts())
 	}
-	if rec.count("apply") <= checksAfterOpen {
+	if rec.countInvocations(gitCall("apply")) <= checksAfterOpen {
 		t.Fatal("ticking Reverse did not re-run the prediction")
 	}
 	tickPatchOption(t, h, "Reverse")
@@ -759,7 +759,7 @@ func TestPatchApplyFileErrors(t *testing.T) {
 	rig := installMenuBar(h)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	picked := ""
 	stubPatchPicker(t, func() (string, error) { return picked, nil })
@@ -801,7 +801,7 @@ func TestPatchApplyFileErrors(t *testing.T) {
 		t.Fatalf("the oversized-file toast is missing; texts=%q", h.ui.Texts())
 	}
 
-	if got := rec.total(); got != 0 {
+	if got := rec.mark(); got != 0 {
 		t.Fatalf("the refused files ran %d git command(s), want 0", got)
 	}
 }

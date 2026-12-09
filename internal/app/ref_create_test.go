@@ -178,6 +178,7 @@ func TestRefCreateRemoteMenuOrder(t *testing.T) {
 
 // The context menu of a tag row inserts the interactive rebase and the
 // create entries between Push and Delete, each group separated once.
+// This is the only shape pin of the tag context menu: adding an item there updates it here.
 func TestRefCreateTagMenuOrder(t *testing.T) {
 	repo, _, _ := tagAncestorFixture(t, "rc-tag-menu")
 

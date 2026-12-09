@@ -46,17 +46,6 @@ func fastForwardLabel(upstream string) string {
 	return "Fast-Forward to '" + upstream + "'"
 }
 
-// menuItemAccess returns the access info of the open menu's item named name,
-// or false when the menu has no such item.
-func menuItemAccess(h *testHarness, name string) (ui.AccessInfo, bool) {
-	for _, a := range h.ui.AccessAll() {
-		if a.Name == name && (a.Role == ui.RoleMenuItem || a.Role == ui.RoleMenuItemCheckBox) {
-			return a, true
-		}
-	}
-	return ui.AccessInfo{}, false
-}
-
 // expandTrackingMenu opens the Tracking submenu of the open branch menu with
 // the keyboard, so its items render and enter the accessibility tree.
 func expandTrackingMenu(t *testing.T, h *testHarness) {
@@ -68,7 +57,7 @@ func expandTrackingMenu(t *testing.T, h *testHarness) {
 	h.ui.Move(r.X+r.W/2, r.Y+r.H/2)
 	h.ui.Key(0, ui.KeyRight)
 	h.ui.Frame()
-	if _, ok := menuItemAccess(h, "Remove tracking reference"); !ok {
+	if _, ok := accessNamed(h.ui, "Remove tracking reference", menuItemRoles...); !ok {
 		t.Fatalf("Tracking submenu did not expand; texts=%q", h.ui.Texts())
 	}
 }
@@ -189,7 +178,7 @@ func TestBranchMenuFastForwardItemStates(t *testing.T) {
 
 	// topic is level with origin/topic: nothing to fast-forward.
 	openBranchTrackingMenu(t, h, "topic")
-	item, ok := menuItemAccess(h, fastForwardLabel("origin/topic"))
+	item, ok := accessNamed(h.ui, fastForwardLabel("origin/topic"), menuItemRoles...)
 	if !ok {
 		t.Fatalf("fast-forward item missing for a level branch; menu %q", h.ui.Menu())
 	}
@@ -210,7 +199,7 @@ func TestBranchMenuFastForwardItemStates(t *testing.T) {
 	h.drain()
 
 	openBranchTrackingMenu(t, h, "topic")
-	item, ok = menuItemAccess(h, fastForwardLabel("origin/topic"))
+	item, ok = accessNamed(h.ui, fastForwardLabel("origin/topic"), menuItemRoles...)
 	if !ok {
 		t.Fatalf("fast-forward item missing for a diverged branch; menu %q", h.ui.Menu())
 	}
@@ -508,21 +497,21 @@ func TestBranchMenuTrackingCheckedUpstream(t *testing.T) {
 	openBranchTrackingMenu(t, h, "topic")
 	expandTrackingMenu(t, h)
 
-	checked, ok := menuItemAccess(h, "origin/topic")
+	checked, ok := accessNamed(h.ui, "origin/topic", menuItemRoles...)
 	if !ok {
 		t.Fatalf("origin/topic missing from the Tracking submenu; texts=%q", h.ui.Texts())
 	}
 	if !checked.Checked {
 		t.Fatal("the current upstream origin/topic has no check mark")
 	}
-	other, ok := menuItemAccess(h, "origin/main")
+	other, ok := accessNamed(h.ui, "origin/main", menuItemRoles...)
 	if !ok {
 		t.Fatalf("origin/main missing from the Tracking submenu; texts=%q", h.ui.Texts())
 	}
 	if other.Checked {
 		t.Fatal("origin/main carries a check mark though topic does not track it")
 	}
-	remove, ok := menuItemAccess(h, "Remove tracking reference")
+	remove, ok := accessNamed(h.ui, "Remove tracking reference", menuItemRoles...)
 	if !ok || remove.Disabled {
 		t.Fatalf("Remove tracking reference = %+v found=%v, want present and enabled", remove, ok)
 	}
@@ -615,7 +604,7 @@ func TestBranchMenuTrackingOnlyRemoveWithoutRemotes(t *testing.T) {
 		}
 	}
 	// Without an upstream Remove tracking reference is disabled.
-	remove, ok := menuItemAccess(h, "Remove tracking reference")
+	remove, ok := accessNamed(h.ui, "Remove tracking reference", menuItemRoles...)
 	if !ok || !remove.Disabled {
 		t.Fatalf("Remove tracking reference without upstream = %+v found=%v, want present and disabled", remove, ok)
 	}
@@ -833,6 +822,7 @@ func TestBranchMenuFastForwardGuardUpstreamConfigChangedExternally(t *testing.T)
 // The local branch context menu orders Merge, Rebase, Fast-Forward/Tracking,
 // Pull/Push, and Rename/Delete/Copy with single separators between sections
 // both with and without remotes.
+// This is the only shape pin of the local branch context menu: adding an item there updates it here.
 func TestBranchMenuOrderWithTrackingSyncAndManage(t *testing.T) {
 	repo := newGitRepo(t, "branch-menu-order")
 	trackingFixture(t, repo)

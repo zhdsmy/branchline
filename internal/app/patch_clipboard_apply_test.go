@@ -111,7 +111,7 @@ func TestClipboardPatchRefusalsRunNoGit(t *testing.T) {
 	rig := installMenuBar(h)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 
 	// The empty clipboard and a whitespace-only one share the refusal.
 	h.ui.SetClipboard("")
@@ -148,7 +148,7 @@ func TestClipboardPatchRefusalsRunNoGit(t *testing.T) {
 		t.Fatalf("missing the over-limit toast; texts=%q", h.ui.Texts())
 	}
 
-	if got := rec.total(); got != 0 {
+	if got := rec.mark(); got != 0 {
 		t.Fatalf("the refused clipboards ran %d git command(s), want 0", got)
 	}
 }

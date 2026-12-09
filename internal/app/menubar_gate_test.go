@@ -83,7 +83,7 @@ func TestMenuBarGateWindowDialogDisablesMenuAndClicks(t *testing.T) {
 	h := newTestApp(t)
 	rig := installMenuBar(h)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	h.ui.Frame()
 	baseline := menuGateStates(rig)
 
@@ -102,10 +102,10 @@ func TestMenuBarGateWindowDialogDisablesMenuAndClicks(t *testing.T) {
 	if h.app.cloneUI().open {
 		t.Fatal("Clone… opened its dialog on top of the Push dialog")
 	}
-	fetches := rec.count("fetch")
+	fetches := rec.countInvocations(gitCall("fetch"))
 	clickMenuItem(t, rig, menuIDQuickFetch)
 	h.drain()
-	if got := rec.count("fetch"); got != fetches {
+	if got := rec.countInvocations(gitCall("fetch")); got != fetches {
 		t.Fatalf("Quick Fetch ran %d fetch command(s) with a dialog open, want none", got-fetches)
 	}
 	if h.app.session.Busy() {

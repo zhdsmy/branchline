@@ -146,15 +146,22 @@ func openSectionMenu(t *testing.T, h *testHarness, section string) {
 	}
 }
 
-// assertSortMenu fails the test unless the open menu is exactly the wanted
-// labels, the heading item is disabled, and of the sort options exactly the
-// current one carries a check mark.
+// assertSortMenu fails the test unless the open menu holds the sort group —
+// the heading followed directly by the options, a group of its own — the
+// heading item is disabled, and of the sort options exactly the current one
+// carries a check mark. A non-nil wantMenu also requires the whole menu to
+// be exactly those labels: only the header menus' shape tests pass one, so a
+// new header item touches those tests alone.
 func assertSortMenu(t *testing.T, h *testHarness, wantMenu []string, heading, checked string, options []string) {
 	t.Helper()
-	if menu := h.ui.Menu(); !slices.Equal(menu, wantMenu) {
+	menu := h.ui.Menu()
+	if wantMenu != nil && !slices.Equal(menu, wantMenu) {
 		t.Fatalf("section menu = %q, want exactly %q", menu, wantMenu)
 	}
-	head, ok := menuItemAccess(h, heading)
+	requireMenuGroupStart(t, menu, heading)
+	requireMenuAdjacent(t, menu, append([]string{heading}, options...)...)
+	requireMenuGroupEnd(t, menu, options[len(options)-1])
+	head, ok := accessNamed(h.ui, heading, menuItemRoles...)
 	if !ok {
 		t.Fatalf("heading item %q missing from the menu; texts=%q", heading, h.ui.Texts())
 	}
@@ -162,7 +169,7 @@ func assertSortMenu(t *testing.T, h *testHarness, wantMenu []string, heading, ch
 		t.Fatalf("heading item %q is enabled, want disabled", heading)
 	}
 	for _, label := range options {
-		item, ok := menuItemAccess(h, label)
+		item, ok := accessNamed(h.ui, label, menuItemRoles...)
 		if !ok {
 			t.Fatalf("sort option %q missing from the menu; texts=%q", label, h.ui.Texts())
 		}
@@ -295,6 +302,7 @@ func TestRefSortTypedCopiesNeverMutateInput(t *testing.T) {
 // The Branches section header menu is exactly New Branch, a separator, the
 // disabled Sort Branches heading and the four orders, with the current order
 // checked: Alphabetically backward on a fresh store.
+// This is the only shape pin of the Branches header menu: adding an item there updates it here.
 func TestRefSortBranchesMenuContent(t *testing.T) {
 	repo := refSortFixture(t, "sort-menu-branches")
 
@@ -313,6 +321,7 @@ func TestRefSortBranchesMenuContent(t *testing.T) {
 // The Remotes section header menu is exactly Add New Remote, a separator,
 // the disabled Sort Branches heading and the three orders, with
 // Alphabetically, folders on top checked on a fresh store.
+// This is the only shape pin of the Remotes header menu: adding an item there updates it here.
 func TestRefSortRemotesMenuContent(t *testing.T) {
 	repo := refSortFixture(t, "sort-menu-remotes")
 
@@ -331,6 +340,7 @@ func TestRefSortRemotesMenuContent(t *testing.T) {
 // The Tags section header menu is exactly New Tag, a separator, the disabled
 // Sort Tags heading and the four orders, with Alphabetically checked on a
 // fresh store.
+// This is the only shape pin of the Tags header menu: adding an item there updates it here.
 func TestRefSortTagsMenuContent(t *testing.T) {
 	repo := refSortFixture(t, "sort-menu-tags")
 
@@ -379,8 +389,7 @@ func TestRefSortBranchesOrderChoices(t *testing.T) {
 	// The last choice is the one the menu checks now.
 	openSectionMenu(t, h, "Branches")
 	options := []string{"Alphabetically", "Alphabetically, master and folders on top", "Alphabetically backward", "Alphabetically backward, master and folders on top"}
-	want := append([]string{"New Branch…", "Delete Branches Merged into main…", "-", "Sort Branches:"}, append(options, "-", "Git Flow", "-", "Show Hidden Branches (0)")...)
-	assertSortMenu(t, h, want, "Sort Branches:", "Alphabetically backward, master and folders on top", options)
+	assertSortMenu(t, h, nil, "Sort Branches:", "Alphabetically backward, master and folders on top", options)
 	h.ui.CloseMenu()
 	h.ui.Frame()
 }
@@ -580,13 +589,13 @@ func TestRefSortInvalidStoredValuesReadAsAlphabetical(t *testing.T) {
 
 	openSectionMenu(t, h, "Branches")
 	branchOptions := []string{"Alphabetically", "Alphabetically, master and folders on top", "Alphabetically backward", "Alphabetically backward, master and folders on top"}
-	assertSortMenu(t, h, append([]string{"New Branch…", "Delete Branches Merged into main…", "-", "Sort Branches:"}, append(branchOptions, "-", "Git Flow", "-", "Show Hidden Branches (0)")...), "Sort Branches:", "Alphabetically", branchOptions)
+	assertSortMenu(t, h, nil, "Sort Branches:", "Alphabetically", branchOptions)
 	h.ui.CloseMenu()
 	h.ui.Frame()
 
 	openSectionMenu(t, h, "Tags")
 	tagOptions := []string{"Alphabetically", "Alphabetically, folders on top", "Alphabetically backward", "Alphabetically backward, folders on top"}
-	assertSortMenu(t, h, append([]string{"New Tag…", "-", "Sort Tags:"}, append(tagOptions, "-", "Show Hidden Tags (0)")...), "Sort Tags:", "Alphabetically", tagOptions)
+	assertSortMenu(t, h, nil, "Sort Tags:", "Alphabetically", tagOptions)
 	h.ui.CloseMenu()
 	h.ui.Frame()
 
@@ -645,7 +654,7 @@ func TestRefSortChoicesPersistAcrossRestart(t *testing.T) {
 
 	openSectionMenu(t, h2, "Branches")
 	branchOptions := []string{"Alphabetically", "Alphabetically, master and folders on top", "Alphabetically backward", "Alphabetically backward, master and folders on top"}
-	assertSortMenu(t, h2, append([]string{"New Branch…", "Delete Branches Merged into main…", "-", "Sort Branches:"}, append(branchOptions, "-", "Git Flow", "-", "Show Hidden Branches (0)")...), "Sort Branches:", "Alphabetically backward, master and folders on top", branchOptions)
+	assertSortMenu(t, h2, nil, "Sort Branches:", "Alphabetically backward, master and folders on top", branchOptions)
 	h2.ui.CloseMenu()
 	h2.ui.Frame()
 

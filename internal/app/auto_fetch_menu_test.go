@@ -40,7 +40,7 @@ func automaticItem(remote string) string {
 // automatic fetch toggle with exactly the wanted check mark.
 func assertAutomaticMenuItem(t *testing.T, h *testHarness, remote string, checked bool) {
 	t.Helper()
-	item, ok := menuItemAccess(h, automaticItem(remote))
+	item, ok := accessNamed(h.ui, automaticItem(remote), menuItemRoles...)
 	if !ok {
 		t.Fatalf("%q missing from the menu; texts=%q", automaticItem(remote), h.ui.Texts())
 	}

@@ -89,7 +89,7 @@ func TestConfiguredLinuxLFSDialog(t *testing.T) {
 	typeInLFSField(t, h, "Pattern to Track", "*.dat")
 	clickLFSButton(t, h, "Preview Matches")
 	h.drain()
-	if !lfsAccessHas(h, "data.dat") {
+	if countAccessNamed(h.ui, "data.dat") == 0 {
 		t.Errorf("the preview does not list data.dat; texts=%q", h.ui.Texts())
 	}
 
@@ -151,10 +151,10 @@ func TestConfiguredLinuxLFSFiles(t *testing.T) {
 	if st.filesErr != "" {
 		t.Fatalf("listing files failed: %s", st.filesErr)
 	}
-	if !lfsAccessHas(h, "data.bin, Downloaded") {
+	if countAccessNamed(h.ui, "data.bin, Downloaded") == 0 {
 		t.Errorf("the committed file does not list as downloaded; texts=%q", h.ui.Texts())
 	}
-	if lfsAccessHas(h, "data.bin, Pointer only") {
+	if countAccessNamed(h.ui, "data.bin, Pointer only") > 0 {
 		t.Error("the committed file lists as pointer only although its object is local")
 	}
 	if btn := lfsButton(t, h, "Lock data.bin"); btn.Disabled {

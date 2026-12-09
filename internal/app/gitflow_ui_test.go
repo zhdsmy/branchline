@@ -1709,10 +1709,7 @@ func TestGitFlowFinishGuardMissingBranchOrTagDoesNotHalfFinish(t *testing.T) {
 		if !branchExists(t, repo, "release/1.2.0") {
 			t.Fatal("release/1.2.0 deleted despite absent develop")
 		}
-		records, _ := log.Snapshot()
-		if got := mergeCommands(records); got != 0 {
-			t.Fatalf("worker guard ran %d merge commands, want 0", got)
-		}
+		requireLogNoGit(t, log, gitCall("merge"), "the worker guard's git merge")
 	})
 
 	t.Run("main-deleted-externally", func(t *testing.T) {

@@ -168,19 +168,6 @@ func lfsStateOf(h *testHarness) *lfsUIState {
 	return lfsUI(h.app)
 }
 
-// lfsAccessHas reports whether the accessibility tree — cut at the open
-// dialog, so the repository page behind it never answers — carries a node
-// named exactly s. File names the preview asserts on live in the page's
-// changes list as well as in the dialog, so only the tree cut apart them.
-func lfsAccessHas(h *testHarness, s string) bool {
-	for _, info := range h.ui.AccessAll() {
-		if info.Name == s {
-			return true
-		}
-	}
-	return false
-}
-
 // openLFSThroughMenu opens the Git LFS dialog through the real menu item,
 // requiring it open. The status read has not necessarily finished: the
 // caller drains when it wants the result.
@@ -830,11 +817,11 @@ func TestLFSPreviewListsMatches(t *testing.T) {
 	h.drain()
 
 	for _, want := range []string{"art/one.bin", "art/two.bin"} {
-		if !lfsAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Errorf("preview missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}
-	if lfsAccessHas(h, "notes.txt") {
+	if countAccessNamed(h.ui, "notes.txt") > 0 {
 		t.Error("a non-matching file is in the preview")
 	}
 
@@ -845,7 +832,7 @@ func TestLFSPreviewListsMatches(t *testing.T) {
 	if !h.ui.HasText("No files match yet.") {
 		t.Errorf("the empty preview notice is missing; texts=%q", h.ui.Texts())
 	}
-	if lfsAccessHas(h, "art/one.bin") {
+	if countAccessNamed(h.ui, "art/one.bin") > 0 {
 		t.Error("the stale preview survived a new pattern")
 	}
 }
@@ -869,10 +856,10 @@ func TestLFSPreviewCapsAtTwenty(t *testing.T) {
 	if !h.ui.HasText("and 5 more") {
 		t.Errorf("the overflow count is missing; texts=%q", h.ui.Texts())
 	}
-	if lfsAccessHas(h, "f20.bin") {
+	if countAccessNamed(h.ui, "f20.bin") > 0 {
 		t.Error("the twenty-first file shows in the capped preview")
 	}
-	if !lfsAccessHas(h, "f19.bin") {
+	if countAccessNamed(h.ui, "f19.bin") == 0 {
 		t.Error("the twentieth file is missing from the preview")
 	}
 }

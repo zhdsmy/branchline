@@ -3,7 +3,6 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -645,10 +644,10 @@ func TestSidebarHeaderTagsNewTag(t *testing.T) {
 			t.Fatalf("right-click Tags header: %v", err)
 		}
 		h.ui.Frame()
-		wantMenu := []string{"New Tag…", "-", "Sort Tags:", "Alphabetically", "Alphabetically, folders on top", "Alphabetically backward", "Alphabetically backward, folders on top", "-", "Show Hidden Tags (0)"}
-		if menu := h.ui.Menu(); !slices.Equal(menu, wantMenu) {
-			t.Fatalf("Tags header menu = %q, want exactly %q", menu, wantMenu)
-		}
+		// The header menu's full shape is pinned by TestRefSortTagsMenuContent.
+		menu := h.ui.Menu()
+		requireMenuGroupStart(t, menu, "New Tag…")
+		requireMenuAdjacent(t, menu, "New Tag…", "-", "Sort Tags:")
 		if err := h.ui.ChooseMenuItem("New Tag…"); err != nil {
 			t.Fatalf("choose New Tag…: %v", err)
 		}

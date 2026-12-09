@@ -73,6 +73,7 @@ func rightClickRepoRow(t *testing.T, h *testHarness, name string) {
 // from List, for local and SSH repositories alike — except Show in Finder
 // and Open in Editor, which only a local folder can serve and so disable
 // on the SSH row.
+// This is the only shape pin of the repository row menu: adding an item there updates it here.
 func TestRepoMenuItemsAndEnabledState(t *testing.T) {
 	local := newGitRepo(t, "menulocal")
 	local.CommitFile("a.txt", "a\n", "commit")
@@ -469,13 +470,14 @@ func TestRepoMenuShiftF10OpensMenu(t *testing.T) {
 	// row's open button — the only focusable element below with a context
 	// menu — and the menu key opens its menu.
 	openSwitcherPopup(t, h)
-	want := []string{"Open", "Show in Finder", "Open in Terminal", "Open in Editor", "Rename…", "Copy Location", "-", "Remove from List"}
+	// The row menu is recognised by its own last item; its full shape is
+	// pinned by TestRepoMenuItemsAndEnabledState.
 	menu := []string(nil)
 	for range 12 {
 		h.ui.Key(0, ui.KeyTab)
 		h.ui.Key(ui.Shift, ui.KeyF10)
 		menu = h.ui.Menu()
-		if slices.Equal(menu, want) {
+		if slices.Contains(menu, "Remove from List") {
 			break
 		}
 		if menu != nil {
@@ -483,9 +485,12 @@ func TestRepoMenuShiftF10OpensMenu(t *testing.T) {
 		}
 		h.ui.Frame()
 	}
-	if !slices.Equal(menu, want) {
-		t.Fatalf("Shift+F10 menu = %q after tabbing through the popup, want %q; texts=%q", menu, want, h.ui.Texts())
+	if !slices.Contains(menu, "Remove from List") {
+		t.Fatalf("Shift+F10 menu = %q after tabbing through the popup, want the repository row menu; texts=%q", menu, h.ui.Texts())
 	}
+	requireMenuGroupStart(t, menu, "Open")
+	requireMenuAdjacent(t, menu, "Rename…", "Copy Location", "-", "Remove from List")
+	requireMenuLast(t, menu, "Remove from List")
 	if err := h.ui.ChooseMenuItem("Rename…"); err != nil {
 		t.Fatalf("choose Rename… from the keyboard menu: %v", err)
 	}

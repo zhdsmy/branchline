@@ -132,7 +132,7 @@ func TestLFSFilesShowRunsLsFilesAndLocks(t *testing.T) {
 		"assets/pointer.bin, Pointer only",
 		"assets/plain.bin, Downloaded",
 	} {
-		if !lfsAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Errorf("row %q is missing; texts=%q", want, h.ui.Texts())
 		}
 	}
@@ -164,10 +164,10 @@ func TestLFSFilesCapsAtTwoHundred(t *testing.T) {
 	clickLFSShowFiles(t, h)
 	h.drain()
 
-	if !lfsAccessHas(h, "f199.bin, Downloaded") {
+	if countAccessNamed(h.ui, "f199.bin, Downloaded") == 0 {
 		t.Error("the two-hundredth file is missing from the capped listing")
 	}
-	if lfsAccessHas(h, "f200.bin, Downloaded") {
+	if countAccessNamed(h.ui, "f200.bin, Downloaded") > 0 {
 		t.Error("the two-hundred-first file shows in the capped listing")
 	}
 	if !h.ui.HasText("and 30 more") {
@@ -234,11 +234,11 @@ func TestLFSFilesLocksUnavailable(t *testing.T) {
 		t.Errorf("the locks note %q is missing; texts=%q", want, h.ui.Texts())
 	}
 	for _, row := range []string{"assets/downloaded.bin, Downloaded", "assets/pointer.bin, Pointer only"} {
-		if !lfsAccessHas(h, row) {
+		if countAccessNamed(h.ui, row) == 0 {
 			t.Errorf("row %q is missing with the locks down; texts=%q", row, h.ui.Texts())
 		}
 	}
-	if lfsAccessHas(h, "assets/downloaded.bin, Downloaded, Locked by Ada") {
+	if countAccessNamed(h.ui, "assets/downloaded.bin, Downloaded, Locked by Ada") > 0 {
 		t.Error("an owner shows on a row although the locks never answered")
 	}
 	btn := lfsButton(t, h, "Lock assets/plain.bin")
@@ -373,16 +373,16 @@ func TestLFSFilesCloseCancelsRead(t *testing.T) {
 		h.queue.RunNext(t)
 	}
 	h.ui.Frame()
-	if !lfsAccessHas(h, "assets/fresh.bin, Downloaded") {
+	if countAccessNamed(h.ui, "assets/fresh.bin, Downloaded") == 0 {
 		t.Errorf("the fresh listing is missing after reopening; texts=%q", h.ui.Texts())
 	}
 
 	stale.releaseFirst()
 	h.drain()
-	if !lfsAccessHas(h, "assets/fresh.bin, Downloaded") {
+	if countAccessNamed(h.ui, "assets/fresh.bin, Downloaded") == 0 {
 		t.Errorf("the late stale completion replaced the fresh listing; texts=%q", h.ui.Texts())
 	}
-	if lfsAccessHas(h, "assets/downloaded.bin, Downloaded, Locked by Ada") {
+	if countAccessNamed(h.ui, "assets/downloaded.bin, Downloaded, Locked by Ada") > 0 {
 		t.Error("the stale listing of the closed dialog landed in the reopened one")
 	}
 }
@@ -585,7 +585,7 @@ func TestLFSFilesLoopbackSSH(t *testing.T) {
 		"assets/downloaded.bin, Downloaded, Locked by Ada",
 		"assets/pointer.bin, Pointer only",
 	} {
-		if !lfsAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Errorf("row %q is missing on the server listing; texts=%q", want, h.ui.Texts())
 		}
 	}
@@ -840,7 +840,7 @@ func TestLFSFilesForceUnlockUnknownOwner(t *testing.T) {
 
 	clickLFSShowFiles(t, h)
 	h.drain()
-	if !lfsAccessHas(h, "assets/downloaded.bin, Downloaded, Locked") {
+	if countAccessNamed(h.ui, "assets/downloaded.bin, Downloaded, Locked") == 0 {
 		t.Fatalf("the ownerless locked row is missing; texts=%q", h.ui.Texts())
 	}
 	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Unlock assets/downloaded.bin"); !ok {

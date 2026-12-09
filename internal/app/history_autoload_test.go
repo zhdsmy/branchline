@@ -429,13 +429,10 @@ func TestHistoryAutoLoadSkippedWhenFullyLoaded(t *testing.T) {
 		t.Fatalf("fixture = %d commits, logLimit %d (More=%v), want 150, 500 (More=false)", commits, logLimit, more)
 	}
 
-	for step := 0; step < 60; step++ {
+	stepUntil(t, h, 60, func() bool {
 		_, last := h.app.historyView.list.Visible()
-		if last >= len(h.app.session.Snapshot().Commits)-1 {
-			break
-		}
-		scrollHistoryStep(t, h, 600)
-	}
+		return last >= len(h.app.session.Snapshot().Commits)-1
+	}, func() { scrollHistoryStep(t, h, 600) }, "the last History row coming into view")
 	for range 3 {
 		h.ui.Frame()
 	}
@@ -565,13 +562,10 @@ func TestFileHistoryAutoLoadSkippedWhenFullyLoaded(t *testing.T) {
 		t.Fatalf("fixture = %d commits, histLimit %d, want 50, 100", len(st.histCommits), st.histLimit)
 	}
 
-	for step := 0; step < 40; step++ {
+	stepUntil(t, h, 40, func() bool {
 		_, last := st.histList.Visible()
-		if last >= len(st.histCommits)-1 {
-			break
-		}
-		scrollListStep(t, h, "File History", 240)
-	}
+		return last >= len(st.histCommits)-1
+	}, func() { scrollListStep(t, h, "File History", 240) }, "the last File History row coming into view")
 	for range 3 {
 		h.ui.Frame()
 	}

@@ -81,13 +81,9 @@ func TestIgnoreMenuExactFileRule(t *testing.T) {
 	if err := h.ui.RightClick("Unstaged src/gen/out.txt"); err != nil {
 		t.Fatalf("right-click untracked row: %v\ntexts=%q", err, h.ui.Texts())
 	}
-	wantMenu := []string{
-		"Open", "Open With…", "Quick Look", "-",
-		"Open in External Diff Tool", "-", "Ignore", "Stash Changes…", "File History…", "Blame…",
-	}
-	if menu := h.ui.Menu(); !slices.Equal(menu, wantMenu) {
-		t.Fatalf("untracked file menu = %q, want %q", menu, wantMenu)
-	}
+	// Ignore opens its group right before Stash Changes…; the rest of the
+	// row menu is pinned by TestOpenFileMenuOrder.
+	requireMenuAdjacent(t, h.ui.Menu(), "-", "Ignore", "Stash Changes…")
 	if err := h.ui.ChooseMenuItem("Ignore", "/src/gen/out.txt"); err != nil {
 		t.Fatalf("choose the exact-file rule: %v; menu=%q", err, h.ui.Menu())
 	}

@@ -180,6 +180,7 @@ func openFileHistoryFixture(t *testing.T, name string) (*gitRepoFixture, string,
 // The context menus of the three file-row kinds head with Open, Open With…
 // and Quick Look followed by a separator, exactly in this order, before the
 // entries each menu already had.
+// This is the only shape pin of the History, comparison and Local Changes file row menus: adding an item there updates it here.
 func TestOpenFileMenuOrder(t *testing.T) {
 	repo, first, second := openFileHistoryFixture(t, "of-menu-order")
 

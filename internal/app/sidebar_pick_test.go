@@ -447,14 +447,8 @@ func TestSidebarPickRightClickChoosesBatchOrSingleMenu(t *testing.T) {
 		t.Fatalf("right-click unselected row beta: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	menu = h.ui.Menu()
-	if len(menu) < 7 {
-		t.Fatalf("single-branch menu %q too short for the management tail", menu)
-	}
-	tail := menu[len(menu)-7:]
-	wantTail := []string{"-", "Pin", "Hide", "Rename…", "Delete…", "-", "Copy Branch Name"}
-	if !slices.Equal(tail, wantTail) {
-		t.Fatalf("single-branch menu %q tail = %q, want %q", menu, tail, wantTail)
-	}
+	requireMenuLast(t, menu, "Copy Branch Name")
+	requireMenuAdjacent(t, menu, "-", "Pin", "Hide", "Rename…", "Delete…", "-", "Copy Branch Name")
 	if slices.Contains(menu, "Copy Branch Names") {
 		t.Fatalf("batch menu item Copy Branch Names leaked into the single menu %q", menu)
 	}

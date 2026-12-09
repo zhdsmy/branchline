@@ -93,16 +93,10 @@ func quickLaunchCustomRows(h *testHarness) []string {
 // countConfigKeyWrites reports how many recorded git invocations wrote the
 // config key: `git config <key> <value>` exactly, so the reads a reload runs
 // — `git config --list` and its kin — never count.
-func countConfigKeyWrites(rec *recordingRunExecutor, key string) int {
-	rec.mu.Lock()
-	defer rec.mu.Unlock()
-	n := 0
-	for _, args := range rec.cmds {
-		if len(args) == 3 && args[0] == "config" && args[1] == key {
-			n++
-		}
-	}
-	return n
+func countConfigKeyWrites(rec *commandRecorder, key string) int {
+	return rec.countInvocations(func(args []string) bool {
+		return len(args) == 3 && args[0] == "config" && args[1] == key
+	})
 }
 
 // The settings form offers the Repository target after Commit and Branch: it
@@ -274,11 +268,9 @@ func TestCustomCommandRepositoryMenuShapeAndOrder(t *testing.T) {
 		t.Errorf("the item before Custom Commands is %q, want a separator opening its group", repoMenu[parentIdx-1].Type)
 	}
 	// Reflog…, Add .gitignore Template…, Git LFS… and Statistics… share the
-	// settings group right before Repository Settings…, so the separator
-	// opening the group sits four items earlier.
-	if repoMenu[settingsIdx-5].Type != mygo.MenuItemSeparator {
-		t.Errorf("the item opening the settings group is %q, want a separator", repoMenu[settingsIdx-5].Type)
-	}
+	// settings group right before Repository Settings…, so a separator
+	// opens the group at Reflog….
+	requireMenuGroupStart(t, menuBarEntries(repoMenu), menuIDReflog)
 	parent := repoMenu[parentIdx]
 	if parent.Label != "Custom Commands" {
 		t.Errorf("submenu label = %q, want Custom Commands", parent.Label)
@@ -556,7 +548,7 @@ func TestCustomCommandRepositoryConfirmCancelAndRun(t *testing.T) {
 	)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	wantPath := h.app.session.Meta().Path
 
 	clickCustomCommandsMenuItem(t, h, "Ask mark")
@@ -622,7 +614,7 @@ func TestCustomCommandRepositoryMenuGates(t *testing.T) {
 		store.CustomCommand{Name: "Sweep gated", Command: "config branchline.gated ${repo}", Kind: "git", Target: "repository"},
 	)
 	openSyncRepo(t, h, repo.StoreRepo())
-	rec := installRecordingExecutor(t, h)
+	rec := installGitRecorder(t, h)
 	h.ui.Frame()
 	if it := customCommandMenuItem(t, h, "Sweep gated"); it == nil || !it.IsEnabled() {
 		t.Fatal("Sweep gated is not enabled with an idle repository open; the gate assertions below would prove nothing")

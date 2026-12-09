@@ -69,17 +69,6 @@ func branchTrackFixture(t *testing.T, name string) (*gitRepoFixture, string) {
 	return repo, bareDir
 }
 
-// hasAccessName reports whether the accessibility tree of the last frame
-// holds an element with exactly this accessible name.
-func hasAccessName(tt *ui.Tester, name string) bool {
-	for _, a := range tt.AccessAll() {
-		if a.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
 // accessByName returns the first accessibility node with exactly this name.
 func accessByName(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
 	for _, a := range tt.AccessAll() {
@@ -129,7 +118,7 @@ func wantBranchTrackRow(t *testing.T, h *testHarness, branch, countLabel, goneLa
 		if _, ok := accessByName(h.ui, goneLabel); !ok {
 			t.Fatalf("gone-upstream marker %q missing for %q; texts=%q", goneLabel, branch, h.ui.Texts())
 		}
-	} else if hasAccessName(h.ui, goneLabelOf(branch)) {
+	} else if countAccessNamed(h.ui, goneLabelOf(branch)) > 0 {
 		t.Fatalf("branch %q unexpectedly shows the gone-upstream icon", branch)
 	}
 }
@@ -208,7 +197,7 @@ func TestBranchTrackSidebarCountFollowsCommit(t *testing.T) {
 		t.Fatalf("commit failed: %v", err)
 	}
 
-	if !hasAccessName(h.ui, "origin/trackme: 1 ahead") {
+	if countAccessNamed(h.ui, "origin/trackme: 1 ahead") == 0 {
 		t.Fatalf("count origin/trackme: 1 ahead missing after the commit; texts=%q", h.ui.Texts())
 	}
 }
@@ -241,7 +230,7 @@ func TestBranchTrackSidebarCountFollowsFetch(t *testing.T) {
 		t.Fatalf("fetch failed: %v", err)
 	}
 
-	if !hasAccessName(h.ui, "origin/fetchme: 1 behind") {
+	if countAccessNamed(h.ui, "origin/fetchme: 1 behind") == 0 {
 		t.Fatalf("count origin/fetchme: 1 behind missing after the fetch; texts=%q", h.ui.Texts())
 	}
 }
@@ -257,7 +246,7 @@ func TestBranchTrackSidebarFilterFlatRows(t *testing.T) {
 
 	typeSidebarFilter(t, h, "ahead1")
 	h.ui.Frame()
-	if !hasAccessName(h.ui, "origin/ahead1: 1 ahead") {
+	if countAccessNamed(h.ui, "origin/ahead1: 1 ahead") == 0 {
 		t.Fatalf("count missing on the filtered flat row; texts=%q", h.ui.Texts())
 	}
 	row, ok := h.ui.AccessByRole(ui.RoleListItem, "ahead1")
@@ -267,7 +256,7 @@ func TestBranchTrackSidebarFilterFlatRows(t *testing.T) {
 
 	typeSidebarFilter(t, h, "gone1")
 	h.ui.Frame()
-	if !hasAccessName(h.ui, "Upstream origin/gone1 is gone") {
+	if countAccessNamed(h.ui, "Upstream origin/gone1 is gone") == 0 {
 		t.Fatalf("gone icon missing on the filtered flat row; texts=%q", h.ui.Texts())
 	}
 }
@@ -279,7 +268,7 @@ func TestBranchTrackSidebarGoneAfterPrune(t *testing.T) {
 
 	h := newTestApp(t)
 	openSyncRepo(t, h, repo.StoreRepo())
-	if hasAccessName(h.ui, "Upstream origin/ahead1 is gone") {
+	if countAccessNamed(h.ui, "Upstream origin/ahead1 is gone") > 0 {
 		t.Fatal("ahead1 shows the gone icon before its upstream was deleted")
 	}
 
@@ -292,10 +281,10 @@ func TestBranchTrackSidebarGoneAfterPrune(t *testing.T) {
 		t.Fatalf("fetch failed: %v", err)
 	}
 
-	if !hasAccessName(h.ui, "Upstream origin/ahead1 is gone") {
+	if countAccessNamed(h.ui, "Upstream origin/ahead1 is gone") == 0 {
 		t.Fatalf("gone icon missing after the prune; texts=%q", h.ui.Texts())
 	}
-	if hasAccessName(h.ui, "origin/ahead1: 1 ahead") {
+	if countAccessNamed(h.ui, "origin/ahead1: 1 ahead") > 0 {
 		t.Fatal("the gone upstream still shows a count")
 	}
 }

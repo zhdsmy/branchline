@@ -51,7 +51,7 @@ func setupScreenshotLargeFilesWarning(t *testing.T) *testHarness {
 			t.Fatalf("large-files scene missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}
-	if !warnAccessHas(h, "Track with Git LFS") {
+	if countAccessNamed(h.ui, "Track with Git LFS") == 0 {
 		t.Fatalf("large-files scene missing the Track button; texts=%q", h.ui.Texts())
 	}
 	return h

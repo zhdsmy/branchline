@@ -170,16 +170,11 @@ func TestRemoteWebCommitMenuHiddenWithoutHostedRemote(t *testing.T) {
 			t.Fatalf("menu %q offers View on without a hosted remote", menu)
 		}
 	}
-	if len(menu) < 5 {
-		t.Fatalf("menu %q too short to hold Copy as Patch and the copy tail", menu)
-	}
-	tail := menu[len(menu)-4:]
-	if tail[0] != "-" || tail[1] != "Copy Commit SHA" || tail[2] != "Copy Commit Subject" || tail[3] != "Copy Commit Info" {
-		t.Fatalf("menu %q no longer ends with separator + the three copy items", menu)
-	}
-	if menu[len(menu)-5] != "Copy as Patch" {
-		t.Fatalf("menu %q: Copy as Patch no longer directly precedes the copy tail — the hidden group left a separator behind", menu)
-	}
+	// Copy as Patch directly precedes the copy tail: the hidden group left
+	// no separator behind.
+	requireMenuAdjacent(t, menu, "Copy as Patch", "-", "Copy Commit SHA", "Copy Commit Subject", "Copy Commit Info")
+	requireMenuGroupEnd(t, menu, "Copy Commit Info")
+	requireMenuLast(t, menu, "Copy Commit Info")
 	h.ui.CloseMenu()
 	h.ui.Frame()
 }

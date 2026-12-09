@@ -30,6 +30,7 @@ func remoteMenuFixture(t *testing.T, name string) *gitRepoFixture {
 
 // chooseRemoteMenuItem right-clicks the remote branch row of the sidebar and
 // verifies the menu shows the item in its expected position.
+// This is the only shape pin of the remote branch context menu: adding an item there updates it here.
 func openRemoteBranchMenu(t *testing.T, h *testHarness, rb string) {
 	t.Helper()
 	if err := h.ui.RightClick(rb); err != nil {

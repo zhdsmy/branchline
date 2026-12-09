@@ -91,9 +91,7 @@ func TestRefBatchRemoteMenuChoosesBatchOrSingle(t *testing.T) {
 		t.Fatalf("right-click unselected row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	menu = h.ui.Menu()
-	if len(menu) == 0 || menu[len(menu)-1] != "Copy Branch Name" {
-		t.Fatalf("single remote branch menu %q does not end in Copy Branch Name", menu)
-	}
+	requireMenuLast(t, menu, "Copy Branch Name")
 	if containsString(menu, "Copy Branch Names") {
 		t.Fatalf("batch item leaked into the single menu %q", menu)
 	}
