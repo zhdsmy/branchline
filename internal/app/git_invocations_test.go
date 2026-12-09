@@ -118,6 +118,12 @@ func requireLogNoGit(t *testing.T, l *git.CommandLog, match func(args []string) 
 	t.Helper()
 	if n := logCount(t, l, match); n != 0 {
 		records, _ := l.Snapshot()
-		t.Fatalf("%s ran %d time(s), want never; records=%+v", what, n, records)
+		var ran [][]string
+		for _, r := range records {
+			if match(r.Args) {
+				ran = append(ran, r.Args)
+			}
+		}
+		t.Fatalf("%s ran %d time(s), want never: %q", what, n, ran)
 	}
 }
