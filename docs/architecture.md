@@ -14,6 +14,18 @@
 
 功能的界面状态用 `featureState` 按类型挂在 `app` 上，不再新建包级的 `map[*app]` 表：条目永不删除会留下整个测试进程的状态，锁也掩盖了访问线程的问题。这些状态与 `app` 的其他字段一样只在 UI 线程读写，worker 不访问；新建功能的状态同样走 `featureState`，不改 `app.go`。
 
+## 仓库标签
+
+一个窗口可以开多个仓库标签（`internal/app/app_tabs.go`）。每个 `repoTab` 有自己的 `repoSession` 和界面状态 `repoUIState`。活动标签的界面状态放在 `app` 的字段里；切换标签（`switchTab`）时整份换出、换入，不逐字段复制。
+
+1. **状态归属**：属于一个仓库的状态用 `featureState`，每个标签一份，跟着标签换入换出。整个窗口共用一份的状态用 `appFeatureState`，例如设置、全局偏好、外部合并工具的结果、自动刷新的接线。新状态先定归属，再选函数。
+2. **找标签**：
+   - `currentTab()` 返回持有 `a.session` 的标签。在后台回调里，它是回调所属的标签，不一定是屏幕上的标签。
+   - `inTab(tab, fn)` 在该标签的会话和界面状态下运行 `fn`；标签已关闭时不运行，返回 `false`。
+   - `forEachSession(fn)` 只遍历每个标签的会话，不换界面状态。用于要马上到达所有标签的窗口级变化，例如改了 Git 设置后重建执行器。
+3. **完成回调回到发起标签**：仓库相关的后台操作，在 UI 线程启动 worker 之前调用 `postInTab()` 取得投递函数。完成回调在发起标签里运行：用户切到别的标签后，它照样改发起标签；标签关闭后，回调被丢弃。只有窗口级的完成才直接用 `a.post`。要打开仓库的流程用 `openRepoFrom(origin, meta)`：用户已经切到别的标签时，不抢屏幕上的标签，只出 toast。
+4. **守卫**：`TestPostSitesClassified`（`internal/app/app_post_sites_test.go`）扫描源码里每个 `a.post` 和 `postInTab` 调用点，按表归为 window、tab 或 infra，每行写理由。新调用点没登记，或者 window 回调碰到标签状态，测试就失败。
+
 ## 后台操作约束
 
 1. **UI 线程捕获参数**：启动后台读或写前，必须在 UI 线程捕获 `*git.Repo`、`repository.Options`、提交信息、路径和目标引用。worker 不读取 `app`、`repoSession`、对话框草稿或 `store` 的可变字段。
