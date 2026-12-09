@@ -361,7 +361,7 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		if err := a.store.SetSettings(cur); err != nil {
 			return err
 		}
-		a.session.SetDateOrder(byDate)
+		a.forEachSession(func(s *repoSession) { s.SetDateOrder(byDate) })
 		a.redraw()
 		return nil
 	})

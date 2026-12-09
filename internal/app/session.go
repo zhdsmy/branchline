@@ -63,26 +63,13 @@ type repoSession struct {
 
 	logLimit    int
 	showIgnored bool
-	// ignoreSpace is the diff panel's global ignore-whitespace choice. The UI
-	// thread captures it into diff requests before background workers run, so
-	// workers never read this field.
-	ignoreSpace bool
+	// diffPrefs holds the diff panel's global toolbar choices. Every session
+	// of a window points at the same one, so a choice made in one tab is the
+	// choice of all; a session built alone owns its own.
+	diffPrefs *diffPrefs
 	// saveIgnoreSpace persists the ignore-whitespace choice. It is wired once
 	// when the app is created; tests without a store leave it nil.
 	saveIgnoreSpace func(bool) error
-
-	// diffChangesOnly, diffContextLines, diffContextSaved and diffWrap are
-	// the diff panel's global toolbar choices: only the changed lines rather
-	// than the entire file, the unchanged lines around a change, and whether
-	// long lines wrap. As with ignoreSpace the UI thread captures them into
-	// diff requests and states before background workers run, so workers
-	// never read these fields.
-	diffChangesOnly  bool
-	diffContextLines int
-	// diffContextSaved marks the context line count explicitly chosen, since
-	// 0 is a choice; without it the count reads as the default of 3.
-	diffContextSaved bool
-	diffWrap         bool
 	// The save callbacks persist one diff toolbar choice each. They are wired
 	// once when the app is created; tests without a store leave them nil.
 	saveDiffChangesOnly  func(bool) error
@@ -174,7 +161,25 @@ func newRepoSession(post, spawn func(func()), openRepo func(store.Repo) *git.Rep
 		readCancels:      map[string]*readCancel{},
 		commitGraphTried: map[string]bool{},
 		activity:         newActivityLog(),
+		diffPrefs:        &diffPrefs{},
 	}
+}
+
+// diffPrefs are the diff panel's global toolbar choices: whether whitespace
+// changes are ignored, only the changed lines rather than the entire file,
+// the unchanged lines around a change, and whether long lines wrap. The UI
+// thread captures them into diff requests and states before background
+// workers run, so workers never read them. A diff a hidden tab holds keeps
+// the options it was read with in its request, and re-reads with the
+// current ones when the tab renders it again.
+type diffPrefs struct {
+	ignoreSpace  bool
+	changesOnly  bool
+	contextLines int
+	// contextSaved marks the context line count explicitly chosen, since 0
+	// is a choice; without it the count reads as the default of 3.
+	contextSaved bool
+	wrap         bool
 }
 
 // defaultOpenGitRepo builds a *git.Repo for either a local checkout or an SSH
@@ -772,7 +777,7 @@ func (s *repoSession) RebuildExecutor() {
 }
 
 // IgnoreSpace reports whether file diffs ignore whitespace changes.
-func (s *repoSession) IgnoreSpace() bool { return s.ignoreSpace }
+func (s *repoSession) IgnoreSpace() bool { return s.diffPrefs.ignoreSpace }
 
 // SetIgnoreSpace records the ignore-whitespace choice. The choice only takes
 // effect after it is persisted: when the save callback fails, the in-memory
@@ -784,7 +789,7 @@ func (s *repoSession) SetIgnoreSpace(v bool) error {
 			return err
 		}
 	}
-	s.ignoreSpace = v
+	s.diffPrefs.ignoreSpace = v
 	return nil
 }
 
@@ -807,11 +812,11 @@ func saveIgnoreSpacePref(a *app, v bool) error {
 
 // DiffChangesOnly reports whether file diffs show only the changed lines and
 // their context rather than the entire file.
-func (s *repoSession) DiffChangesOnly() bool { return s.diffChangesOnly }
+func (s *repoSession) DiffChangesOnly() bool { return s.diffPrefs.changesOnly }
 
 // DiffEntireFile reports whether file diffs show the entire file; it is the
 // inverse of DiffChangesOnly, phrased for the toolbar's on/off button.
-func (s *repoSession) DiffEntireFile() bool { return !s.diffChangesOnly }
+func (s *repoSession) DiffEntireFile() bool { return !s.diffPrefs.changesOnly }
 
 // SetDiffChangesOnly records the changes-only choice. As with the other diff
 // toolbar choices it takes effect only once persisted: a failed save leaves
@@ -823,17 +828,17 @@ func (s *repoSession) SetDiffChangesOnly(v bool) error {
 			return err
 		}
 	}
-	s.diffChangesOnly = v
+	s.diffPrefs.changesOnly = v
 	return nil
 }
 
 // DiffContextLines is the chosen number of unchanged lines around a change,
 // as git diff -U: 3 until one is chosen, then the choice, 0 included.
 func (s *repoSession) DiffContextLines() int {
-	if !s.diffContextSaved {
+	if !s.diffPrefs.contextSaved {
 		return defaultDiffContextLines
 	}
-	return s.diffContextLines
+	return s.diffPrefs.contextLines
 }
 
 // SetDiffContextLines records the context line count; negative counts read
@@ -848,13 +853,13 @@ func (s *repoSession) SetDiffContextLines(v int) error {
 			return err
 		}
 	}
-	s.diffContextLines = v
-	s.diffContextSaved = true
+	s.diffPrefs.contextLines = v
+	s.diffPrefs.contextSaved = true
 	return nil
 }
 
 // DiffWrap reports whether long diff lines wrap rather than scroll sideways.
-func (s *repoSession) DiffWrap() bool { return s.diffWrap }
+func (s *repoSession) DiffWrap() bool { return s.diffPrefs.wrap }
 
 // SetDiffWrap records the line-wrapping choice. It takes effect only once
 // persisted, as SetDiffChangesOnly's does.
@@ -864,7 +869,7 @@ func (s *repoSession) SetDiffWrap(v bool) error {
 			return err
 		}
 	}
-	s.diffWrap = v
+	s.diffPrefs.wrap = v
 	return nil
 }
 

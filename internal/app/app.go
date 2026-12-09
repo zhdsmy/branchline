@@ -221,20 +221,24 @@ func newApp(s *store.Store) *app {
 }
 
 // wireSession connects one tab's session to the application: the first-load
-// hook, the settings reads, the preference writers, and the one activity
-// log every session of the window shares — a write belongs to the
-// application however many tabs it crosses.
+// hook, the settings reads, the preference writers, the diff choices every
+// session of the window shares — read from the store once, so a choice made
+// in one tab is every tab's — and the one activity log every session
+// shares: a write belongs to the application however many tabs it crosses.
 func (a *app) wireSession(s *repoSession) {
 	s.activity = a.activity
 	s.onFirstLoad = a.onRepoFirstLoaded
 	s.settingsFn = a.store.Settings
-	s.ignoreSpace = a.store.Settings().IgnoreSpace
-	s.diffChangesOnly = a.store.Settings().DiffChangesOnly
-	if a.store.Settings().DiffContextSaved {
-		s.diffContextLines = a.store.Settings().DiffContextLines
-		s.diffContextSaved = true
-	}
-	s.diffWrap = a.store.Settings().DiffWrap
+	s.diffPrefs = appFeatureState(a, func() *diffPrefs {
+		prefs := a.store.Settings()
+		return &diffPrefs{
+			ignoreSpace:  prefs.IgnoreSpace,
+			changesOnly:  prefs.DiffChangesOnly,
+			contextLines: prefs.DiffContextLines,
+			contextSaved: prefs.DiffContextSaved,
+			wrap:         prefs.DiffWrap,
+		}
+	})
 	s.dateOrder = a.store.Settings().DateOrder
 	s.saveIgnoreSpace = func(v bool) error {
 		return saveIgnoreSpacePref(a, v)

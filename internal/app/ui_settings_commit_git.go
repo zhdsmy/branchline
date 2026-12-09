@@ -365,8 +365,8 @@ func readGlobalIdentityStrict(repo *git.Repo) (git.Identity, error) {
 //  2. the settings write back on the UI thread, the store rolling its own
 //     failed write back, and a failure neither writes the global identity nor
 //     replaces the executor of the open repository;
-//  3. the persisted toolchain reaches the open repository at once through
-//     RebuildExecutor;
+//  3. the persisted toolchain reaches every tab's repository at once
+//     through RebuildExecutor;
 //  4. the global identity — only when it was read cleanly and the draft
 //     differs from what was read — writes in the background through the safe
 //     write, which refuses to overwrite a configuration that failed to read
@@ -416,7 +416,7 @@ func (a *app) saveGitSettings() {
 				st.saveErr = err.Error()
 				return
 			}
-			a.session.RebuildExecutor()
+			a.forEachSession((*repoSession).RebuildExecutor)
 			a.redraw()
 			if !writeIdentity {
 				st.saving = false

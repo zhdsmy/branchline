@@ -259,14 +259,14 @@ func (a *app) reloadSSHKeys() {
 }
 
 // saveSSHKeySettings persists settings carrying SSH key changes and, on
-// success, rebuilds the executor of the open repository at once, so a key
-// just activated reaches the next fetch, pull, push or clone without
-// reopening the repository.
+// success, rebuilds the executor of every tab's repository at once, so a
+// key just activated reaches the next fetch, pull, push or clone of any tab
+// without reopening the repository.
 func (a *app) saveSSHKeySettings(prefs store.Settings) error {
 	if err := a.store.SetSettings(prefs); err != nil {
 		return err
 	}
-	a.session.RebuildExecutor()
+	a.forEachSession((*repoSession).RebuildExecutor)
 	return nil
 }
 
