@@ -107,8 +107,25 @@ func TestShardD(t *testing.T)  {}
 func TestShardE(t *testing.T)  {}
 """
 
+# Sleeps of distinct lengths, so a second run balances by real durations:
+# over two shards TestSlow belongs alone, the other three together.
+PKG_TIMED = """\
+package pkgtimed
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSlow(t *testing.T)  { time.Sleep(600 * time.Millisecond) }
+func TestMid(t *testing.T)   { time.Sleep(200 * time.Millisecond) }
+func TestFast1(t *testing.T) { time.Sleep(100 * time.Millisecond) }
+func TestFast2(t *testing.T) { time.Sleep(100 * time.Millisecond) }
+"""
+
 PKG_FILES = {
     "pkgok/ok_test.go": PKG_OK,
+    "pkgtimed/timed_test.go": PKG_TIMED,
     "pkgfail/fail_test.go": PKG_FAIL,
     "pkgcrash/a_survivor_test.go": PKG_CRASH_SURVIVOR,
     "pkgcrash/z_crash_test.go": PKG_CRASH_CRASH,
@@ -147,6 +164,9 @@ class ToyModuleCase(unittest.TestCase):
         """
         env = dict(os.environ)
         env["TMPDIR"] = str(self.log_tmp)
+        # Never find a repository above the test tempdir: without
+        # --durations the script looks for the git common directory.
+        env["GIT_CEILING_DIRECTORIES"] = self.tempdir
         command = [sys.executable, str(SCRIPT)] + list(args)
         if ignore_sighup:
             wrapper = ("import os,signal,sys;"
@@ -220,6 +240,154 @@ class HelpersTest(unittest.TestCase):
         self.assertTrue(package_failed)
 
 
+class BalancedShardsTest(unittest.TestCase):
+    DURATIONS = {"TestA": 5.0, "TestB": 4.0, "TestC": 3.0,
+                 "TestD": 3.0, "TestE": 2.0, "TestF": 1.0}
+
+    def test_longest_first_into_least_loaded_shard(self):
+        names = sorted(self.DURATIONS)
+        result, loads = shards.assign_shards_balanced(names, 2, self.DURATIONS)
+        # A5→0, B4→1, C3→1 (C before D on the tie), D3→0, E2→1, F1→0.
+        self.assertEqual(result, [["TestA", "TestD", "TestF"],
+                                  ["TestB", "TestC", "TestE"]])
+        self.assertEqual(loads, [9.0, 9.0])
+
+    def test_same_input_same_plan(self):
+        names = sorted(self.DURATIONS)
+        first = shards.assign_shards_balanced(names, 3, self.DURATIONS)
+        second = shards.assign_shards_balanced(list(reversed(names)), 3,
+                                               dict(self.DURATIONS))
+        self.assertEqual(first, second)
+
+    def test_missing_test_costs_the_median_and_is_assigned(self):
+        names = ["TestA", "TestB", "TestC", "TestD"]
+        durations = {"TestA": 10.0, "TestB": 2.0, "TestD": 4.0, "TestOld": 99.0}
+        result, loads = shards.assign_shards_balanced(names, 2, durations)
+        # Median of the listed tests' known seconds (10, 2, 4) is 4: A10→0,
+        # C4→1 (C before D on the tie), D4→1, B2→1.
+        self.assertEqual(result, [["TestA"], ["TestB", "TestC", "TestD"]])
+        self.assertEqual(loads, [10.0, 10.0])
+        self.assertEqual(sorted(n for s in result for n in s), names)
+
+    def test_no_data_is_round_robin(self):
+        names = sorted(f"TestN{i}" for i in range(7))
+        result, loads = shards.assign_shards_balanced(names, 3, {"TestX": 1.0})
+        self.assertEqual(result, shards.assign_shards(names, 3))
+        self.assertIsNone(loads)
+
+    def test_fewer_names_than_shards(self):
+        result, loads = shards.assign_shards_balanced(
+            ["TestA", "TestB"], 4, {"TestA": 1.0, "TestB": 2.0})
+        self.assertEqual(result, [["TestB"], ["TestA"]])
+        self.assertEqual(loads, [2.0, 1.0])
+
+    def test_planned_seconds_fills_median(self):
+        self.assertEqual(shards.planned_seconds(
+            ["TestA", "TestB", "TestC"], {"TestA": 1.0, "TestB": 3.0}), 6.0)
+        self.assertIsNone(shards.planned_seconds(["TestA"], {}))
+
+
+class DurationsFileTest(unittest.TestCase):
+    PKG = "example.com/p"
+
+    def setUp(self):
+        self.tempdir = Path(tempfile.mkdtemp(prefix="test-shards-durations-"))
+        self.addCleanup(shutil.rmtree, self.tempdir, True)
+        self.path = self.tempdir / "durations.json"
+
+    def test_own_mode_first(self):
+        data = {"plain": {self.PKG: {"TestA": 1.0}},
+                "race": {self.PKG: {"TestA": 3.0}}}
+        self.assertEqual(shards.lookup_durations(data, True, self.PKG),
+                         ({"TestA": 3.0}, False))
+        self.assertEqual(shards.lookup_durations(data, False, self.PKG),
+                         ({"TestA": 1.0}, False))
+
+    def test_race_borrows_plain(self):
+        data = {"plain": {self.PKG: {"TestA": 1.0}}}
+        self.assertEqual(shards.lookup_durations(data, True, self.PKG),
+                         ({"TestA": 1.0}, True))
+        self.assertEqual(shards.lookup_durations(data, True, "example.com/q"),
+                         ({}, False))
+
+    def test_missing_file_is_empty_without_warning(self):
+        self.assertEqual(shards.load_durations(self.path), ({}, None))
+
+    def test_bad_file_is_empty_with_warning(self):
+        for content in ["not json", "[1, 2]", '{"plain": {"p": {"TestA": "x"}}}',
+                        '{"other": {}}']:
+            self.path.write_text(content)
+            data, warning = shards.load_durations(self.path)
+            self.assertEqual(data, {}, content)
+            self.assertIsNotNone(warning, content)
+
+    def test_merge_keeps_tests_that_did_not_run(self):
+        data = {"plain": {self.PKG: {"TestA": 1.0, "TestB": 2.0},
+                          "example.com/q": {"TestQ": 7.0}},
+                "race": {self.PKG: {"TestA": 9.0}}}
+        merged = shards.merge_durations(
+            data, False, {self.PKG: {"TestA": 3.0, "TestC": 4.0}})
+        self.assertEqual(merged, {
+            "plain": {self.PKG: {"TestA": 3.0, "TestB": 2.0, "TestC": 4.0},
+                      "example.com/q": {"TestQ": 7.0}},
+            "race": {self.PKG: {"TestA": 9.0}}})
+
+    def test_save_round_trips_and_leaves_no_temp_files(self):
+        data = {"race": {self.PKG: {"TestA": 1.5}}}
+        shards.save_durations(self.path, data)
+        self.assertEqual(shards.load_durations(self.path), (data, None))
+        self.assertEqual([p.name for p in self.tempdir.iterdir()],
+                         ["durations.json"])
+
+    def test_parse_elapsed_top_level_pass_and_fail_only(self):
+        events = [
+            {"Action": "pass", "Test": "TestA", "Elapsed": 1.25},
+            {"Action": "fail", "Test": "TestB", "Elapsed": 2.5},
+            {"Action": "skip", "Test": "TestC", "Elapsed": 0.1},
+            {"Action": "pass", "Test": "TestA/sub", "Elapsed": 1.0},
+            {"Action": "pass", "Elapsed": 9.0},
+        ]
+        text = "\n".join(json.dumps(event) for event in events) + "\nFAIL\n"
+        self.assertEqual(shards.parse_elapsed(text),
+                         {"TestA": 1.25, "TestB": 2.5})
+
+
+class PkgShardsTest(unittest.TestCase):
+    GIT = "example.com/m/internal/git"
+    APP = "example.com/m/internal/app"
+
+    def expand(self, patterns, required):
+        table = {"./internal/git": {self.GIT}, "./internal/app": {self.APP},
+                 "./internal/...": {self.GIT, self.APP}}
+        return set().union(*(table.get(p, set()) for p in patterns))
+
+    def test_default_splits_git_in_two_without_race(self):
+        self.assertEqual(shards.pkg_shard_counts(
+            None, False, {self.GIT, self.APP}, self.expand), {self.GIT: 2})
+
+    def test_default_keeps_git_whole_with_race(self):
+        self.assertEqual(shards.pkg_shard_counts(
+            None, True, {self.GIT, self.APP}, self.expand), {})
+
+    def test_explicit_replaces_default_and_expands(self):
+        self.assertEqual(shards.pkg_shard_counts(
+            ["./internal/...=3"], False, {self.GIT, self.APP}, self.expand),
+            {self.GIT: 3, self.APP: 3})
+        self.assertEqual(shards.pkg_shard_counts(
+            ["./internal/app=5"], False, {self.GIT, self.APP}, self.expand),
+            {self.APP: 5})
+
+    def test_packages_not_run_are_ignored(self):
+        self.assertEqual(shards.pkg_shard_counts(
+            ["./internal/git=2", "./nothing=4"], False, {self.APP}, self.expand),
+            {})
+
+    def test_bad_spec_is_an_error(self):
+        for spec in ["./internal/git", "./internal/git=0", "=2", "./x=two"]:
+            with self.assertRaises(shards.ShardsError, msg=spec):
+                shards.pkg_shard_counts([spec], False, {self.GIT}, self.expand)
+
+
 class EndToEndTest(ToyModuleCase):
     def test_all_pass_exit_zero_and_count(self):
         result = self.run_script("./pkgok", "--split", "./pkgok", "--shards", "2")
@@ -291,6 +459,90 @@ class EndToEndTest(ToyModuleCase):
         result = self.run_script("./pkgok", ignore_sighup=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS 4 tests", result.stdout)
+
+
+class DurationsEndToEndTest(ToyModuleCase):
+    TIMED = "example.com/shardtoy/pkgtimed"
+
+    def durations(self):
+        return Path(self.tempdir) / "state" / "durations.json"
+
+    def read_durations(self):
+        return json.loads(self.durations().read_text())
+
+    def test_second_run_balances_by_first_run_durations(self):
+        args = ["./pkgtimed", "--split", "./pkgtimed", "--shards", "2",
+                "--durations", str(self.durations())]
+        first = self.run_script(*args)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("test-shards: shard plan: round-robin (", first.stdout)
+        recorded = self.read_durations()["plain"][self.TIMED]
+        self.assertEqual(sorted(recorded),
+                         ["TestFast1", "TestFast2", "TestMid", "TestSlow"])
+        self.assertGreaterEqual(recorded["TestSlow"], 0.5)
+
+        second = self.run_script(*args, "--keep-logs")
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("test-shards: shard plan: balanced by durations "
+                      f"({self.durations()})", second.stdout)
+        self.assertIn("PASS 4 tests", second.stdout)
+        self.assertRegex(second.stdout,
+                         r"pkgtimed shard 1/2: 1 tests, exit 0, [\d.]+ s, "
+                         r"planned [\d.]+ s")
+        log_dir = Path(re.search(r"^logs kept: (.+)$", second.stdout,
+                                 re.MULTILINE).group(1).strip())
+        groups = []
+        for log in sorted(log_dir.glob("*.log")):
+            passed, _, _, _ = shards.parse_events(log.read_text())
+            groups.append(sorted(passed))
+        self.assertEqual(groups, [["TestSlow"],
+                                  ["TestFast1", "TestFast2", "TestMid"]])
+
+    def test_bad_file_is_replaced_by_a_valid_one(self):
+        self.durations().parent.mkdir()
+        self.durations().write_text("{broken")
+        result = self.run_script("./pkgok", "--durations", str(self.durations()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ignoring unreadable durations file", result.stderr)
+        recorded = self.read_durations()["plain"]["example.com/shardtoy/pkgok"]
+        # TestBeta is skipped: skips carry no useful duration.
+        self.assertEqual(sorted(recorded), ["TestAlpha", "TestGamma",
+                                            "TestHupDefault"])
+
+    def test_failing_run_still_records(self):
+        result = self.run_script("./pkgfail", "--durations", str(self.durations()))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        recorded = self.read_durations()["plain"]["example.com/shardtoy/pkgfail"]
+        self.assertEqual(sorted(recorded), ["TestBad", "TestGood"])
+
+    def test_default_file_lives_in_the_git_common_dir(self):
+        subprocess.run(["git", "init", "-q", str(self.module)], check=True,
+                       capture_output=True)
+        result = self.run_script("./pkgok")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        path = self.module / ".git" / "branchline-test-durations.json"
+        self.assertIn("example.com/shardtoy/pkgok",
+                      json.loads(path.read_text())["plain"])
+
+    def test_no_git_dir_neither_reads_nor_writes(self):
+        result = self.run_script("./pkgok")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("test-shards: shard plan: round-robin (", result.stdout)
+        self.assertIn("durations are not recorded", result.stderr)
+        self.assertEqual(list(Path(self.tempdir).rglob("*durations*.json")), [])
+
+    def test_pkg_shards_flag_splits_and_one_keeps_whole(self):
+        result = self.run_script("./pkgshard", "--pkg-shards", "./pkgshard=3",
+                                 "--durations", str(self.durations()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("pkgshard shard 3/3: 2 tests", result.stdout)
+        result = self.run_script("./pkgshard", "--split", "./pkgshard",
+                                 "--pkg-shards", "./pkgshard=1",
+                                 "--durations", str(self.durations()))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout,
+                         r"(?m)^example\.com/shardtoy/pkgshard: 6 tests, ")
+        self.assertIn("PASS 6 tests", result.stdout)
 
 
 if __name__ == "__main__":
