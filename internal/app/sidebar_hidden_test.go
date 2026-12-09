@@ -60,7 +60,7 @@ func TestSidebarHideBranchRemovesRow(t *testing.T) {
 		t.Fatal("beta row missing after Show Hidden Branches")
 	}
 	assertSidebarOrder(t, h, "alpha", "beta", "master", "zeta")
-	if got := countAccessName(h.ui, "Hidden"); got != 1 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 1 {
 		t.Fatalf("Hidden markers with beta revealed = %d, want exactly 1", got)
 	}
 
@@ -91,7 +91,7 @@ func TestSidebarHideBranchRemovesRow(t *testing.T) {
 	if !sidebarBranchRowVisible(h, "beta") {
 		t.Fatal("beta row missing after Unhide")
 	}
-	if got := countAccessName(h.ui, "Hidden"); got != 0 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 0 {
 		t.Fatalf("Hidden markers after Unhide = %d, want 0", got)
 	}
 	wantPinnedHiddenSettings(t, h, nil, nil)
@@ -133,7 +133,7 @@ func TestSidebarShowHiddenMenuCountCheckedAndDisabled(t *testing.T) {
 	h.drain()
 
 	openSectionMenu(t, h, "Branches")
-	zero, ok := menuItemAccess(h, "Show Hidden Branches (0)")
+	zero, ok := accessNamed(h.ui, "Show Hidden Branches (0)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Branches (0) missing from the menu %q", h.ui.Menu())
 	}
@@ -149,7 +149,7 @@ func TestSidebarShowHiddenMenuCountCheckedAndDisabled(t *testing.T) {
 	chooseRefMenuItem(t, h, "beta", "Hide")
 
 	openSectionMenu(t, h, "Branches")
-	one, ok := menuItemAccess(h, "Show Hidden Branches (1)")
+	one, ok := accessNamed(h.ui, "Show Hidden Branches (1)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Branches (1) missing from the menu %q", h.ui.Menu())
 	}
@@ -165,7 +165,7 @@ func TestSidebarShowHiddenMenuCountCheckedAndDisabled(t *testing.T) {
 	h.ui.Frame()
 
 	openSectionMenu(t, h, "Branches")
-	one, ok = menuItemAccess(h, "Show Hidden Branches (1)")
+	one, ok = accessNamed(h.ui, "Show Hidden Branches (1)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Branches (1) missing after choosing it %q", h.ui.Menu())
 	}
@@ -234,12 +234,12 @@ func TestSidebarHideTag(t *testing.T) {
 	if !sidebarTagRowVisible(h, "v1/rc2") {
 		t.Fatal("v1/rc2 row missing after Show Hidden Tags")
 	}
-	if got := countAccessName(h.ui, "Hidden"); got != 1 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 1 {
 		t.Fatalf("Hidden markers with v1/rc2 revealed = %d, want exactly 1", got)
 	}
 
 	chooseRefMenuItem(t, h, "v1/rc2", "Unhide")
-	if got := countAccessName(h.ui, "Hidden"); got != 0 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 0 {
 		t.Fatalf("Hidden markers after Unhide = %d, want 0", got)
 	}
 	wantPinnedHiddenSettings(t, h, nil, nil)
@@ -372,13 +372,13 @@ func TestSidebarHiddenBranchBecomingCurrentStaysVisible(t *testing.T) {
 	if !sidebarBranchRowVisible(h, "beta") {
 		t.Fatal("hidden beta checked out and still invisible")
 	}
-	if got := countAccessName(h.ui, "Hidden"); got != 1 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 1 {
 		t.Fatalf("Hidden markers on the checked-out hidden branch = %d, want exactly 1", got)
 	}
 
 	// The hidden row's menu still offers Unhide, which restores it.
 	chooseRefMenuItem(t, h, "beta", "Unhide")
-	if got := countAccessName(h.ui, "Hidden"); got != 0 {
+	if got := countAccessNamed(h.ui, "Hidden"); got != 0 {
 		t.Fatalf("Hidden markers after Unhide = %d, want 0", got)
 	}
 	wantPinnedHiddenSettings(t, h, nil, nil)
@@ -439,14 +439,14 @@ func TestSidebarShowHiddenCountsArePerSection(t *testing.T) {
 	chooseRefMenuItem(t, h, "shared", "Hide")
 
 	openSectionMenu(t, h, "Branches")
-	if _, ok := menuItemAccess(h, "Show Hidden Branches (1)"); !ok {
+	if _, ok := accessNamed(h.ui, "Show Hidden Branches (1)", menuItemRoles...); !ok {
 		t.Fatalf("Show Hidden Branches (1) missing after hiding the branch %q", h.ui.Menu())
 	}
 	h.ui.CloseMenu()
 	h.ui.Frame()
 
 	openSectionMenu(t, h, "Tags")
-	zero, ok := menuItemAccess(h, "Show Hidden Tags (0)")
+	zero, ok := accessNamed(h.ui, "Show Hidden Tags (0)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Tags (0) missing %q", h.ui.Menu())
 	}

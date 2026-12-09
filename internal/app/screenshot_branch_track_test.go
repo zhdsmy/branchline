@@ -21,7 +21,7 @@ func setupScreenshotBranchTrack(t *testing.T) *testHarness {
 		"origin/div1: 1 ahead, 1 behind",
 		"Upstream origin/gone1 is gone",
 	} {
-		if !hasAccessName(h.ui, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Fatalf("branch-track state missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}

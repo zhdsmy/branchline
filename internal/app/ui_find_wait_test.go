@@ -35,6 +35,9 @@ func stepUntil(t *testing.T, h *testHarness, max int, done func() bool, step fun
 	t.Fatalf("%s did not happen within %d steps; texts=%q", what, max, lastTexts(h.ui, 30))
 }
 
+// menuItemRoles are the roles of a menu's items, plain or checkable.
+var menuItemRoles = []ui.Role{ui.RoleMenuItem, ui.RoleMenuItemCheckBox}
+
 // accessNamed returns the first accessibility node named exactly name whose
 // role is one of roles, or of any role when roles is empty.
 func accessNamed(tt *ui.Tester, name string, roles ...ui.Role) (ui.AccessInfo, bool) {

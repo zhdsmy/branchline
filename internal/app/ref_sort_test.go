@@ -161,7 +161,7 @@ func assertSortMenu(t *testing.T, h *testHarness, wantMenu []string, heading, ch
 	requireMenuGroupStart(t, menu, heading)
 	requireMenuAdjacent(t, menu, append([]string{heading}, options...)...)
 	requireMenuGroupEnd(t, menu, options[len(options)-1])
-	head, ok := menuItemAccess(h, heading)
+	head, ok := accessNamed(h.ui, heading, menuItemRoles...)
 	if !ok {
 		t.Fatalf("heading item %q missing from the menu; texts=%q", heading, h.ui.Texts())
 	}
@@ -169,7 +169,7 @@ func assertSortMenu(t *testing.T, h *testHarness, wantMenu []string, heading, ch
 		t.Fatalf("heading item %q is enabled, want disabled", heading)
 	}
 	for _, label := range options {
-		item, ok := menuItemAccess(h, label)
+		item, ok := accessNamed(h.ui, label, menuItemRoles...)
 		if !ok {
 			t.Fatalf("sort option %q missing from the menu; texts=%q", label, h.ui.Texts())
 		}

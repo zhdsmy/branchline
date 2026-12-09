@@ -127,15 +127,14 @@ func irScrollToBottom(t *testing.T, h *testHarness) {
 	cx, cy := irRowsCenter(t, h)
 	st := interactiveRebaseUI(h.app)
 	n := len(st.rows)
-	for i := 0; i < 60; i++ {
-		if _, last := st.list.Visible(); last >= n-1 {
-			return
-		}
+	stepUntil(t, h, 60, func() bool {
+		_, last := st.list.Visible()
+		return last >= n-1
+	}, func() {
 		h.ui.Move(cx, cy)
 		h.ui.Scroll(cx, cy, 0, 3000)
 		h.ui.Frame()
-	}
-	t.Fatalf("bottom of the plan list never reached; texts=%q", lastTexts(h.ui, 30))
+	}, "the bottom of the plan list coming into view")
 }
 
 // irRowsCenter returns a point inside the form's rows list: the center of

@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -105,14 +106,13 @@ func scrollSwitcherToBottom(t *testing.T, h *testHarness, name string) {
 	}
 	x := first.X + first.W/2
 	y := first.Y + first.H/2
-	for step := 0; step < 30; step++ {
-		if _, ok := h.ui.Find(name); ok {
-			return
-		}
+	stepUntil(t, h, 30, func() bool {
+		_, ok := h.ui.Find(name)
+		return ok
+	}, func() {
 		h.ui.Scroll(x, y, 0, 300)
 		h.ui.Frame()
-	}
-	t.Fatalf("row %q never rendered while scrolling down; texts=%q", name, h.ui.Texts())
+	}, "row "+strconv.Quote(name)+" rendering while scrolling down")
 }
 
 // Clicking the last repository of a long list switches to it: the popup

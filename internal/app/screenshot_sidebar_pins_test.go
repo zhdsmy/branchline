@@ -27,7 +27,7 @@ func setupScreenshotSidebarPinHide(t *testing.T) *testHarness {
 	chooseSectionMenuItem(t, h, "Branches", "Show Hidden Branches (1)")
 
 	for _, want := range []string{"Pinned", "Hidden"} {
-		if !hasAccessName(h.ui, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Fatalf("sidebar-pin-hide state missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}

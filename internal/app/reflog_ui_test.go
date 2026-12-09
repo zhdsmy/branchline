@@ -185,7 +185,7 @@ func TestReflogOpenReadsEntries(t *testing.T) {
 		{"HEAD@{4}", "commit (initial): initial commit", "initial commit"},
 	} {
 		label := reflogRowLabel(row[0], row[1], row[2])
-		if !reflogAccessHas(h, label) {
+		if countAccessNamed(h.ui, label) == 0 {
 			t.Errorf("row label %q missing; texts=%q", label, h.ui.Texts())
 		}
 	}
@@ -209,17 +209,6 @@ func TestReflogOpenReadsEntries(t *testing.T) {
 		}
 	}
 	escapeCloses(t, h, func() bool { return !reflogStateOf(h).open })
-}
-
-// reflogAccessHas reports whether the accessibility tree carries a node
-// named exactly s.
-func reflogAccessHas(h *testHarness, s string) bool {
-	for _, info := range h.ui.AccessAll() {
-		if info.Name == s {
-			return true
-		}
-	}
-	return false
 }
 
 // An unborn repository — no commits at all — reads as no reflog entries,

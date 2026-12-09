@@ -199,18 +199,6 @@ func largeFilesStateOf(h *testHarness) *largeFilesUIState {
 	return largeFilesUI(h.app)
 }
 
-// warnAccessHas reports whether the accessibility tree — cut at the open
-// dialog, so the changes list behind it never answers — carries a node
-// named exactly s.
-func warnAccessHas(h *testHarness, s string) bool {
-	for _, info := range h.ui.AccessAll() {
-		if info.Name == s {
-			return true
-		}
-	}
-	return false
-}
-
 // clickWarnButton clicks the dialog's button with the exact accessibility
 // label, requiring it present and enabled.
 func clickWarnButton(t *testing.T, h *testHarness, label string) {
@@ -270,17 +258,17 @@ func TestLargeFileCommitWarningOpensDialog(t *testing.T) {
 		t.Errorf("the dialog's leading files = %+v, want big one.bin then big two.bin", st.files[:2])
 	}
 	for _, want := range []string{"big one.bin", "big two.bin", formatDiffBytes(5000), formatDiffBytes(6000), "z-17.bin", "and 3 more"} {
-		if !warnAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Errorf("the dialog does not show %q; texts=%q", want, h.ui.Texts())
 		}
 	}
 	// Sorted alphabetically: big one.bin, big two.bin, z-00..z-17 occupy the
 	// twenty visible rows; z-18..z-20 fold into "and 3 more", and small.txt
 	// is excluded altogether.
-	if warnAccessHas(h, "z-18.bin") {
+	if countAccessNamed(h.ui, "z-18.bin") > 0 {
 		t.Error("the twenty-first file shows past the cap")
 	}
-	if warnAccessHas(h, "small.txt") {
+	if countAccessNamed(h.ui, "small.txt") > 0 {
 		t.Error("the small file lists in the dialog")
 	}
 	// This repository never initialized the filters: the hint for the

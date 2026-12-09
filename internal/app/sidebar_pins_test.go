@@ -9,19 +9,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// countAccessName counts the accessibility nodes of exactly this name:
-// negative assertions on a marker icon are vacuous when a second row
-// carries the same one, so every pin test counts rather than finds.
-func countAccessName(tt *ui.Tester, name string) int {
-	n := 0
-	for _, a := range tt.AccessAll() {
-		if a.Name == name {
-			n++
-		}
-	}
-	return n
-}
-
 // chooseRefMenuItem right-clicks the sidebar row of label and chooses the
 // menu item, failing the test when either step does not reach it.
 func chooseRefMenuItem(t *testing.T, h *testHarness, row, item string) {
@@ -89,14 +76,14 @@ func TestSidebarPinBranchMovesToSectionFront(t *testing.T) {
 
 	// Alphabetical before the pin: alpha, beta, master, zeta.
 	assertSidebarOrder(t, h, "alpha", "beta", "master", "zeta")
-	if got := countAccessName(h.ui, "Pinned"); got != 0 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 0 {
 		t.Fatalf("Pinned markers before pinning = %d, want 0", got)
 	}
 
 	chooseRefMenuItem(t, h, "zeta", "Pin")
 
 	assertSidebarOrder(t, h, "zeta", "alpha", "beta", "master")
-	if got := countAccessName(h.ui, "Pinned"); got != 1 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 1 {
 		t.Fatalf("Pinned markers after pinning zeta = %d, want exactly 1", got)
 	}
 	// The row's own accessible label is unchanged: the marker is its own node.
@@ -166,7 +153,7 @@ func TestSidebarUnpinRestoresOrder(t *testing.T) {
 	chooseRefMenuItem(t, h, "zeta", "Unpin")
 
 	assertSidebarOrder(t, h, "alpha", "beta", "master", "zeta")
-	if got := countAccessName(h.ui, "Pinned"); got != 0 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 0 {
 		t.Fatalf("Pinned markers after unpinning = %d, want 0", got)
 	}
 	wantPinnedHiddenSettings(t, h, nil, nil)
@@ -198,7 +185,7 @@ func TestSidebarPinPersistsAcrossRestart(t *testing.T) {
 	h2.openRepo(repo.StoreRepo())
 	h2.drain()
 	assertSidebarOrder(t, h2, "zeta", "alpha", "beta", "master")
-	if got := countAccessName(h2.ui, "Pinned"); got != 1 {
+	if got := countAccessNamed(h2.ui, "Pinned"); got != 1 {
 		t.Fatalf("Pinned markers after reopening = %d, want exactly 1", got)
 	}
 }
@@ -233,7 +220,7 @@ func TestSidebarPinTag(t *testing.T) {
 	if rows[first].depth != 0 {
 		t.Fatalf("pinned v2 depth = %d, want 0", rows[first].depth)
 	}
-	if got := countAccessName(h.ui, "Pinned"); got != 1 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 1 {
 		t.Fatalf("Pinned markers after pinning v2 = %d, want exactly 1", got)
 	}
 	wantPinnedHiddenSettings(t, h, []string{"refs/tags/v2"}, nil)
@@ -255,7 +242,7 @@ func TestSidebarPinIconUnderFilterKeepsOrder(t *testing.T) {
 	// Sorted order, not pinned-first: feature/a sorts ahead of
 	// feature/ui/menu even though only the latter is pinned.
 	assertSidebarOrder(t, h, "feature/a", "feature/b", "feature/ui/menu")
-	if got := countAccessName(h.ui, "Pinned"); got != 1 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 1 {
 		t.Fatalf("Pinned markers under the filter = %d, want exactly 1", got)
 	}
 }
@@ -360,7 +347,7 @@ func TestSidebarPinHideResetsOnRepoSwitch(t *testing.T) {
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
 	assertSidebarOrder(t, h, "alpha", "beta", "master", "zeta")
-	if got := countAccessName(h.ui, "Pinned"); got != 0 {
+	if got := countAccessNamed(h.ui, "Pinned"); got != 0 {
 		t.Fatalf("Pinned markers in clean repo A = %d, want 0", got)
 	}
 	if !sidebarBranchRowVisible(h, "zeta") {
@@ -388,7 +375,7 @@ func TestSidebarPinHideResetsOnRepoSwitch(t *testing.T) {
 		t.Fatal("repo B's hidden zeta visible after switch even though Show Hidden is transient")
 	}
 	openSectionMenu(t, h, "Branches")
-	itemB, ok := menuItemAccess(h, "Show Hidden Branches (1)")
+	itemB, ok := accessNamed(h.ui, "Show Hidden Branches (1)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Branches (1) missing in repo B %q", h.ui.Menu())
 	}
@@ -407,7 +394,7 @@ func TestSidebarPinHideResetsOnRepoSwitch(t *testing.T) {
 		t.Fatal("repo A's hidden beta stayed visible after switching away and back")
 	}
 	openSectionMenu(t, h, "Branches")
-	itemA, ok := menuItemAccess(h, "Show Hidden Branches (1)")
+	itemA, ok := accessNamed(h.ui, "Show Hidden Branches (1)", menuItemRoles...)
 	if !ok {
 		t.Fatalf("Show Hidden Branches (1) missing in repo A %q", h.ui.Menu())
 	}
@@ -448,7 +435,7 @@ func TestSidebarPinHideWriteFailureKeepsChoice(t *testing.T) {
 		h := setupReadOnly(t, "pin-writefail")
 		chooseRefMenuItem(t, h, "zeta", "Pin")
 		assertSidebarOrder(t, h, "zeta", "alpha", "beta", "master")
-		if got := countAccessName(h.ui, "Pinned"); got != 1 {
+		if got := countAccessNamed(h.ui, "Pinned"); got != 1 {
 			t.Fatalf("Pinned markers after failed save = %d, want 1", got)
 		}
 		if !h.ui.HasText("Cannot save settings") {

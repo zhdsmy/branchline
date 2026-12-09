@@ -46,7 +46,7 @@ func setupScreenshotLFSDialog(t *testing.T) *testHarness {
 	clickLFSButton(t, h, "Preview Matches")
 	h.drain()
 	for _, want := range []string{"art/icon.psd", "art/logo.psd"} {
-		if !lfsAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Fatalf("lfs dialog scene preview missing %q; texts=%q", want, h.ui.Texts())
 		}
 	}
@@ -92,7 +92,7 @@ func setupScreenshotLFSFiles(t *testing.T) *testHarness {
 		"art/icon.bin, Pointer only",
 		"video/clip.bin, Downloaded",
 	} {
-		if !lfsAccessHas(h, want) {
+		if countAccessNamed(h.ui, want) == 0 {
 			t.Fatalf("lfs files scene missing row %q; texts=%q", want, h.ui.Texts())
 		}
 	}

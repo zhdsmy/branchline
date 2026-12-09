@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1109,18 +1110,13 @@ func TestHistoryLoopbackSSHFirstPageLoadMoreDetailAndDiff(t *testing.T) {
 	h.ui.Key(0, ui.KeyHome)
 	h.ui.Frame()
 	h.drain()
-	found := false
-	for range 60 {
-		if _, ok := h.ui.Find(commitRowLabel(mid, midSubject)); ok {
-			found = true
-			break
-		}
+	stepUntil(t, h, 60, func() bool {
+		_, ok := h.ui.Find(commitRowLabel(mid, midSubject))
+		return ok
+	}, func() {
 		h.ui.Key(0, ui.KeyPageDown)
 		h.ui.Frame()
-	}
-	if !found {
-		t.Fatalf("commit row for %q never appeared while paging down; texts=%q", midSubject, h.ui.Texts())
-	}
+	}, "the commit row for "+strconv.Quote(midSubject)+" appearing while paging down")
 	clickCommitRow(t, h, mid, midSubject)
 	h.drain()
 
