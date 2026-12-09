@@ -388,6 +388,44 @@ func TestRepoTabCloseCancelsAskPass(t *testing.T) {
 	}
 }
 
+// TestRepoTabTagDraftStaysInTab opens New Tag in tab A and types a name,
+// then switches to tab B and back. The dialog is modal, so the switches go
+// through switchTab: B never shows A's draft, and A gets it back.
+func TestRepoTabTagDraftStaysInTab(t *testing.T) {
+	const draft = "v-tab-draft"
+	for _, tc := range syncGenCases {
+		t.Run(tc.name, func(t *testing.T) {
+			repoA, _ := landingRepo(t, "tag-draft-a")
+			repoB, _ := landingRepo(t, "tag-draft-b")
+			h := newTestApp(t)
+			syncTabs(t, h, tc.sameGen, repoA, repoB)
+
+			btn, ok := accessNamed(h.ui, "New Tag", ui.RoleButton)
+			if !ok {
+				t.Fatal("no New Tag button in tab A")
+			}
+			h.ui.ClickAt(btn.Bounds.X+btn.Bounds.W/2, btn.Bounds.Y+btn.Bounds.H/2)
+			h.ui.Frame()
+			h.ui.Type(draft)
+			h.ui.Frame()
+			if st := h.app.tagsUI(); !st.newOpen || st.newName != draft {
+				t.Fatalf("fixture: New Tag = (open %v, name %q), want open with %q", st.newOpen, st.newName, draft)
+			}
+
+			h.app.switchTab(1)
+			h.drain()
+			if st := h.app.tagsUI(); st.newOpen || st.newName != "" || h.ui.HasText(draft) {
+				t.Fatalf("tab B shows tab A's New Tag draft: open %v, name %q", st.newOpen, st.newName)
+			}
+			h.app.switchTab(0)
+			h.drain()
+			if st := h.app.tagsUI(); !st.newOpen || st.newName != draft {
+				t.Fatalf("tab A's New Tag after the switch = (open %v, name %q), want open with %q", st.newOpen, st.newName, draft)
+			}
+		})
+	}
+}
+
 // watchTabs opens two local repositories in tabs of a rigged harness, back
 // on the first, and runs one tick, which watches every local tab.
 func watchTabs(t *testing.T, prefix string) (*testHarness, *autoRefreshRig, []*repoTab) {

@@ -2,19 +2,18 @@ package app
 
 import (
 	"strings"
-	"sync"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// tagsUIState is the sidebar Tags state of one app instance: the repository
-// generation it belongs to, the New Tag dialog draft, and the Delete Tag
-// confirmation dialog with its asynchronous verification. It lives in the
-// app-keyed tagsUIStates table because app is a shared file. The tag rows'
-// selection is not here: it belongs to the sidebar's multi-selection on
-// refsState, the single source of every reference row's selection.
+// tagsUIState is the sidebar Tags state of one repository tab, mounted
+// through featureState: the repository generation it belongs to, the New
+// Tag dialog draft, and the Delete Tag confirmation dialog with its
+// asynchronous verification. The tag rows' selection is not here: it
+// belongs to the sidebar's multi-selection on refsState, the single source
+// of every reference row's selection.
 type tagsUIState struct {
 	repoGen uint64
 
@@ -34,23 +33,13 @@ type tagsUIState struct {
 	delErr      error
 }
 
-var tagsUIStates = struct {
-	sync.Mutex
-	m map[*app]*tagsUIState
-}{m: map[*app]*tagsUIState{}}
-
-// tagsUI returns the app's Tags sidebar state, creating it on first use. A
-// repository switch discards the previous repository's selection and dialog
-// drafts and invalidates a delete verification still in flight, so its late
-// answer can never apply to the new repository. It runs on the UI thread.
+// tagsUI returns the current tab's Tags sidebar state, creating it on first
+// use. A repository switch inside the tab discards the previous repository's
+// dialog drafts and invalidates a delete verification still in flight, so
+// its late answer can never apply to the new repository; switching tabs
+// keeps every tab's own drafts. It runs on the UI thread.
 func (a *app) tagsUI() *tagsUIState {
-	tagsUIStates.Lock()
-	defer tagsUIStates.Unlock()
-	st := tagsUIStates.m[a]
-	if st == nil {
-		st = &tagsUIState{}
-		tagsUIStates.m[a] = st
-	}
+	st := featureState(a, func() *tagsUIState { return &tagsUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
 		if st.delChecking {
 			a.session.cancelRead("tags-delete-check")
