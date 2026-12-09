@@ -8,6 +8,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -184,6 +185,49 @@ func TestRepoTabAddLocalAlreadyOpenStaysPut(t *testing.T) {
 		requireActiveTab(t, h, tabs[2])
 		requireTabRepo(t, "tab A", tabs[0], repoA.Path, headA)
 	})
+}
+
+// TestRepoTabAddSSHLandsInOriginTabLoopbackSSH adds a loopback SSH
+// repository from tab A's Add SSH form and switches to tab B while the
+// connection check is held: the SSH repository opens in tab A, tab B keeps
+// its own and stays on screen, and a toast says where it went.
+func TestRepoTabAddSSHLandsInOriginTabLoopbackSSH(t *testing.T) {
+	sshRepo, srv := loopbackSSHRepo(t)
+	wantHead := srv.RunGit(t, sshRepo.Path, "rev-parse", "HEAD")
+	repoA, _ := landingRepo(t, "land-a")
+	repoB, headB := landingRepo(t, "land-b")
+
+	h := newTestApp(t)
+	tabs := landingTabs(t, h, repoA, repoB)
+	openSSHForm(t, h)
+	typeSSHForm(t, h, fmt.Sprintf("ssh://%s@%s:%d%s", srv.User, srv.Host, srv.Port, sshRepo.Path), srv.Identity, "")
+	h.queue.PauseWorkers()
+	if err := h.ui.Click("Add"); err != nil {
+		t.Fatalf("click Add: %v", err)
+	}
+	w := h.queue.WaitWorker(t)
+	h.queue.ResumeWorkers()
+	h.app.switchTab(1)
+	h.ui.Frame()
+	h.queue.ReleaseWorker(w)
+	h.drain()
+
+	if st := sshFormState(h); st.sshOpen || st.sshFailed {
+		t.Fatalf("the Add SSH form stayed open (%v) or failed: %q", st.sshOpen, st.sshResult)
+	}
+	requireTabRepo(t, "tab B", tabs[1], repoB.Path, headB)
+	requireActiveTab(t, h, tabs[1])
+	if len(h.app.tabs) != 2 {
+		t.Fatalf("%d tabs after the add, want the 2 there were", len(h.app.tabs))
+	}
+	meta := tabs[0].session.Meta()
+	if !tabs[0].session.HasRepo() || meta.Kind != store.SSH || meta.Host != srv.Host || meta.Port != srv.Port {
+		t.Fatalf("tab A holds %+v (open %v), want the SSH repository on %s:%d", meta, tabs[0].session.HasRepo(), srv.Host, srv.Port)
+	}
+	if got := tabs[0].session.Snapshot().Status.Head; got != wantHead {
+		t.Fatalf("tab A HEAD = %q, want %q: the SSH repository did not load there", got, wantHead)
+	}
+	requireShown(t, h, "Opened "+meta.Name+" in its tab")
 }
 
 // TestRepoTabCloneLandsInOriginTab clones a local repository from tab A's
