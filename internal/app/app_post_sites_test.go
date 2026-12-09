@@ -113,7 +113,9 @@ func scanPostSites(fset *token.FileSet, files []*ast.File) *postSiteScan {
 // tabTouches lists the tab state a callback reaches — a.session, the
 // repoUIState fields, featureState accessors — each with the chain of calls
 // leading to it, following *app methods and package functions handed a
-// three calls deep. A nested site's callback is left to its own row.
+// three calls deep. A nested site's callback is left to its own row. Calls
+// through an interface, a function value or a closure made outside the
+// callback are invisible to it, so the tab state they reach goes unreported.
 func (sc *postSiteScan) tabTouches(cb ast.Expr) []string {
 	fields := map[string]bool{"session": true}
 	typ := reflect.TypeFor[repoUIState]()
@@ -194,7 +196,11 @@ func checkPostSites(sc *postSiteScan, table map[string]postSite) []string {
 		case row.why == "" || !slices.Contains([]string{"window", "tab", "infra"}, row.class):
 			problems = append(problems, at+": the row needs class window, tab or infra and a reason")
 		}
-		if row.class != "window" || hit.callback == nil {
+		if row.class != "window" {
+			continue
+		}
+		if hit.callback == nil {
+			problems = append(problems, at+": a site taking the tab poster runs in its tab: the row cannot be window")
 			continue
 		}
 		used := map[string]bool{}
@@ -247,7 +253,8 @@ func TestPostSitesClassified(t *testing.T) {
 
 // TestPostSitesGuardSelfTest runs the same checks on a source string: an
 // unclassified a.post, a window callback reading a.session, one reaching it
-// two methods down, and a row naming no site must all be reported.
+// two methods down, a tab poster's site classed window, and a row naming no
+// site must all be reported.
 func TestPostSitesGuardSelfTest(t *testing.T) {
 	const src = `package app
 type app struct{ session *int }
@@ -258,6 +265,7 @@ func unclassified(a *app) { a.post(func() {}) }
 func direct(a *app) { a.post(func() { _ = a.session }) }
 func indirect(a *app) { a.post(func() { a.outer() }) }
 func clean(a *app) { a.post(func() {}) }
+func taken(a *app) { post := a.postInTab(); post(func() {}) }
 `
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "selftest.go", src, 0)
@@ -268,6 +276,7 @@ func clean(a *app) { a.post(func() {}) }
 		"selftest.go direct#1":   {"window", "test", nil},
 		"selftest.go indirect#1": {"window", "test", nil},
 		"selftest.go clean#1":    {"window", "test", nil},
+		"selftest.go taken#1":    {"window", "test", nil},
 		"selftest.go gone#1":     {"tab", "test", nil},
 	}
 	got := checkPostSites(scanPostSites(fset, []*ast.File{f}), table)
@@ -275,6 +284,7 @@ func clean(a *app) { a.post(func() {}) }
 		`selftest.go:6: "selftest.go unclassified#1": unclassified post site`,
 		`selftest.go:7: "selftest.go direct#1": window callback reaches tab state a.session`,
 		`selftest.go:8: "selftest.go indirect#1": window callback reaches tab state outer → inner → a.session`,
+		`selftest.go:10: "selftest.go taken#1": a site taking the tab poster runs in its tab`,
 		`postSites row "selftest.go gone#1" names no post site`,
 	}
 	if len(got) != len(want) {
