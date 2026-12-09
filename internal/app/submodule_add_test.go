@@ -72,7 +72,7 @@ func addSubmoduleActivityLog(t *testing.T, h *testHarness) []git.CommandRecord {
 	if entry == nil {
 		t.Fatalf("no Add submodule entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := entry.commands()
+	commands := entryCommands(t, entry)
 	return commands
 }
 

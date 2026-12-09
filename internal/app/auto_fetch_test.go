@@ -31,9 +31,10 @@ func autoFetchEntries(h *testHarness) []*activityEntry {
 }
 
 // fetchRecords collects the git fetch invocations recorded in one Activity
-// entry's command log.
-func fetchRecords(e *activityEntry) []git.CommandRecord {
-	records, _ := e.commands()
+// entry's command log, failing when the log dropped records.
+func fetchRecords(t *testing.T, e *activityEntry) []git.CommandRecord {
+	t.Helper()
+	records := entryCommands(t, e)
 	var out []git.CommandRecord
 	for _, r := range records {
 		if len(r.Args) > 0 && r.Args[0] == "fetch" {
@@ -48,7 +49,7 @@ func fetchRecords(e *activityEntry) []git.CommandRecord {
 func autoFetchCount(h *testHarness) int {
 	n := 0
 	for _, e := range autoFetchEntries(h) {
-		n += len(fetchRecords(e))
+		n += len(fetchRecords(h.t, e))
 	}
 	return n
 }
@@ -326,7 +327,7 @@ func TestAutoFetchExcludedRemotes(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("automatic Activity entries = %d, want exactly 1", len(entries))
 	}
-	fetches := fetchRecords(entries[0])
+	fetches := fetchRecords(t, entries[0])
 	if len(fetches) != 1 {
 		t.Fatalf("automatic fetch commands = %d, want exactly the one remote's", len(fetches))
 	}
@@ -587,7 +588,7 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		if status := entries[0].status(); status != activityFailed {
 			t.Fatalf("Activity status with one broken remote = %q, want %q", status, activityFailed)
 		}
-		fetches := fetchRecords(entries[0])
+		fetches := fetchRecords(t, entries[0])
 		if len(fetches) != 2 {
 			t.Fatalf("fetch commands = %d, want 2 (broken and upstream)", len(fetches))
 		}
@@ -634,7 +635,7 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		if status := entries[0].status(); status != activitySucceeded {
 			t.Fatalf("Activity status when a scheduled remote vanished = %q, want %q", status, activitySucceeded)
 		}
-		fetches := fetchRecords(entries[0])
+		fetches := fetchRecords(t, entries[0])
 		if len(fetches) != 1 {
 			t.Fatalf("fetch commands = %d, want 1 (only upstream)", len(fetches))
 		}

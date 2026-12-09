@@ -150,7 +150,7 @@ func TestSubmoduleSidebarLoopbackSSHUpdate(t *testing.T) {
 	if updateEntry == nil {
 		t.Fatalf("no Update submodule entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := updateEntry.commands()
+	commands := entryCommands(t, updateEntry)
 	ranUpdate := false
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "update" {

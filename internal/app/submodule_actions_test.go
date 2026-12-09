@@ -269,7 +269,7 @@ func TestSubmoduleInitRegistersWithoutCheckout(t *testing.T) {
 		}
 		t.Fatalf("no Init submodule entry among the activity entries %q", labels)
 	}
-	commands, _ := initEntry.commands()
+	commands := entryCommands(t, initEntry)
 	ranInit := false
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "init" {
@@ -324,7 +324,7 @@ func TestSubmoduleSyncCopiesNewURL(t *testing.T) {
 	if syncEntry == nil {
 		t.Fatalf("no Sync submodule URL entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, _ := syncEntry.commands()
+	commands := entryCommands(t, syncEntry)
 	ranSync := false
 	for _, cmd := range commands {
 		if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "sync" {
@@ -378,7 +378,7 @@ func TestSubmoduleInitSyncRefusesWhenPathRemoved(t *testing.T) {
 				t.Fatalf("%s error = %q, want the .gitmodules guard refusal", tc.item, err)
 			}
 			for _, e := range activityEntries(h) {
-				commands, _ := e.commands()
+				commands := entryCommands(t, e)
 				for _, cmd := range commands {
 					if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && (cmd.Args[1] == "init" || cmd.Args[1] == "sync") {
 						t.Fatalf("git submodule %s ran although the guard must refuse; entry %q commands %v", cmd.Args[1], e.label, commands)
@@ -568,7 +568,7 @@ func TestSubmoduleDeinitCancelRunsNothing(t *testing.T) {
 		if strings.Contains(e.label, "Deinit submodule") {
 			t.Fatalf("Cancel still ran the write %q", e.label)
 		}
-		commands, _ := e.commands()
+		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
 				t.Fatalf("git submodule deinit ran although the dialog was canceled; entry %q commands %v", e.label, commands)
@@ -611,7 +611,7 @@ func TestSubmoduleDeinitStateChangedRefuses(t *testing.T) {
 		t.Fatal("deinit of a changed submodule succeeded, want the re-check's refusal")
 	}
 	for _, e := range activityEntries(h) {
-		commands, _ := e.commands()
+		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
 				t.Fatalf("git submodule deinit ran although the state changed; entry %q commands %v", e.label, commands)
@@ -655,7 +655,7 @@ func TestSubmoduleDeinitRefusesWhenPathRemoved(t *testing.T) {
 		t.Fatal("deinit of a removed submodule succeeded, want the guard's refusal")
 	}
 	for _, e := range activityEntries(h) {
-		commands, _ := e.commands()
+		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
 				t.Fatalf("git submodule deinit ran although the path was removed; entry %q commands %v", e.label, commands)

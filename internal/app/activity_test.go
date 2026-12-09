@@ -47,13 +47,18 @@ func activityEntries(h *testHarness) []*activityEntry {
 // mirrorActivityCommands copies every command recorded in Activity write
 // entries into dst whenever entries change, so test helpers observing all Git
 // commands through one CommandLog see writes without the session sharing dst
-// across entries.
-func mirrorActivityCommands(a *app, dst *git.CommandLog) {
+// across entries. An entry that dropped records past the cap fails the test
+// through t.Errorf, which is safe from whichever goroutine fires onChange:
+// dst would otherwise miss the dropped commands silently.
+func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
 	seen := map[*activityEntry]int{}
 	prev := a.session.activity.onChange
 	a.session.activity.onChange = func() {
 		for _, e := range a.session.activity.entries {
-			cmds, _ := e.commands()
+			cmds, dropped := e.commands()
+			if dropped > 0 {
+				t.Errorf("the activity entry %q dropped %d record(s) past the %d-entry cap: the mirrored command log misses them", e.label, dropped, git.MaxLoggedCommands)
+			}
 			for _, cmd := range cmds[seen[e]:] {
 				var err error
 				if cmd.ExitCode != 0 {
@@ -268,7 +273,7 @@ func TestActivityReadsProduceNoEntries(t *testing.T) {
 		t.Fatalf("the write sequence produced %d entries, want 2 (Stage and Commit)", len(activityEntries(h)))
 	}
 	for _, e := range activityEntries(h) {
-		cmds, _ := e.commands()
+		cmds := entryCommands(t, e)
 		for _, cmd := range cmds {
 			for _, readCmd := range []string{"$ git log", "$ git rev-list", "$ git for-each-ref", "$ git status", "$ git diff"} {
 				if strings.HasPrefix(cmd.Command, readCmd) {
@@ -278,7 +283,7 @@ func TestActivityReadsProduceNoEntries(t *testing.T) {
 		}
 	}
 	commitEntry := activityEntries(h)[len(activityEntries(h))-1]
-	cmds, _ := commitEntry.commands()
+	cmds := entryCommands(t, commitEntry)
 	found := false
 	for _, cmd := range cmds {
 		if cmd.Command == "$ git commit -F -" {
@@ -332,7 +337,7 @@ func TestActivityRedactsCredentials(t *testing.T) {
 	if entry == nil {
 		t.Fatalf("no Add remote upstream entry among %d entries", len(activityEntries(h)))
 	}
-	cmds, _ := entry.commands()
+	cmds := entryCommands(t, entry)
 	if len(cmds) == 0 {
 		t.Fatal("the remote add recorded no commands")
 	}
@@ -1227,7 +1232,7 @@ func TestActivityCloneRedactsCredentials(t *testing.T) {
 	if entry.status() != activityFailed {
 		t.Fatalf("clone against discard port status = %q, want Failed", entry.status())
 	}
-	cmds, _ := entry.commands()
+	cmds := entryCommands(t, entry)
 	if len(cmds) == 0 {
 		t.Fatal("the failed clone recorded no commands")
 	}
@@ -1290,7 +1295,7 @@ func TestActivityLocalSyncOperationsRecordCommands(t *testing.T) {
 		if entry.status() != activitySucceeded {
 			t.Fatalf("%q entry status = %q, want Succeeded (err %q)", label, entry.status(), entry.err)
 		}
-		cmds, _ := entry.commands()
+		cmds := entryCommands(t, entry)
 		found := false
 		for _, cmd := range cmds {
 			if strings.HasPrefix(cmd.Command, prefix) {

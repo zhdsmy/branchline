@@ -865,7 +865,7 @@ func TestPatchApplyActivityRecordsCommands(t *testing.T) {
 	if entry.status() != activitySucceeded {
 		t.Fatalf("entry status = %q, want Succeeded", entry.status())
 	}
-	cmds, _ := entry.commands()
+	cmds := entryCommands(t, entry)
 	found := false
 	for _, cmd := range cmds {
 		if strings.HasPrefix(cmd.Command, "$ git apply") || strings.HasPrefix(cmd.Command, "$ git am") {
