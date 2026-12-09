@@ -203,9 +203,13 @@ func TestPollStopsOnFirstRequiredFailure(t *testing.T) {
 			if !errors.Is(err, failure) || !reflect.DeepEqual(s, State{}) {
 				t.Fatalf("failure became partial poll: %+v %v", s, err)
 			}
-			want := map[string]int{"status": 1, "refs": 2, "stashes": 3}[step]
-			if len(f.calls) != want {
-				t.Fatalf("continued after failure: %v", f.calls)
+			// Status runs alone and a failure there stops the poll; the
+			// later reads run side by side once status succeeded.
+			if step == "status" && !reflect.DeepEqual(f.calls, []string{"status"}) {
+				t.Fatalf("continued after authentication failed: %v", f.calls)
+			}
+			if f.premature || f.calls[0] != "status" {
+				t.Fatalf("read before status established the connection: %v", f.calls)
 			}
 		})
 	}

@@ -165,20 +165,29 @@ func Load(r Reader, o Options) (Snapshot, error) {
 }
 
 // Poll reads only metadata needed to decide whether a tab needs a full reload.
-// It stops after a required failure, avoiding repeated authentication attempts.
+// Status runs first and alone: it establishes a shared SSH connection, and a
+// failure there stops the poll, avoiding repeated authentication attempts.
+// The references, stashes and remote URLs are then read side by side. When
+// a required read fails, the references error wins over the stashes error,
+// so the reported error does not depend on which read finished first.
 func Poll(r Reader, showIgnored bool) (State, error) {
 	var s State
 	var err error
 	if s.Status, err = r.StatusOpts(showIgnored); err != nil {
 		return State{}, err
 	}
-	if s.Refs, err = r.Refs(); err != nil {
-		return State{}, err
+	var refsErr, stashesErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { s.Refs, refsErr = r.Refs() })
+	wg.Go(func() { s.Stashes, stashesErr = r.Stashes() })
+	wg.Go(func() { s.RemoteURLs, s.Warnings = readURLs(r) })
+	wg.Wait()
+	if refsErr != nil {
+		return State{}, refsErr
 	}
-	if s.Stashes, err = r.Stashes(); err != nil {
-		return State{}, err
+	if stashesErr != nil {
+		return State{}, stashesErr
 	}
-	s.RemoteURLs, s.Warnings = readURLs(r)
 	return s, nil
 }
 

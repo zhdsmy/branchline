@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -365,8 +366,10 @@ func (e *refsSplitOutputStub) Run(_ context.Context, _ []byte, args ...string) (
 }
 
 // refsSplitRecorder is an Executor that records its invocations and can
-// fail the scan of refs/tags.
+// fail the scan of refs/tags. Refs runs reads side by side, so recording
+// takes a lock.
 type refsSplitRecorder struct {
+	mu       sync.Mutex
 	calls    [][]string
 	failTags bool
 }
@@ -374,7 +377,9 @@ type refsSplitRecorder struct {
 func (e *refsSplitRecorder) Describe() string { return "recording test" }
 
 func (e *refsSplitRecorder) Run(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+	e.mu.Lock()
 	e.calls = append(e.calls, append([]string(nil), args...))
+	e.mu.Unlock()
 	if e.failTags && len(args) > 0 && args[0] == "for-each-ref" {
 		for _, a := range args {
 			if a == "refs/tags" {
@@ -385,9 +390,9 @@ func (e *refsSplitRecorder) Run(_ context.Context, _ []byte, args ...string) ([]
 	return nil, nil
 }
 
-// TestRefsSplitCommandSequence checks Refs runs the branch scan, the tag
-// scan, remote and symbolic-ref in order, the branch scan asking for no
-// peeled field and the tag scan peeling but reading no upstream.
+// TestRefsSplitCommandSequence checks Refs runs the branch scan first, then
+// the tag scan, remote and symbolic-ref in any order, the branch scan asking
+// for no peeled field and the tag scan peeling but reading no upstream.
 func TestRefsSplitCommandSequence(t *testing.T) {
 	ex := &refsSplitRecorder{}
 	if _, err := git.New(ex).Refs(); err != nil {
@@ -396,7 +401,17 @@ func TestRefsSplitCommandSequence(t *testing.T) {
 	if len(ex.calls) != 4 {
 		t.Fatalf("commands %#v, want 4", ex.calls)
 	}
-	branchScan, tagScan := ex.calls[0], ex.calls[1]
+	branchScan := ex.calls[0]
+	later := ex.calls[1:]
+	byName := func(name string, with ...string) []string {
+		for _, c := range later {
+			if len(c) > 0 && c[0] == name && (len(with) == 0 || refsSplitHasArg(c, with[0])) {
+				return c
+			}
+		}
+		return nil
+	}
+	tagScan := byName("for-each-ref", "refs/tags")
 	if len(branchScan) == 0 || branchScan[0] != "for-each-ref" {
 		t.Fatalf("first command %#v, want for-each-ref", branchScan)
 	}
@@ -412,7 +427,7 @@ func TestRefsSplitCommandSequence(t *testing.T) {
 		t.Errorf("branch scan format %q peels", format)
 	}
 	if len(tagScan) == 0 || tagScan[0] != "for-each-ref" {
-		t.Fatalf("second command %#v, want for-each-ref", tagScan)
+		t.Fatalf("later commands %#v hold no tag scan", later)
 	}
 	if !refsSplitHasArg(tagScan, "refs/tags") {
 		t.Errorf("tag scan %#v lacks refs/tags", tagScan)
@@ -427,11 +442,11 @@ func TestRefsSplitCommandSequence(t *testing.T) {
 	if strings.Contains(format, "upstream") {
 		t.Errorf("tag scan format %q reads the upstream", format)
 	}
-	if remote := ex.calls[2]; len(remote) != 1 || remote[0] != "remote" {
-		t.Errorf("third command %#v, want git remote", remote)
+	if remote := byName("remote"); len(remote) != 1 {
+		t.Errorf("later commands %#v hold no plain git remote", later)
 	}
-	if symref := ex.calls[3]; len(symref) == 0 || symref[0] != "symbolic-ref" {
-		t.Errorf("fourth command %#v, want symbolic-ref", symref)
+	if symref := byName("symbolic-ref"); symref == nil {
+		t.Errorf("later commands %#v hold no symbolic-ref", later)
 	}
 }
 

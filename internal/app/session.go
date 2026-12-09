@@ -385,13 +385,14 @@ func (s *repoSession) LoadMore(step int) {
 // and appends it to the loaded commits, keeping the rest of the snapshot
 // untouched. Appending is only sound while the loaded commits still read as
 // they did when they were captured, so two checks verify that. The reference
-// tips are re-read and compared with the captured ones: a branch rewritten
-// anywhere inside the loaded prefix — an amend or rebase of commits the
-// pages already hold — moves its tip without touching the seam, and the
-// comparison is the only check that sees it. The fetch also starts one
-// commit before the loaded tail, and the overlap verifies the walk itself:
-// a detached HEAD moving without a ref, or any shift of the seam region,
-// breaks it. A failed check or a failed read falls back to a full reload.
+// tips are re-read with one scan and compared with the captured ones: a
+// branch rewritten anywhere inside the loaded prefix — an amend or rebase
+// of commits the pages already hold — moves its tip without touching the
+// seam, and the comparison is the only check that sees it. The fetch also
+// starts one commit before the loaded tail, and the overlap verifies the
+// walk itself: a detached HEAD moving without a ref, or any shift of the
+// seam region, breaks it. A failed check or a failed read falls back to a
+// full reload.
 // A reload, write or repository switch in the meantime invalidates the
 // completion through the generation pair, and it is discarded.
 func (s *repoSession) loadMorePage(step int) {
@@ -417,11 +418,11 @@ func (s *repoSession) loadMorePage(step int) {
 
 	s.spawn(func() {
 		page, logErr := repo.Log(logOpts)
-		// Refs are re-read after the walk: a tip moving between the two
+		// The tips are re-read after the walk: a tip moving between the two
 		// reads is caught, and a tip moving after them lands in the window
 		// no snapshot read could close either.
-		freshRefs, refsErr := repo.Refs()
-		tipsIntact := refsErr == nil && maps.Equal(refTips(freshRefs), wantTips)
+		tips, tipsErr := repo.RefTips()
+		tipsIntact := tipsErr == nil && maps.Equal(tips, wantTips)
 		// The history is unchanged when the tips stand where the capture
 		// left them and the walk still reaches the commit the capture ended
 		// on; an empty or shifted walk cannot be joined either.
@@ -430,7 +431,9 @@ func (s *repoSession) loadMorePage(step int) {
 		var graph []git.GraphRow
 		more := false
 		if continuous {
-			git.FixRefKinds(page, freshRefs)
+			// Equal tips mean the same local branch names, so the captured
+			// refs classify the page's decorations as fresh ones would.
+			git.FixRefKinds(page, refs)
 			merged = make([]git.Commit, 0, n+len(page)-1)
 			merged = append(merged, base...)
 			merged = append(merged, page[1:]...)

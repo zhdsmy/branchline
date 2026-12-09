@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -47,21 +48,31 @@ func SplitRemoteName(name string, remotes []string) (remote, branch string, ok b
 // then the configured remotes no reference names yet — never a truncated
 // segment of a longer remote name.
 func (r *Repo) Refs() (Refs, error) {
+	// The branch scan runs alone: over a cold SSH connection it opens the
+	// shared connection, so the three reads after it reuse that connection
+	// instead of each authenticating on its own.
 	out, err := r.run(quick, "for-each-ref", "--format="+refFormatBranches, "refs/heads", "refs/remotes")
 	if err != nil {
 		return Refs{}, err
 	}
-	tags, err := r.run(quick, "for-each-ref", "--format="+refFormatTags, "refs/tags")
-	if err != nil {
-		return Refs{}, err
+	var tags, remoteOut []byte
+	var tagsErr, remoteErr error
+	var originHead string
+	var wg sync.WaitGroup
+	wg.Go(func() { tags, tagsErr = r.run(quick, "for-each-ref", "--format="+refFormatTags, "refs/tags") })
+	wg.Go(func() { remoteOut, remoteErr = r.run(quick, "remote") })
+	wg.Go(func() { originHead = r.originDefault() })
+	wg.Wait()
+	if tagsErr != nil {
+		return Refs{}, tagsErr
 	}
 	if len(out) > 0 && len(tags) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}
 	refs := ParseRefs(append(out, tags...))
 	var configured []string
-	if out, err := r.run(quick, "remote"); err == nil {
-		configured = strings.Fields(string(out))
+	if remoteErr == nil {
+		configured = strings.Fields(string(remoteOut))
 	}
 	for i := range refs.Remote {
 		if remote, _, ok := SplitRemoteName(refs.Remote[i].Name, configured); ok {
@@ -86,8 +97,8 @@ func (r *Repo) Refs() (Refs, error) {
 		}
 	}
 	refs.Remotes = remotes
-	if name := r.originDefault(); name != "" {
-		refs.Default = name
+	if originHead != "" {
+		refs.Default = originHead
 	}
 	return refs, nil
 }
