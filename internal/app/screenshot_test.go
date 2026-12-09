@@ -43,7 +43,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 13312
+	screenshotMaxSizeKiB = 10240
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -132,21 +132,21 @@ type screenshotState struct {
 
 func screenshotStates() []screenshotState {
 	return []screenshotState{
-		{name: "changes-diff", setup: setupScreenshotChangesDiff},
-		{name: "changes-tree", setup: setupScreenshotChangesTree},
-		{name: "diff-image", setup: setupScreenshotDiffImage},
-		{name: "history-detail", setup: setupScreenshotHistoryDetail},
-		{name: "history-tree", setup: setupScreenshotHistoryTree},
+		{name: "changes-diff", setup: setupScreenshotChangesDiff, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "changes-tree", setup: setupScreenshotChangesTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "diff-image", setup: setupScreenshotDiffImage, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-detail", setup: setupScreenshotHistoryDetail, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-tree", setup: setupScreenshotHistoryTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "refs-sidebar", setup: setupScreenshotRefsSidebar},
 		{name: "repo-switcher", setup: setupScreenshotRepoSwitcher},
-		{name: "add-ssh-modal", setup: setupScreenshotAddSSHModal},
-		{name: "sync-error-banner", setup: setupScreenshotSyncErrorBanner},
-		{name: "askpass-dialog", setup: setupScreenshotAskPassDialog},
+		{name: "add-ssh-modal", setup: setupScreenshotAddSSHModal, crop: screenshotCropDialog},
+		{name: "sync-error-banner", setup: setupScreenshotSyncErrorBanner, crop: screenshotCropRegion, region: image.Rect(232, 0, 1200, 800)},
+		{name: "askpass-dialog", setup: setupScreenshotAskPassDialog, crop: screenshotCropDialog},
 		{name: "empty-repo-unborn", setup: setupScreenshotEmptyRepoUnborn},
 		{name: "no-repo-welcome", setup: setupScreenshotNoRepoWelcome},
-		{name: "delete-branch-modal", setup: setupScreenshotDeleteBranchModal},
-		{name: "history-compare", setup: setupScreenshotHistoryCompare},
-		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree},
+		{name: "delete-branch-modal", setup: setupScreenshotDeleteBranchModal, crop: screenshotCropDialog},
+		{name: "history-compare", setup: setupScreenshotHistoryCompare, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "clone-dialog", setup: setupScreenshotCloneDialog, crop: screenshotCropDialog},
 		{name: "ssh-folder-browser", setup: setupScreenshotSSHFolderBrowser, crop: screenshotCropDialog},
 		{name: "scan-repositories", setup: setupScreenshotScanRepositories, crop: screenshotCropDialog},
@@ -160,8 +160,8 @@ func screenshotStates() []screenshotState {
 		{name: "checkout-blocked-dialog", setup: setupScreenshotCheckoutBlockedDialog, crop: screenshotCropDialog},
 		{name: "apply-patch", setup: setupScreenshotApplyPatchDialog, crop: screenshotCropDialog},
 		{name: "activity-window", setup: setupScreenshotActivityWindow, windowView: func(a *app) func(*ui.Context) { return a.activityView }, windowWidth: 720, windowHeight: 440},
-		{name: "conflict-list", setup: setupScreenshotConflictList},
-		{name: "merge-hunks-editor", setup: setupScreenshotMergeHunksEditor},
+		{name: "conflict-list", setup: setupScreenshotConflictList, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "merge-hunks-editor", setup: setupScreenshotMergeHunksEditor, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "settings-general", setup: setupScreenshotSettingsGeneral, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-diff", setup: setupScreenshotSettingsDiff, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-commit", setup: setupScreenshotSettingsCommit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
@@ -171,7 +171,7 @@ func screenshotStates() []screenshotState {
 		{name: "fetch-dialog", setup: setupScreenshotFetchDialog, crop: screenshotCropDialog},
 		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
 		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
-		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner},
+		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "new-repo-dialog", setup: setupScreenshotBatchNewRepoDialog, crop: screenshotCropDialog},
 		{name: "diff-hunk-bar", setup: setupScreenshotBatchDiffHunkBar, crop: screenshotCropRegion, region: image.Rect(605, 130, 1200, 436)},
 		{name: "history-filter", setup: setupScreenshotBatchHistoryFilter, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 250)},
