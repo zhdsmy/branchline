@@ -7,6 +7,7 @@ package app
 // and merge tool states no longer follow one tab.
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -443,5 +444,114 @@ func TestRepoTabPatchExportSamePathAcrossTabs(t *testing.T) {
 	h.ui.Frame()
 	if got := readFileString(t, out); got != wantB {
 		t.Fatalf("the file holds %q after tab A's older export finished, want tab B's patch %q", firstLine(got), firstLine(wantB))
+	}
+}
+
+// TestRepoTabMergeToolResultSurvivesTabClose opens tab A's conflicted file in
+// the merge tool and closes tab A while the tool is open: the resolution the
+// tool leaves is kept by the window, so reopening the repository offers it
+// for saving, and saving lands it.
+func TestRepoTabMergeToolResultSurvivesTabClose(t *testing.T) {
+	repoA := newGitRepo(t, "land-merge-a")
+	uuMergeFixture(t, repoA)
+	local, _ := landingRepo(t, "land-merge-b")
+
+	h := openConflictedMerge(t, repoA)
+	metaA := h.app.session.Meta()
+	gate := filepath.Join(t.TempDir(), "tool-gate")
+	setupMergeTool(t, h, fakeMergeToolOpts{gate: gate, writeResult: true, resultFile: mergeToolResultFile(t, "resolved-after-close\n")})
+	h.app.addTab()
+	h.app.switchTab(1)
+	h.openRepo(local)
+	h.drain()
+	localTab := h.app.tabs[1]
+	h.app.switchTab(0)
+	h.drain()
+	conflictBytes, err := os.ReadFile(filepath.Join(repoA.Path(), "f.txt"))
+	if err != nil {
+		t.Fatalf("read conflicted f.txt: %v", err)
+	}
+
+	h.queue.PauseWorkers()
+	openMergeToolFor(t, h, "f.txt")
+	w := h.queue.WaitWorker(t) // the whole detached merge tool pipeline
+	h.queue.ResumeWorkers()
+	h.app.switchTab(1)
+	h.app.closeTabAt(0)
+	h.ui.Frame()
+	if err := os.WriteFile(gate, []byte("go\n"), 0o644); err != nil {
+		t.Fatalf("write tool gate: %v", err)
+	}
+	h.queue.ReleaseWorker(w)
+	h.drain()
+
+	requireActiveTab(t, h, localTab)
+	requireShown(t, h, "The merge result of f.txt was kept")
+	assertStillConflicted(t, repoA, "f.txt", string(conflictBytes))
+
+	h.app.newTab()
+	h.app.openRepo(metaA)
+	h.drain()
+	chooseConflictMenuItem(t, h, "f.txt", "Save Merge Result")
+	h.drain()
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("saving the kept result failed: %v", err)
+	}
+	assertFileBytes(t, repoA, "f.txt", "resolved-after-close\n")
+}
+
+// TestRepoTabRemoteWebErrorLandsInOriginTab hands a page of tab A to the
+// browser, which fails, while the user clicks over to tab B — or closes tab
+// A — in the same frame: the failure belongs to tab A, so tab B's own error
+// stays, and with tab A closed nothing is reported at all.
+func TestRepoTabRemoteWebErrorLandsInOriginTab(t *testing.T) {
+	const page = "https://github.com/example/demo/commit/0123456"
+	errA := errors.New("tab A's earlier failure")
+	errB := errors.New("tab B's earlier failure")
+	for _, tc := range []struct {
+		name, click string
+	}{{"switched", "Tab 'land-web-b'"}, {"closed", "Close Tab 'land-web-a'"}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repoA, _ := landingRepo(t, "land-web-a")
+			repoB, _ := landingRepo(t, "land-web-b")
+			h := newTestApp(t)
+			closeSync(t, h)
+			tabs := landingTabs(t, h, repoA, repoB)
+			tabs[0].session.actionErr = errA
+			tabs[1].session.actionErr = errB
+			h.ui.FailOpenURL(errors.New("no browser here"))
+
+			// A click is a press and a release, each with its frame. The
+			// page is handed to the browser between them, so the frame of
+			// the release opens it in tab A — the sidebar builds before the
+			// strip — and the strip then takes the click: the browser's
+			// answer arrives after the tab changed.
+			at, ok := h.ui.Find(tc.click)
+			if !ok {
+				t.Fatalf("no %q in the strip", tc.click)
+			}
+			x, y := at.X+at.W/2, at.Y+at.H/2
+			h.ui.Press(x, y)
+			h.app.openRemoteWebURL(page)
+			h.ui.Release(x, y)
+			h.drain()
+
+			if got := h.ui.OpenedURLs(); len(got) != 1 || got[0] != page {
+				t.Fatalf("OpenedURLs = %q, want the page of tab A", got)
+			}
+			requireActiveTab(t, h, tabs[1])
+			if err := tabs[1].session.ActionErr(); err != errB {
+				t.Fatalf("tab B's action error = %v, want its own %v untouched", err, errB)
+			}
+			if tc.name == "closed" {
+				if got := syncStateFor(h.app).syncErr; got != "" {
+					t.Fatalf("a closed tab's browser failure shows %q in tab B", got)
+				}
+				return
+			}
+			if err := tabs[0].session.ActionErr(); err != nil {
+				t.Fatalf("tab A's action error = %v, want it replaced by the browser failure", err)
+			}
+		})
 	}
 }

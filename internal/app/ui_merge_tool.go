@@ -36,8 +36,9 @@ type mergeToolResult struct {
 	identity git.ConflictIdentity
 }
 
-// mergeToolUIState is the per-app run state of the external merge tool
-// integration. All fields are owned by the UI thread: the worker pipeline of
+// mergeToolUIState is the window's run state of the external merge tool
+// integration. It is one for all tabs: its keys already name the repository,
+// and a tool can outlive the tab it was opened from. All fields are owned by the UI thread: the worker pipeline of
 // one open tool receives only captured values and posts its completion back,
 // like the external diff's. running guards the one-at-a-time rule per file
 // with the key of the repository the tool was opened from; results holds the
@@ -48,11 +49,11 @@ type mergeToolUIState struct {
 }
 
 // mergeToolUI returns the app's merge tool state, creating it on first use.
-// The state survives repository switches: a merge finished while the user was
-// looking at another repository keeps its result here until it is saved or
-// discarded back in the repository it belongs to.
+// The state survives repository switches and closed tabs: a merge finished
+// while the user was looking at another repository keeps its result here
+// until it is saved or discarded back in the repository it belongs to.
 func mergeToolUI(a *app) *mergeToolUIState {
-	return featureState(a, func() *mergeToolUIState {
+	return appFeatureState(a, func() *mergeToolUIState {
 		return &mergeToolUIState{
 			running: map[string]bool{},
 			results: map[string]mergeToolResult{},
@@ -147,9 +148,9 @@ func (a *app) openMergeTool(f git.FileChange) {
 	if toolName == "" {
 		toolName = defaultDiffTool
 	}
-	post := a.postInTab()
+	origin := a.currentTab()
 	a.spawn(func() {
-		a.runMergeTool(repo, repoKey, repoGen, path, toolName, settings.CustomMerge.Path, settings.CustomMerge.Args, find, parent, post)
+		a.runMergeTool(repo, repoKey, repoGen, path, toolName, settings.CustomMerge.Path, settings.CustomMerge.Args, find, parent, origin)
 	})
 }
 
@@ -158,15 +159,17 @@ func (a *app) openMergeTool(f git.FileChange) {
 // tool to its exit, and hands the outcome to the UI thread. The snapshot is
 // deleted as soon as the tool exits, whatever the outcome, and the running
 // mark of the file is always lifted with the completion, so a later click can
-// merge the file again.
-func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path, toolName, customPath, customArgs string, find exttool.Finder, parent string, post func(func())) {
+// merge the file again. The completions are the window's — the run state is,
+// and the tool may outlive origin, the tab it was opened from — and only the
+// direct write back runs in origin (see finishMergeTool).
+func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path, toolName, customPath, customArgs string, find exttool.Finder, parent string, origin *repoTab) {
 	key := mergeToolKey(repoKey, path)
-	defer post(func() {
+	defer a.post(func() {
 		delete(mergeToolUI(a).running, key)
 	})
 	fail := func(err error) {
 		text := err.Error()
-		post(func() {
+		a.post(func() {
 			a.toast = "Merge tool failed: " + git.RedactText(text)
 		})
 	}
@@ -238,8 +241,8 @@ func (a *app) runMergeTool(repo *git.Repo, repoKey string, repoGen uint64, path,
 		content:  string(data),
 		identity: ins.Identity,
 	}
-	post(func() {
-		a.finishMergeTool(result, tool.Name, ins.WorktreeText)
+	a.post(func() {
+		a.finishMergeTool(origin, result, tool.Name, ins.WorktreeText)
 	})
 }
 
@@ -266,8 +269,10 @@ func mergeToolError(toolName string, err error) error {
 // repository, at the same generation the tool opened in — switching away and
 // back reopens the same repository at a new generation — and no write is in
 // progress; it consumes the result only when it succeeds. Anything else stays
-// kept whole for the row's Save Merge Result, and the user is told once.
-func (a *app) finishMergeTool(result mergeToolResult, toolName, original string) {
+// kept whole for the row's Save Merge Result, and the user is told once. The
+// direct write runs in origin, the tab the tool was opened from; with that
+// tab closed the result is only kept, for the repository's next opening.
+func (a *app) finishMergeTool(origin *repoTab, result mergeToolResult, toolName, original string) {
 	if result.content == original {
 		a.toast = fmt.Sprintf("%s was not changed in %s; the conflict is still unresolved.", result.path, toolName)
 		return
@@ -277,9 +282,13 @@ func (a *app) finishMergeTool(result mergeToolResult, toolName, original string)
 	// tool merged for — the active key of no repository never equals a real
 	// one — at the generation the tool opened in, and no write in progress
 	// to queue behind.
-	direct := result.repoKey == mergeToolRepoKey(a) &&
-		result.repoGen == a.session.Generation() && !a.session.Busy()
-	if direct && a.writeMergeToolResult(result) {
+	started := false
+	a.inTab(origin, func() {
+		direct := result.repoKey == mergeToolRepoKey(a) &&
+			result.repoGen == a.session.Generation() && !a.session.Busy()
+		started = direct && a.writeMergeToolResult(result)
+	})
+	if started {
 		// The write is in flight: its success deletes the kept result, its
 		// refusal shows as the session's action error with the result kept.
 		return
