@@ -300,16 +300,17 @@ func taken(a *app) { post := a.postInTab(); post(func() {}) }
 // foregroundEvents is the known problem of the foreground events: the
 // window's foreground flag lives in the active tab's auto-refresh state.
 var foregroundEvents = map[string]string{
-	"autoRefresh()": "the window's foreground flag is stored per tab and only the active tab's changes",
-	"a.session":     "becoming active checks the tab on screen, as intended",
-	"a.changesView": "the check of the tab on screen refreshes its Changes page",
-	"a.historyView": "the check of the tab on screen refreshes its History page",
+	"autoRefresh()":  "the window's foreground flag is stored per tab and only the active tab's changes",
+	"a.session":      "becoming active checks the tab on screen, as intended",
+	"a.changesView":  "the check of the tab on screen refreshes its Changes page",
+	"a.historyView":  "the check of the tab on screen refreshes its History page",
+	"syncStateFor()": "the check of the tab on screen waits for that tab's sync workers",
 }
 
 // postSites classifies every post site of the package. Keys are file,
 // enclosing function and the site's position within it.
 var postSites = map[string]postSite{
-	"app.go Run#1":                                     {"window", "quit closes the window's sync dialogs", nil},
+	"app.go Run#1":                                     {"tab", "quit shuts down every tab's sync state, each inside its own tab through inTab", nil},
 	"app.go Run#2":                                     {"window", "activation shows the main window", nil},
 	"app.go Run#3":                                     {"window", "a second instance shows the main window", nil},
 	"app.go Run#4":                                     {"window", "closing the last window quits", nil},

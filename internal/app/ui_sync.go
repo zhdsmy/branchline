@@ -17,11 +17,12 @@ import (
 // kept in this file so ui_kit.go stays limited to shared components.
 var fallbackXmark = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>`)
 
-// syncUIState is the per-app sync state kept outside the shared app struct:
-// the askpass dialog queue, its in-memory AskPass, and pre-flight validation
-// errors that session.actionErr has no room for. Access is serialized through
-// mutex-protected app lookups on the UI thread; the dialog itself is the only
-// piece background workers touch, through the git.Prompter closure.
+// syncUIState is the sync state of one repository tab, mounted through
+// featureState: the askpass dialog queue, its in-memory AskPass, and
+// pre-flight validation errors that session.actionErr has no room for. Every
+// field but the lifecycle counters is owned by the UI thread; the dialog
+// itself is the only piece background workers touch, through the
+// git.Prompter closure.
 type syncUIState struct {
 	pass        passDialog
 	ask         *git.AskPass
@@ -116,34 +117,38 @@ func (st *syncUIState) askDirForTest() string {
 	return ""
 }
 
-var syncUIStates = struct {
-	sync.Mutex
-	m map[*app]*syncUIState
-}{m: map[*app]*syncUIState{}}
+// syncUIRetired is the window's quit mark of the sync states: once
+// closeSyncUI ran, every lookup returns a closed state instead of a tab's
+// own. It lives in appFeatures because quitting retires every tab at once.
+type syncUIRetired struct{ retired bool }
 
-// syncStateFor returns the app's sync state, creating it — and its in-memory
-// git.AskPass — on first use. It runs on the UI thread. Once closeSyncUI has
-// retired the state the map holds a nil sentinel for the app: every later
-// lookup returns that same retired state — whose dialog turns questions down
-// and whose syncRepo hands out nothing — instead of building a fresh orphaned
-// one behind the teardown.
+func syncRetired(a *app) *syncUIRetired {
+	return appFeatureState(a, func() *syncUIRetired { return &syncUIRetired{} })
+}
+
+// syncStateFor returns the current tab's sync state, creating it — and its
+// in-memory git.AskPass instances — on first use: each tab has its own
+// credential question queue and askpass script directory. It runs on the UI
+// thread. Once closeSyncUI has retired the window's states every lookup
+// returns a fresh closed state — whose dialog turns questions down and whose
+// syncRepo hands out nothing — instead of building an orphaned live one
+// behind the teardown.
 func syncStateFor(a *app) *syncUIState {
-	syncUIStates.Lock()
-	defer syncUIStates.Unlock()
-	st, ok := syncUIStates.m[a]
-	if !ok {
-		st = &syncUIState{}
-		st.ask = git.NewAskPass(st.pass.prompter(a))
-		st.silentAsk = git.NewAskPass(cancelAllPrompts)
-		syncUIStates.m[a] = st
-	}
-	if st == nil {
-		// The state is retired; return a local closed state so the caller
-		// sees a nil ask (no new syncs) without ever reviving the map entry.
+	if syncRetired(a).retired {
+		// Return a local closed state so the caller sees a nil ask (no new
+		// syncs) without ever reviving the tab's state.
 		return &syncUIState{}
 	}
+	st := featureState(a, func() *syncUIState {
+		st := &syncUIState{}
+		st.ask = git.NewAskPass(st.pass.prompter(a))
+		st.silentAsk = git.NewAskPass(cancelAllPrompts)
+		return st
+	})
 	if gen := a.session.Generation(); gen != st.lastRepoGen {
-		// Repository switched or closed: drop validation errors of the old
+		// The tab's own repository switched or closed — the state belongs to
+		// one tab and compares against that tab's session only, so a tab
+		// switch never gets here: drop validation errors of the old
 		// repository and cancel any parked askpass question so its worker is
 		// released instead of waiting on a dialog of a repo that is gone.
 		st.lastRepoGen = gen
@@ -160,26 +165,52 @@ func syncStateFor(a *app) *syncUIState {
 	return st
 }
 
-// closeSyncUIDialog closes the askpass dialog of the app's sync state without
-// touching the askpass script directory yet, and returns the state so the
-// caller can finish the teardown after its workers drain. Closing the dialog
-// first releases every worker parked on a question and turns questions
-// arriving later down immediately, so the worker drain in test teardown
-// cannot hang on a dialog nobody renders anymore. The map entry is retired
-// to a nil sentinel, so syncStateFor never builds an orphaned live state
-// behind the teardown.
+// shutdown closes one sync state for good: the credential dialog closes —
+// every worker parked on a question wakes with cancel and later questions
+// are turned down at once — and the askpass script directory goes at once
+// when no worker is in flight, or with the last worker finishing. Closing a
+// tab and quitting both end a state here.
+func (st *syncUIState) shutdown() {
+	st.pass.close()
+	st.finishSyncClose()
+}
+
+// closeTabSyncUI shuts the sync state of the current tab down, as its tab
+// closes; a tab that never synced closes a state that holds nothing yet.
+func closeTabSyncUI(a *app) {
+	syncStateFor(a).shutdown()
+}
+
+// closeSyncUIDialog retires the window's sync states and closes every tab's
+// askpass dialog: closing the dialogs first releases every worker parked on
+// a question and turns questions arriving later down immediately, so the
+// worker drain in test teardown cannot hang on a dialog nobody renders
+// anymore. The active tab's state is returned without touching its askpass
+// script directory yet, so the caller can finish the teardown after its
+// workers drain; every other tab's state shuts down at once, its directory
+// removal deferred to its last in-flight worker. After the call
+// syncStateFor never builds an orphaned live state behind the teardown —
+// even when it runs before the first lookup — and a repeated call finds
+// the states retired and returns nil.
 func (a *app) closeSyncUIDialog() *syncUIState {
-	syncUIStates.Lock()
-	st := syncUIStates.m[a]
-	// Retire the state unconditionally: a nil entry marks the closed sentinel,
-	// so syncStateFor never builds an orphaned replacement behind teardown —
-	// even if closeSyncUI runs before the first syncStateFor lookup.
-	syncUIStates.m[a] = nil
-	syncUIStates.Unlock()
-	if st != nil {
-		st.pass.close()
+	ret := syncRetired(a)
+	if ret.retired {
+		return nil
 	}
-	return st
+	var active *syncUIState
+	for _, tab := range a.tabs {
+		a.inTab(tab, func() {
+			st := syncStateFor(a)
+			if tab != a.tabs[a.activeTab] {
+				st.shutdown()
+				return
+			}
+			st.pass.close()
+			active = st
+		})
+	}
+	ret.retired = true
+	return active
 }
 
 // closeSyncUIAskPass removes the askpass script's temporary directory. It must
@@ -194,18 +225,16 @@ func closeSyncUIAskPass(st *syncUIState) {
 }
 
 // closeSyncUI is the product quit path, registered on mygo.App.OnQuit: it
-// closes the askpass dialog so every worker parked on a question wakes with
-// cancel, then removes the askpass script directory — at once when no sync
-// worker is in flight, or through the last finishing worker when one is,
-// because removing it while a worker can still create it lazily would race
-// the lock-free read inside AskPass.Close. It is idempotent: a repeated call
-// finds the dialog already closed and the directory removal already claimed.
+// shuts down the sync state of every tab — the askpass dialog closes so
+// every worker parked on a question wakes with cancel, then the askpass
+// script directory goes, at once when no sync worker is in flight, or
+// through the last finishing worker when one is, because removing it while
+// a worker can still create it lazily would race the lock-free read inside
+// AskPass.Close. It is idempotent: a repeated call finds the states retired.
 func (a *app) closeSyncUI() {
-	st := a.closeSyncUIDialog()
-	if st == nil {
-		return
+	if st := a.closeSyncUIDialog(); st != nil {
+		st.finishSyncClose()
 	}
-	st.finishSyncClose()
 }
 
 // syncNoteError is an operation that finished without an error but had nothing
