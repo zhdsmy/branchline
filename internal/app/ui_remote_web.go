@@ -99,11 +99,20 @@ func (a *app) remoteWebFrame(c *ui.Context) {
 	}
 	st.pendingURL = ""
 	gen := a.session.Generation()
+	// The browser answers later, after the user may have changed tabs: the
+	// failure belongs to the tab the page was opened from, and is dropped
+	// once that tab is closed.
+	origin := a.currentTab()
 	c.OpenURLThen(target, func(err error) {
-		if err != nil && !dropIfStale(a, gen) {
-			a.session.ClearActionErr()
-			syncStateFor(a).syncErr = git.RedactText(err.Error())
+		if err == nil {
+			return
 		}
+		a.inTab(origin, func() {
+			if !dropIfStale(a, gen) {
+				a.session.ClearActionErr()
+				syncStateFor(a).syncErr = git.RedactText(err.Error())
+			}
+		})
 	})
 }
 

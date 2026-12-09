@@ -20,7 +20,9 @@ var errPatchExportSuperseded = errors.New("patch export superseded")
 // patchExportUIState coordinates concurrent local writes of Save as Patch:
 // latest tracks the newest export sequence per cleaned destination path so a
 // superseded export never overwrites a newer one, and ioMu serializes the
-// background writes without ever blocking the UI thread.
+// background writes without ever blocking the UI thread. It is the window's:
+// the file on disk is one whichever tab an export starts in, so only the
+// export started last to a path counts.
 type patchExportUIState struct {
 	seqMu  sync.Mutex
 	latest map[string]uint64
@@ -28,7 +30,7 @@ type patchExportUIState struct {
 }
 
 func patchExportUI(a *app) *patchExportUIState {
-	return featureState(a, func() *patchExportUIState {
+	return appFeatureState(a, func() *patchExportUIState {
 		return &patchExportUIState{latest: map[string]uint64{}}
 	})
 }
@@ -157,9 +159,9 @@ func (a *app) copyPatchReader(read func(*git.Repo) (string, error)) {
 			a.toast = "Cannot copy patch: it is larger than 16 MiB"
 			return
 		}
-		clip := patchClipboardUI(a)
-		clip.write = patch
-		clip.writeReady = true
+		out := patchClipboardWrites(a)
+		out.write = patch
+		out.writeReady = true
 		a.toast = "Patch copied"
 	})
 }

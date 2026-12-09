@@ -275,7 +275,7 @@ func (a *app) openRemoteEdit(st *remoteEditState, key remoteEditKey, entry *remo
 	syncSt.syncWorkerStarted()
 	cacheDirFn := st.cacheDir
 	path := key.path
-	post := a.postInTab()
+	origin := a.currentTab()
 	a.spawn(func() {
 		defer syncSt.syncWorkerDone()
 		cacheDir, err := remoteEditCacheDir(cacheDirFn)
@@ -283,16 +283,22 @@ func (a *app) openRemoteEdit(st *remoteEditState, key remoteEditKey, entry *remo
 		if err == nil {
 			copy, err = repo.DownloadForEdit(context.Background(), path, cacheDir)
 		}
-		post(func() {
+		// The entry is the window's: it settles whether or not the tab the
+		// download started in is still open. Only the tab's own part — its
+		// error display, opening the copy — runs in that tab, and not at all
+		// once it closed; the copy stays for the repository's next opening.
+		a.post(func() {
 			entry.downloading = false
 			if err != nil {
-				if !dropIfStale(a, gen) {
-					a.session.ClearActionErr()
-					syncStateFor(a).syncErr = git.RedactText(err.Error())
-				}
 				if !entry.hasCopy {
 					delete(st.entries, key)
 				}
+				a.inTab(origin, func() {
+					if !dropIfStale(a, gen) {
+						a.session.ClearActionErr()
+						syncStateFor(a).syncErr = git.RedactText(err.Error())
+					}
+				})
 				return
 			}
 			entry.copy = copy
@@ -301,9 +307,11 @@ func (a *app) openRemoteEdit(st *remoteEditState, key remoteEditKey, entry *remo
 			// hash of what was downloaded, which DownloadForEdit verified
 			// against the server's metadata before writing the copy.
 			entry.downloadHash = copy.Meta.SHA256
-			if !dropIfStale(a, gen) {
-				a.openRemoteEditCopy(copy.Local)
-			}
+			a.inTab(origin, func() {
+				if !dropIfStale(a, gen) {
+					a.openRemoteEditCopy(copy.Local)
+				}
+			})
 		})
 	})
 }

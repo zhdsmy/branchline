@@ -24,30 +24,42 @@ import (
 // patches of 16 MiB; production never changes it.
 var patchFileSizeLimit = 16 << 20
 
-// patchClipboardUIState is the per-app clipboard queue of the patch actions:
-// the patch text a finished Copy as Patch read is still waiting to write,
-// and the request of an Apply Patch from Clipboard click the next frame
-// reads the clipboard for. Neither a menu's choice nor the completion of a
-// background read holds a *ui.Context, and mygo's clipboard answers only
-// with one, so both directions cross here: the writers record, the readers
-// consume, and patchApplyDialog — mounted on every frame of the main
-// window — moves the text with the frame's own context. The state survives
-// repository switches and dialog openings: the clipboard belongs to the
-// machine, not to a repository or a dialog.
+// patchClipboardUIState is the tab's clipboard request of the patch actions:
+// an Apply Patch from Clipboard click the next frame reads the clipboard for,
+// and the repository generation of the click. Neither a menu's choice nor
+// the completion of a background read holds a *ui.Context, and mygo's
+// clipboard answers only with one, so both directions cross through
+// patchApplyDialog — mounted on every frame of the main window — which
+// moves the text with the frame's own context. The read request belongs to
+// the tab it was clicked in; the text waiting to be written is the window's,
+// in patchClipboardWriteState.
 type patchClipboardUIState struct {
-	write       string
-	writeReady  bool
 	readIntent  bool
 	readRepoGen uint64
 }
 
-// patchClipboardUI returns the app's clipboard queue of the patch actions,
-// creating it on first use. Unlike the dialog state it never resets: a patch
-// read finishing around a repository switch is dropped by the read itself,
-// and one recorded before the switch is a text like any other the user
-// copies.
+// patchClipboardUI returns the tab's clipboard request of the patch actions,
+// creating it on first use.
 func patchClipboardUI(a *app) *patchClipboardUIState {
 	return featureState(a, func() *patchClipboardUIState { return &patchClipboardUIState{} })
+}
+
+// patchClipboardWriteState is the window's queue of the patch text a
+// finished Copy as Patch read is still waiting to write. It is one for the
+// whole window because the clipboard belongs to the machine, not to a tab:
+// a read finishing in a tab in the background writes on the next frame of
+// whichever tab is on screen. It never resets: a patch read finishing around
+// a repository switch is dropped by the read itself, and one recorded before
+// the switch is a text like any other the user copies.
+type patchClipboardWriteState struct {
+	write      string
+	writeReady bool
+}
+
+// patchClipboardWrites returns the window's patch clipboard write queue,
+// creating it on first use.
+func patchClipboardWrites(a *app) *patchClipboardWriteState {
+	return appFeatureState(a, func() *patchClipboardWriteState { return &patchClipboardWriteState{} })
 }
 
 // pickPatchFileFn shows the system open dialog of the Apply Patch menu item:
@@ -327,12 +339,12 @@ func patchCheckText(pred git.PatchPrediction) (string, patchCheckTone) {
 // the user with the outcome nowhere visible.
 func (a *app) patchApplyDialog(c *ui.Context) {
 	p := a.pal
-	clip := patchClipboardUI(a)
-	if clip.writeReady {
-		clip.writeReady = false
-		c.WriteClipboard(clip.write)
-		clip.write = ""
+	if out := patchClipboardWrites(a); out.writeReady {
+		out.writeReady = false
+		c.WriteClipboard(out.write)
+		out.write = ""
 	}
+	clip := patchClipboardUI(a)
 	if clip.readIntent {
 		clip.readIntent = false
 		if a.session.HasRepo() && a.session.Generation() == clip.readRepoGen {
