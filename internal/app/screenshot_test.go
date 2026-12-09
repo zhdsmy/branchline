@@ -1,13 +1,18 @@
 package app
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -38,7 +43,7 @@ const (
 	screenshotScale      = 2
 	screenshotChanTol    = 4
 	screenshotMaxRatio   = 0.0002
-	screenshotMaxSizeKiB = 13312
+	screenshotMaxSizeKiB = 10240
 
 	screenshotGoldenDir = "testdata/screenshots"
 	screenshotMetaFile  = "meta.json"
@@ -127,21 +132,21 @@ type screenshotState struct {
 
 func screenshotStates() []screenshotState {
 	return []screenshotState{
-		{name: "changes-diff", setup: setupScreenshotChangesDiff},
-		{name: "changes-tree", setup: setupScreenshotChangesTree},
-		{name: "diff-image", setup: setupScreenshotDiffImage},
-		{name: "history-detail", setup: setupScreenshotHistoryDetail},
-		{name: "history-tree", setup: setupScreenshotHistoryTree},
+		{name: "changes-diff", setup: setupScreenshotChangesDiff, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "changes-tree", setup: setupScreenshotChangesTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "diff-image", setup: setupScreenshotDiffImage, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-detail", setup: setupScreenshotHistoryDetail, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-tree", setup: setupScreenshotHistoryTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "refs-sidebar", setup: setupScreenshotRefsSidebar},
 		{name: "repo-switcher", setup: setupScreenshotRepoSwitcher},
-		{name: "add-ssh-modal", setup: setupScreenshotAddSSHModal},
-		{name: "sync-error-banner", setup: setupScreenshotSyncErrorBanner},
-		{name: "askpass-dialog", setup: setupScreenshotAskPassDialog},
+		{name: "add-ssh-modal", setup: setupScreenshotAddSSHModal, crop: screenshotCropDialog},
+		{name: "sync-error-banner", setup: setupScreenshotSyncErrorBanner, crop: screenshotCropRegion, region: image.Rect(232, 0, 1200, 800)},
+		{name: "askpass-dialog", setup: setupScreenshotAskPassDialog, crop: screenshotCropDialog},
 		{name: "empty-repo-unborn", setup: setupScreenshotEmptyRepoUnborn},
 		{name: "no-repo-welcome", setup: setupScreenshotNoRepoWelcome},
-		{name: "delete-branch-modal", setup: setupScreenshotDeleteBranchModal},
-		{name: "history-compare", setup: setupScreenshotHistoryCompare},
-		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree},
+		{name: "delete-branch-modal", setup: setupScreenshotDeleteBranchModal, crop: screenshotCropDialog},
+		{name: "history-compare", setup: setupScreenshotHistoryCompare, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "history-compare-tree", setup: setupScreenshotHistoryCompareTree, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "clone-dialog", setup: setupScreenshotCloneDialog, crop: screenshotCropDialog},
 		{name: "ssh-folder-browser", setup: setupScreenshotSSHFolderBrowser, crop: screenshotCropDialog},
 		{name: "scan-repositories", setup: setupScreenshotScanRepositories, crop: screenshotCropDialog},
@@ -155,8 +160,8 @@ func screenshotStates() []screenshotState {
 		{name: "checkout-blocked-dialog", setup: setupScreenshotCheckoutBlockedDialog, crop: screenshotCropDialog},
 		{name: "apply-patch", setup: setupScreenshotApplyPatchDialog, crop: screenshotCropDialog},
 		{name: "activity-window", setup: setupScreenshotActivityWindow, windowView: func(a *app) func(*ui.Context) { return a.activityView }, windowWidth: 720, windowHeight: 440},
-		{name: "conflict-list", setup: setupScreenshotConflictList},
-		{name: "merge-hunks-editor", setup: setupScreenshotMergeHunksEditor},
+		{name: "conflict-list", setup: setupScreenshotConflictList, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
+		{name: "merge-hunks-editor", setup: setupScreenshotMergeHunksEditor, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "settings-general", setup: setupScreenshotSettingsGeneral, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-diff", setup: setupScreenshotSettingsDiff, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
 		{name: "settings-commit", setup: setupScreenshotSettingsCommit, windowView: func(a *app) func(*ui.Context) { return a.settingsView }, windowWidth: 560, windowHeight: 420},
@@ -166,7 +171,7 @@ func screenshotStates() []screenshotState {
 		{name: "fetch-dialog", setup: setupScreenshotFetchDialog, crop: screenshotCropDialog},
 		{name: "pull-dialog", setup: setupScreenshotPullDialog, crop: screenshotCropDialog},
 		{name: "push-dialog", setup: setupScreenshotPushDialog, crop: screenshotCropDialog},
-		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner},
+		{name: "git-version-banner", setup: setupScreenshotGitVersionBanner, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 800)},
 		{name: "new-repo-dialog", setup: setupScreenshotBatchNewRepoDialog, crop: screenshotCropDialog},
 		{name: "diff-hunk-bar", setup: setupScreenshotBatchDiffHunkBar, crop: screenshotCropRegion, region: image.Rect(605, 130, 1200, 436)},
 		{name: "history-filter", setup: setupScreenshotBatchHistoryFilter, crop: screenshotCropRegion, region: image.Rect(232, 45, 1200, 250)},
@@ -547,13 +552,67 @@ func writePNG(path string, img *image.RGBA) error {
 	if err != nil {
 		return err
 	}
-	enc := png.Encoder{CompressionLevel: png.BestCompression}
-	encodeErr := enc.Encode(f, img)
+	var encodeErr error
+	if img.Opaque() {
+		encodeErr = encodeFilterNonePNG(f, img)
+	} else {
+		enc := png.Encoder{CompressionLevel: png.BestCompression}
+		encodeErr = enc.Encode(f, img)
+	}
 	closeErr := f.Close()
 	if encodeErr != nil {
 		return encodeErr
 	}
 	return closeErr
+}
+
+// encodeFilterNonePNG writes an opaque image as an 8-bit RGB PNG whose rows
+// all use filter type 0 (None), deflated at zlib.BestCompression. image/png
+// picks a filter per row adaptively, and on UI captures — large flat areas
+// and antialiased glyphs — that leaves zlib fewer long repeats: fixed None
+// rows are lossless and about a sixth smaller for these baselines. readPNG
+// decodes the result back to the same pixels, so comparisons are unchanged.
+func encodeFilterNonePNG(w io.Writer, img *image.RGBA) error {
+	b := img.Bounds()
+	width, height := b.Dx(), b.Dy()
+	var idat bytes.Buffer
+	zw, err := zlib.NewWriterLevel(&idat, zlib.BestCompression)
+	if err != nil {
+		return err
+	}
+	row := make([]byte, 1+3*width) // row[0] is the filter byte, always 0
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		px := img.Pix[img.PixOffset(b.Min.X, y):]
+		for x := 0; x < width; x++ {
+			copy(row[1+3*x:4+3*x], px[4*x:4*x+3])
+		}
+		if _, err := zw.Write(row); err != nil {
+			return err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	ihdr := make([]byte, 13)
+	binary.BigEndian.PutUint32(ihdr[0:4], uint32(width))
+	binary.BigEndian.PutUint32(ihdr[4:8], uint32(height))
+	ihdr[8], ihdr[9] = 8, 2 // bit depth 8, color type 2 (RGB); no interlace
+	var out bytes.Buffer
+	out.WriteString("\x89PNG\r\n\x1a\n")
+	for _, c := range []struct {
+		typ  string
+		data []byte
+	}{{"IHDR", ihdr}, {"IDAT", idat.Bytes()}, {"IEND", nil}} {
+		var word [4]byte
+		binary.BigEndian.PutUint32(word[:], uint32(len(c.data)))
+		out.Write(word[:])
+		out.WriteString(c.typ)
+		out.Write(c.data)
+		binary.BigEndian.PutUint32(word[:], crc32.Update(crc32.ChecksumIEEE([]byte(c.typ)), crc32.IEEETable, c.data))
+		out.Write(word[:])
+	}
+	_, err = w.Write(out.Bytes())
+	return err
 }
 
 func copyImage(src *image.RGBA) *image.RGBA {
