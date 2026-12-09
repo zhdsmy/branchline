@@ -69,16 +69,6 @@ func branchTrackFixture(t *testing.T, name string) (*gitRepoFixture, string) {
 	return repo, bareDir
 }
 
-// accessByName returns the first accessibility node with exactly this name.
-func accessByName(tt *ui.Tester, name string) (ui.AccessInfo, bool) {
-	for _, a := range tt.AccessAll() {
-		if a.Name == name {
-			return a, true
-		}
-	}
-	return ui.AccessInfo{}, false
-}
-
 // goneLabelOf is the icon label of the fixture's branch when its upstream
 // was deleted.
 func goneLabelOf(branch string) string {
@@ -99,7 +89,7 @@ func wantBranchTrackRow(t *testing.T, h *testHarness, branch, countLabel, goneLa
 		t.Fatalf("row label = %q, want exactly the branch name %q", row.Name, branch)
 	}
 	if countLabel != "" {
-		info, ok := accessByName(h.ui, countLabel)
+		info, ok := accessNamed(h.ui, countLabel)
 		if !ok {
 			t.Fatalf("count element %q missing for %q; texts=%q", countLabel, branch, h.ui.Texts())
 		}
@@ -115,7 +105,7 @@ func wantBranchTrackRow(t *testing.T, h *testHarness, branch, countLabel, goneLa
 		}
 	}
 	if goneLabel != "" {
-		if _, ok := accessByName(h.ui, goneLabel); !ok {
+		if _, ok := accessNamed(h.ui, goneLabel); !ok {
 			t.Fatalf("gone-upstream marker %q missing for %q; texts=%q", goneLabel, branch, h.ui.Texts())
 		}
 	} else if countAccessNamed(h.ui, goneLabelOf(branch)) > 0 {
@@ -300,7 +290,7 @@ func TestBranchTrackSidebarTooltips(t *testing.T) {
 
 	hover := func(name string) {
 		t.Helper()
-		info, ok := accessByName(h.ui, name)
+		info, ok := accessNamed(h.ui, name)
 		if !ok {
 			t.Fatalf("%q missing; texts=%q", name, h.ui.Texts())
 		}
@@ -333,7 +323,7 @@ func TestBranchTrackSidebarTooltips(t *testing.T) {
 
 	// The AX description of the count element is its tooltip text: the
 	// upstream's name with the ahead count first.
-	info, ok := accessByName(h.ui, "origin/div1: 1 ahead, 1 behind")
+	info, ok := accessNamed(h.ui, "origin/div1: 1 ahead, 1 behind")
 	if !ok {
 		t.Fatalf("div1 count element missing; texts=%q", h.ui.Texts())
 	}
@@ -344,7 +334,7 @@ func TestBranchTrackSidebarTooltips(t *testing.T) {
 	wantTooltip("origin/div1: 1 ahead, 1 behind")
 
 	// The gone icon: the label and the description both say what happened.
-	gone, ok := accessByName(h.ui, "Upstream origin/gone1 is gone")
+	gone, ok := accessNamed(h.ui, "Upstream origin/gone1 is gone")
 	if !ok {
 		t.Fatalf("gone icon missing; texts=%q", h.ui.Texts())
 	}

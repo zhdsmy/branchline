@@ -11,19 +11,6 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// accessAllHasExact reports whether the last frame's accessibility tree
-// holds a node whose name is exactly s. Unlike Texts, the tree of a frame
-// with an open modal is cut to the modal and what sits on top of it, so a
-// field label of a dialog cannot be confused with a text of the page.
-func accessAllHasExact(tt *ui.Tester, s string) bool {
-	for _, a := range tt.AccessAll() {
-		if a.Name == s {
-			return true
-		}
-	}
-	return false
-}
-
 // clickClipboardPatchMenu chooses Apply Patch from Clipboard from the menu
 // bar, then drains the clipboard read of the next frame and the first
 // prediction of the dialog it opens.
@@ -170,10 +157,10 @@ func TestClipboardPatchDialogSourceAndParity(t *testing.T) {
 	// From the file: the file name under File:, and the prediction line.
 	stubPatchPicker(t, func() (string, error) { return patchPath, nil })
 	clickApplyPatchMenu(t, h, rig)
-	if !accessAllHasExact(h.ui, "File:") {
+	if countAccessNamed(h.ui, "File:") == 0 {
 		t.Fatalf("the file flow does not show the File: label; texts=%q", h.ui.Texts())
 	}
-	if accessAllHasExact(h.ui, "Source:") {
+	if countAccessNamed(h.ui, "Source:") > 0 {
 		t.Fatal("the file flow shows the Source: label, which only the clipboard flow uses")
 	}
 	fileCheckLine := patchApplyUI(h.app).checkLine
@@ -192,10 +179,10 @@ func TestClipboardPatchDialogSourceAndParity(t *testing.T) {
 	// under Source:, and the File: label gone.
 	h.ui.SetClipboard(patch)
 	clickClipboardPatchMenu(t, h, rig)
-	if !accessAllHasExact(h.ui, "Source:") {
+	if countAccessNamed(h.ui, "Source:") == 0 {
 		t.Fatalf("the clipboard flow does not show the Source: label; texts=%q", h.ui.Texts())
 	}
-	if accessAllHasExact(h.ui, "File:") {
+	if countAccessNamed(h.ui, "File:") > 0 {
 		t.Fatal("the clipboard flow shows the File: label, which only the file flow uses")
 	}
 	if !h.ui.HasText("Clipboard") {
@@ -395,7 +382,7 @@ func TestClipboardPatchGatedByDialogAndQuickLaunch(t *testing.T) {
 	if !patchDialogOpen(h) {
 		t.Fatalf("Quick Launch did not open Apply Patch from Clipboard; texts=%q", h.ui.Texts())
 	}
-	if !accessAllHasExact(h.ui, "Source:") || !h.ui.HasText("Clipboard") {
+	if countAccessNamed(h.ui, "Source:") == 0 || !h.ui.HasText("Clipboard") {
 		t.Fatalf("Quick Launch dialog missing Source: Clipboard; texts=%q", h.ui.Texts())
 	}
 	escapeCloses(t, h, func() bool { return !patchApplyUI(h.app).open })
@@ -464,7 +451,7 @@ func TestClipboardPatchNonPatchShowsGitError(t *testing.T) {
 
 	h.ui.SetClipboard("this is definitely not a unified diff\n")
 	clickClipboardPatchMenu(t, h, rig)
-	if !accessAllHasExact(h.ui, "Source:") || !h.ui.HasText("Clipboard") {
+	if countAccessNamed(h.ui, "Source:") == 0 || !h.ui.HasText("Clipboard") {
 		t.Fatalf("garbage clipboard dialog missing Source: Clipboard; texts=%q", h.ui.Texts())
 	}
 	if !h.ui.HasText("Cannot apply:") {

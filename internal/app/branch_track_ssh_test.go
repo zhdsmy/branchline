@@ -53,7 +53,7 @@ func TestBranchTrackSidebarLoopbackSSH(t *testing.T) {
 	if countAccessNamed(h.ui, "Upstream origin/gone1 is gone") == 0 {
 		t.Fatalf("SSH gone-upstream marker missing; texts=%q", h.ui.Texts())
 	}
-	row, ok := accessByName(h.ui, "behind1")
+	row, ok := accessNamed(h.ui, "behind1")
 	if !ok || row.Name != "behind1" {
 		t.Fatalf("SSH behind1 row label = %+v found=%v, want exactly behind1", row, ok)
 	}

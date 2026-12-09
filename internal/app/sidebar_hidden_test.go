@@ -48,7 +48,7 @@ func TestSidebarHideBranchRemovesRow(t *testing.T) {
 	if sidebarBranchRowVisible(h, "beta") {
 		t.Fatal("beta row still in the sidebar after Hide")
 	}
-	if _, ok := accessByName(h.ui, "beta"); ok {
+	if _, ok := accessNamed(h.ui, "beta"); ok {
 		t.Fatal("beta still in the accessibility tree after Hide")
 	}
 	wantPinnedHiddenSettings(t, h, nil, []string{"refs/heads/beta"})
@@ -262,7 +262,7 @@ func TestSidebarHiddenExcludedFromFilter(t *testing.T) {
 	if sidebarBranchRowVisible(h, "beta") {
 		t.Fatal("hidden beta matched the filter")
 	}
-	if _, ok := accessByName(h.ui, "beta"); ok {
+	if _, ok := accessNamed(h.ui, "beta"); ok {
 		t.Fatal("hidden beta in the accessibility tree under the filter")
 	}
 

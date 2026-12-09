@@ -87,7 +87,7 @@ func TestSidebarPinBranchMovesToSectionFront(t *testing.T) {
 		t.Fatalf("Pinned markers after pinning zeta = %d, want exactly 1", got)
 	}
 	// The row's own accessible label is unchanged: the marker is its own node.
-	row, ok := accessByName(h.ui, "zeta")
+	row, ok := accessNamed(h.ui, "zeta")
 	if !ok || row.Role != ui.RoleListItem {
 		t.Fatalf("zeta row after pinning = %+v found=%v, want the list item itself", row, ok)
 	}
