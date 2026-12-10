@@ -1,5 +1,6 @@
 // Package store keeps the repositories the app knows, local and on servers
-// reached over SSH, in a JSON file.
+// reached over SSH, in a JSON file. It also resolves the user data directory
+// the file lives in, honoring the BRANCHLINE_DATA_DIR override.
 package store
 
 import (

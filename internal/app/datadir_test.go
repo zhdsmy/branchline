@@ -45,253 +45,6 @@ func assertEmptyDir(t *testing.T, dir string) {
 	}
 }
 
-// makeReadOnlyDir chmods dir to 0o500 for the duration of the test and restores
-// 0o700 in cleanup. It skips only when running as root (euid 0), because root
-// bypasses POSIX directory permission bits.
-func makeReadOnlyDir(t *testing.T, dir string) {
-	t.Helper()
-	if os.Geteuid() == 0 {
-		t.Skip("running as root bypasses 0o500 directory permissions")
-	}
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatalf("chmod %s read-only: %v", dir, err)
-	}
-	t.Cleanup(func() {
-		if err := os.Chmod(dir, 0o700); err != nil {
-			t.Errorf("restore %s permissions: %v", dir, err)
-		}
-	})
-}
-
-// TestDataDirResolve checks resolveUserDataDir and prepareDataDirOverride for
-// the full input matrix: unset, valid existing, valid auto-created, empty or
-// whitespace, relative paths, paths that cannot be created, and directories
-// that exist but are not writable. Invalid inputs must return a descriptive
-// error without ever calling the default directory resolver, and valid inputs
-// must leave no probe files behind.
-func TestDataDirResolve(t *testing.T) {
-	fakeProd := filepath.Join(t.TempDir(), "prod")
-
-	t.Run("unset uses default directory unchanged", func(t *testing.T) {
-		defaultDir, called := spyDefaultDir(fakeProd)
-		dir, overridden, err := resolveUserDataDir(unsetLookupEnv, defaultDir)
-		if err != nil {
-			t.Fatalf("err = %v, want nil", err)
-		}
-		if overridden {
-			t.Fatal("overridden = true, want false")
-		}
-		if !*called {
-			t.Fatal("defaultDir was not called for unset BRANCHLINE_DATA_DIR")
-		}
-		if dir != fakeProd {
-			t.Fatalf("dir = %q, want %q", dir, fakeProd)
-		}
-	})
-
-	t.Run("default error is propagated when unset", func(t *testing.T) {
-		want := errors.New("no default directory")
-		_, overridden, err := resolveUserDataDir(unsetLookupEnv, func() (string, error) {
-			return "", want
-		})
-		if !errors.Is(err, want) {
-			t.Fatalf("err = %v, want %v", err, want)
-		}
-		if overridden {
-			t.Fatal("overridden = true, want false")
-		}
-	})
-
-	validCases := []struct {
-		name  string
-		setup func(t *testing.T) (raw, wantDir string)
-	}{
-		{
-			name: "existing directory",
-			setup: func(t *testing.T) (string, string) {
-				dir := filepath.Join(t.TempDir(), "appdata")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatalf("mkdir: %v", err)
-				}
-				return dir, dir
-			},
-		},
-		{
-			name: "nested path is auto created",
-			setup: func(t *testing.T) (string, string) {
-				dir := filepath.Join(t.TempDir(), "nested", "a", "b")
-				return dir, dir
-			},
-		},
-		{
-			name: "surrounding whitespace and unclean segments are normalized",
-			setup: func(t *testing.T) (string, string) {
-				dir := filepath.Join(t.TempDir(), "trimmed")
-				return "  " + dir + string(filepath.Separator) + "." + string(filepath.Separator) + "  ", dir
-			},
-		},
-	}
-	for _, tc := range validCases {
-		t.Run("valid/"+tc.name, func(t *testing.T) {
-			raw, wantDir := tc.setup(t)
-			defaultDir, called := spyDefaultDir(fakeProd)
-			dir, overridden, err := resolveUserDataDir(fixedLookupEnv(raw), defaultDir)
-			if err != nil {
-				t.Fatalf("err = %v, want nil", err)
-			}
-			if !overridden {
-				t.Fatal("overridden = false, want true")
-			}
-			if dir != wantDir {
-				t.Fatalf("dir = %q, want %q", dir, wantDir)
-			}
-			if *called {
-				t.Fatal("defaultDir must not be called when BRANCHLINE_DATA_DIR is valid")
-			}
-			info, statErr := os.Stat(wantDir)
-			if statErr != nil || !info.IsDir() {
-				t.Fatalf("target directory missing or not a dir: stat err = %v", statErr)
-			}
-			// No temporary write-probe file may remain behind.
-			assertEmptyDir(t, wantDir)
-		})
-	}
-
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	invalidCases := []struct {
-		name    string
-		setup   func(t *testing.T) string
-		wantErr string
-		stray   string
-	}{
-		{
-			name:    "empty string",
-			setup:   func(*testing.T) string { return "" },
-			wantErr: "empty",
-		},
-		{
-			name:    "whitespace only",
-			setup:   func(*testing.T) string { return "   \t\n" },
-			wantErr: "empty",
-		},
-		{
-			name:    "relative bare path",
-			setup:   func(*testing.T) string { return "fp154rel/data" },
-			wantErr: "absolute",
-			stray:   filepath.Join(cwd, "fp154rel"),
-		},
-		{
-			name:    "relative dot path",
-			setup:   func(*testing.T) string { return "./fp154smoke" },
-			wantErr: "absolute",
-			stray:   filepath.Join(cwd, "fp154smoke"),
-		},
-		{
-			name:    "relative parent path",
-			setup:   func(*testing.T) string { return "../fp154smoke" },
-			wantErr: "absolute",
-			stray:   filepath.Join(filepath.Dir(cwd), "fp154smoke"),
-		},
-		{
-			name:    "tilde path",
-			setup:   func(*testing.T) string { return "~/fp154smoke" },
-			wantErr: "absolute",
-		},
-		{
-			name: "parent segment is a regular file",
-			setup: func(t *testing.T) string {
-				blocker := filepath.Join(t.TempDir(), "file-blocker")
-				if err := os.WriteFile(blocker, []byte("not a directory"), 0o644); err != nil {
-					t.Fatalf("write blocker: %v", err)
-				}
-				return filepath.Join(blocker, "sub")
-			},
-			wantErr: "cannot create",
-		},
-		{
-			name: "target itself is a regular file",
-			setup: func(t *testing.T) string {
-				target := filepath.Join(t.TempDir(), "regular-file")
-				if err := os.WriteFile(target, []byte("not a directory"), 0o644); err != nil {
-					t.Fatalf("write target: %v", err)
-				}
-				return target
-			},
-			wantErr: "cannot create",
-		},
-		{
-			name: "cannot create below read-only parent",
-			setup: func(t *testing.T) string {
-				parent := filepath.Join(t.TempDir(), "readonly-parent")
-				if err := os.MkdirAll(parent, 0o755); err != nil {
-					t.Fatalf("mkdir parent: %v", err)
-				}
-				makeReadOnlyDir(t, parent)
-				return filepath.Join(parent, "child")
-			},
-			wantErr: "cannot create",
-		},
-		{
-			name: "existing directory is not writable",
-			setup: func(t *testing.T) string {
-				dir := filepath.Join(t.TempDir(), "sealed")
-				if err := os.MkdirAll(dir, 0o755); err != nil {
-					t.Fatalf("mkdir: %v", err)
-				}
-				makeReadOnlyDir(t, dir)
-				return dir
-			},
-			wantErr: "not writable",
-		},
-	}
-	for _, tc := range invalidCases {
-		t.Run("invalid/"+tc.name, func(t *testing.T) {
-			value := tc.setup(t)
-			defaultDir, called := spyDefaultDir(fakeProd)
-			dir, overridden, err := resolveUserDataDir(fixedLookupEnv(value), defaultDir)
-			if err == nil {
-				t.Fatalf("value %q: err = nil, want error", value)
-			}
-			if !strings.Contains(err.Error(), envDataDir) {
-				t.Fatalf("value %q: error %q does not name %s", value, err, envDataDir)
-			}
-			if !strings.Contains(err.Error(), tc.wantErr) {
-				t.Fatalf("value %q: error %q does not mention %q", value, err, tc.wantErr)
-			}
-			if dir != "" || overridden {
-				t.Fatalf("value %q: got (%q, %v), want (\"\", false)", value, dir, overridden)
-			}
-			if *called {
-				t.Fatalf("value %q: defaultDir must not be called for invalid input", value)
-			}
-			if tc.stray != "" {
-				if _, statErr := os.Stat(tc.stray); !errors.Is(statErr, os.ErrNotExist) {
-					t.Fatalf("relative input %q created stray path %s", value, tc.stray)
-				}
-			}
-		})
-	}
-
-	// prepareDataDirOverride shares the validation core; spot-check its contract
-	// directly for unset, valid, and invalid values.
-	t.Run("prepareDataDirOverride contract", func(t *testing.T) {
-		if dir, overridden, err := prepareDataDirOverride(unsetLookupEnv); dir != "" || overridden || err != nil {
-			t.Fatalf("unset: got (%q, %v, %v), want (\"\", false, nil)", dir, overridden, err)
-		}
-		valid := t.TempDir()
-		dir, overridden, err := prepareDataDirOverride(fixedLookupEnv(valid))
-		if err != nil || !overridden || dir != valid {
-			t.Fatalf("valid: got (%q, %v, %v), want (%q, true, nil)", dir, overridden, err, valid)
-		}
-		if _, overridden, err := prepareDataDirOverride(fixedLookupEnv("")); err == nil || overridden {
-			t.Fatalf("empty: got overridden %v err %v, want error and false", overridden, err)
-		}
-	})
-}
-
 // TestDataDirIsolatesStoreFromDefaultDir proves end to end that with
 // BRANCHLINE_DATA_DIR set, repositories added through the app persist into
 // repositories.json inside the override directory while the fake production
@@ -314,12 +67,12 @@ func TestDataDirIsolatesStoreFromDefaultDir(t *testing.T) {
 
 	t.Run("override persists into isolated directory only", func(t *testing.T) {
 		fakeProdDir, overrideDir := setup(t)
-		t.Setenv(envDataDir, overrideDir)
+		t.Setenv(store.EnvDataDir, overrideDir)
 
 		defaultDir, called := spyDefaultDir(fakeProdDir)
-		s, err := openUserStoreWith(os.LookupEnv, defaultDir)
+		s, err := store.OpenUser(os.LookupEnv, defaultDir)
 		if err != nil {
-			t.Fatalf("openUserStoreWith: %v", err)
+			t.Fatalf("store.OpenUser: %v", err)
 		}
 		if *called {
 			t.Fatal("default directory resolver must not be called when BRANCHLINE_DATA_DIR is set")
@@ -362,18 +115,18 @@ func TestDataDirIsolatesStoreFromDefaultDir(t *testing.T) {
 
 	t.Run("invalid override errors without touching default dir", func(t *testing.T) {
 		fakeProdDir, _ := setup(t)
-		t.Setenv(envDataDir, "relative/bad")
+		t.Setenv(store.EnvDataDir, "relative/bad")
 
 		defaultDir, called := spyDefaultDir(fakeProdDir)
-		s, err := openUserStoreWith(os.LookupEnv, defaultDir)
+		s, err := store.OpenUser(os.LookupEnv, defaultDir)
 		if err == nil {
 			t.Fatal("err = nil, want error for a relative override path")
 		}
 		if s != nil {
 			t.Fatalf("store = %v, want nil on error", s)
 		}
-		if !strings.Contains(err.Error(), envDataDir) {
-			t.Fatalf("error %q does not name %s", err, envDataDir)
+		if !strings.Contains(err.Error(), store.EnvDataDir) {
+			t.Fatalf("error %q does not name %s", err, store.EnvDataDir)
 		}
 		if *called {
 			t.Fatal("default directory resolver must not be called for invalid override")
@@ -384,9 +137,9 @@ func TestDataDirIsolatesStoreFromDefaultDir(t *testing.T) {
 	t.Run("unset falls back to default directory", func(t *testing.T) {
 		fakeProdDir, overrideDir := setup(t)
 		defaultDir, called := spyDefaultDir(fakeProdDir)
-		s, err := openUserStoreWith(unsetLookupEnv, defaultDir)
+		s, err := store.OpenUser(unsetLookupEnv, defaultDir)
 		if err != nil {
-			t.Fatalf("openUserStoreWith: %v", err)
+			t.Fatalf("store.OpenUser: %v", err)
 		}
 		if !*called {
 			t.Fatal("default directory resolver was not called for unset BRANCHLINE_DATA_DIR")
@@ -474,7 +227,7 @@ func TestDataDirConfigureMyGoPath(t *testing.T) {
 
 	t.Run("valid applies override through mygo.App.SetPath", func(t *testing.T) {
 		overrideDir := filepath.Join(t.TempDir(), "smoke", "appdata")
-		t.Setenv(envDataDir, overrideDir)
+		t.Setenv(store.EnvDataDir, overrideDir)
 		// Pre-populate all three overrides with a temporary sentinel before
 		// calling configureDataDir so a regression that fails to set one of
 		// them fails the assertion below without falling back to mygo's real
@@ -513,7 +266,7 @@ func TestDataDirConfigureMyGoPath(t *testing.T) {
 
 	t.Run("nil lookupEnv falls back to the process environment", func(t *testing.T) {
 		overrideDir := filepath.Join(t.TempDir(), "appdata")
-		t.Setenv(envDataDir, overrideDir)
+		t.Setenv(store.EnvDataDir, overrideDir)
 		type call struct {
 			name mygo.PathName
 			path string
@@ -539,21 +292,4 @@ func TestDataDirConfigureMyGoPath(t *testing.T) {
 			}
 		}
 	})
-}
-
-// TestDataDirSingleInstanceError checks that the single-instance conflict
-// error names the configured data directory and tells the user to quit the
-// running Branchline instance first.
-func TestDataDirSingleInstanceError(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "appdata")
-	err := errDataDirSingleInstance(dir)
-	if err == nil {
-		t.Fatal("err = nil, want error")
-	}
-	msg := err.Error()
-	for _, want := range []string{dir, "Branchline", "quit", envDataDir} {
-		if !strings.Contains(msg, want) {
-			t.Fatalf("error %q does not contain %q", msg, want)
-		}
-	}
 }

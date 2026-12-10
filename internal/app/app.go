@@ -415,7 +415,7 @@ func (a *app) showMainWindow() {
 // message the user must see when the file was corrupt: where its backup
 // is, or that the changes of this run will not be saved.
 func openUserStore() (s *store.Store, notice string) {
-	s, notice, _ = openUserStoreNotice(os.LookupEnv, func() (string, error) {
+	s, notice, _ = store.OpenUserNotice(os.LookupEnv, func() (string, error) {
 		return mygo.App.Path(mygo.PathUserData)
 	})
 	return s, notice
@@ -429,7 +429,7 @@ func Run() error {
 	}
 	if !mygo.App.RequestSingleInstanceLock() {
 		if dataDirOverridden {
-			return errDataDirSingleInstance(dataDir)
+			return store.DataDirSingleInstanceError(dataDir)
 		}
 		return nil
 	}
