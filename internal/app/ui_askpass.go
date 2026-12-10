@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // passDialog is the askpass modal queue for git and ssh questions. Commands
@@ -27,7 +28,7 @@ type passDialog struct {
 	// owner is the session of the tab the dialog belongs to, set once when
 	// the tab's sync state is made: a question of a tab not on screen waits
 	// in its queue, and the tab on screen learns about it from a toast.
-	owner *repoSession
+	owner *session.Session
 
 	current *passRequest // UI thread; guarded by mu only inside cancelAll
 	open    bool         // UI thread
@@ -104,7 +105,7 @@ func (d *passDialog) wait(a *app, prompt string) (string, bool) {
 // question arrived in a tab other than the one on screen. It runs on the UI
 // thread outside any tab swap, so the active tab is the one on screen. A
 // question of the tab on screen, or of a tab already closed, needs no word.
-func (a *app) noteHiddenQuestion(owner *repoSession) {
+func (a *app) noteHiddenQuestion(owner *session.Session) {
 	if owner == nil || a.tabs[a.activeTab].session == owner {
 		return
 	}

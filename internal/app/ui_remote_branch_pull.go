@@ -167,7 +167,7 @@ func (a *app) submitRemoteBranchPull() {
 	syncSt.syncErr = ""
 	a.session.ClearActionErr()
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Pulling", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := remoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)

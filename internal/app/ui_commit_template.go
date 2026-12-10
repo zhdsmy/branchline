@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // commitBoxDefaults is what one background read learns about the open
@@ -63,7 +64,7 @@ func (a *app) readCommitBoxDefaults() {
 	st := featureState(a, func() *commitBoxRecentsState { return &commitBoxRecentsState{} })
 	st.reading = true
 	fallbackHead := a.session.Snapshot().Status.Head
-	if !sessionRead(a.session, "commit-box-defaults", func(repo *git.Repo) (commitBoxDefaults, error) {
+	if !session.Read(a.session, "commit-box-defaults", func(repo *git.Repo) (commitBoxDefaults, error) {
 		var out commitBoxDefaults
 		box := repo.CommitBoxConfig()
 		out.template, out.templateErr = box.Template, box.TemplateErr
@@ -99,7 +100,7 @@ func (a *app) readCommitBoxDefaults() {
 		st.answered = true
 		issueLinksUI(a).setRules(d.cloneRules, d.sharedRules)
 		if d.templateErr != nil {
-			s.templateErr = redactSessionError(d.templateErr).Error()
+			s.templateErr = session.RedactError(d.templateErr).Error()
 		} else {
 			s.templateErr = ""
 		}

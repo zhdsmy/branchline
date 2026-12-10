@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // laneColors color the lanes of the commit graph, one set per theme
@@ -74,7 +75,7 @@ const (
 )
 
 // historyState holds the History page state on app. All fields are
-// owned by the UI thread; background reads publish through sessionRead with
+// owned by the UI thread; background reads publish through session.Read with
 // the fixed scopes "history-detail", "history-compare",
 // "history-compare-local" and "history-diff".
 type historyState struct {
@@ -172,7 +173,7 @@ type historyState struct {
 
 	// filesView is the state of the file list header's Changes/All Files
 	// choice and of the whole-repository tree and file content the All
-	// Files view shows. Its reads publish through sessionRead with the
+	// Files view shows. Its reads publish through session.Read with the
 	// fixed scopes "history-files-tree" and "history-file-content".
 	filesView historyFilesView
 
@@ -237,9 +238,9 @@ func (a *app) historyPage(c *ui.Context) {
 	// Repository switches reset every selection and read of the previous
 	// repository, before any state of it can be read below.
 	if gen := a.session.Generation(); hv.repoGen != gen {
-		a.session.cancelRead("history-detail")
-		a.session.cancelRead(historyFilesTreeScope)
-		a.session.cancelRead(historyFilesContentScope)
+		a.session.CancelRead("history-detail")
+		a.session.CancelRead(historyFilesTreeScope)
+		a.session.CancelRead(historyFilesContentScope)
 		hv.diff.Clear(a.session, "history-diff")
 		hv.resetForRepo(gen)
 		if a.store != nil {
@@ -635,7 +636,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 
 // historyLoadMoreRow renders the bottom-of-list pagination control. It is
 // disabled while a snapshot read or a write is in flight, so repeated clicks
-// cannot accumulate logLimit while busy.
+// cannot accumulate LogLimit while busy.
 func (a *app) historyLoadMoreRow(c *ui.Context, p palette) {
 	busy := a.session.Loading() || a.session.Busy()
 	ui.Row(c.Key("load-more-row")).FillWidth().Padding(6, 14).AlignItems(ui.Center).Children(func() {
@@ -715,13 +716,13 @@ func (a *app) selectHistoryEntry(cm git.Commit, key, stashUntracked string) {
 
 // startHistoryDetailLoad begins the asynchronous read of the commit's detail
 // and changed-file list under the fixed "history-detail" scope. Results of
-// superseded reads are discarded by sessionRead itself; done additionally
+// superseded reads are discarded by session.Read itself; done additionally
 // checks the selection still points at the same commit before applying.
 func (a *app) startHistoryDetailLoad(cm git.Commit) {
 	hv := &a.historyView
 	hash := cm.Hash
 	untrackedHash := hv.stashUntracked
-	sessionRead(a.session, "history-detail", func(repo *git.Repo) (historyDetailResult, error) {
+	session.Read(a.session, "history-detail", func(repo *git.Repo) (historyDetailResult, error) {
 		d, err := repo.Detail(cm.Hash)
 		if err != nil {
 			return historyDetailResult{}, err

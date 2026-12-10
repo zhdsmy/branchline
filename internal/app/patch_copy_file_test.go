@@ -205,7 +205,7 @@ func TestPatchCopyFileRowDisabledWhileBusyAndUnloaded(t *testing.T) {
 	}
 
 	// Before the first snapshot is marked loaded the file row's item is disabled too.
-	h.app.session.loaded = false
+	h.app.session.SetLoadedForTest(false)
 	h.ui.Frame()
 	if err := h.ui.RightClick(fileRowLabel("one.txt")); err != nil {
 		t.Fatalf("right-click %q while unloaded: %v", fileRowLabel("one.txt"), err)
@@ -214,7 +214,7 @@ func TestPatchCopyFileRowDisabledWhileBusyAndUnloaded(t *testing.T) {
 		t.Fatalf("choosing file row Copy as Patch while unloaded = %v, want a disabled error", err)
 	}
 	h.ui.CloseMenu()
-	h.app.session.loaded = true
+	h.app.session.SetLoadedForTest(true)
 	h.ui.Frame()
 	if got := h.ui.Clipboard(); got != "" {
 		t.Fatalf("disabled unloaded file-row copy wrote %d bytes to the clipboard, want none", len(got))

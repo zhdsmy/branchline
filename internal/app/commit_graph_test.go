@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -19,9 +20,9 @@ import (
 // restores it when the test ends.
 func lowerCommitGraphThreshold(t *testing.T, n int) {
 	t.Helper()
-	old := commitGraphMinCommits
-	commitGraphMinCommits = n
-	t.Cleanup(func() { commitGraphMinCommits = old })
+	old := session.CommitGraphMinCommits
+	session.CommitGraphMinCommits = n
+	t.Cleanup(func() { session.CommitGraphMinCommits = old })
 }
 
 // commitGraphFastImport adds n linear commits on main to the repository in
@@ -494,12 +495,12 @@ func TestSessionCommitGraphAutoRefreshNoLoop(t *testing.T) {
 	// Even if a watch hint arrives right after the commit-graph file lands,
 	// the poll compares status, refs and stashes — none changed — so no
 	// snapshot reload runs.
-	loadGenBefore := h.app.session.loadGen
+	loadGenBefore := h.app.session.LoadGeneration()
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
-	if h.app.session.loadGen != loadGenBefore {
-		t.Fatalf("loadGen advanced %d -> %d after commit-graph write with no working-tree change", loadGenBefore, h.app.session.loadGen)
+	if h.app.session.LoadGeneration() != loadGenBefore {
+		t.Fatalf("loadGen advanced %d -> %d after commit-graph write with no working-tree change", loadGenBefore, h.app.session.LoadGeneration())
 	}
 	if got := rec.countInvocations(isCommitGraphWrite); got != 1 {
 		t.Fatalf("commit-graph write ran %d times after unchanged poll, want 1", got)
@@ -514,7 +515,7 @@ func TestSessionCommitGraphAutoRefreshNoLoop(t *testing.T) {
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
-	if h.app.session.loadGen == loadGenBefore {
+	if h.app.session.LoadGeneration() == loadGenBefore {
 		t.Fatal("working-tree edit did not trigger a snapshot reload")
 	}
 	if got := rec.countInvocations(isCommitGraphWrite); got != 1 {

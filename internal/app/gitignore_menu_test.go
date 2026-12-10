@@ -286,8 +286,7 @@ func TestIgnoreMenuDisabledWhileBusy(t *testing.T) {
 	repo.WriteFile("b.txt", "two\n")
 	h.app.session.Reload()
 	h.drain()
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	if err := h.ui.RightClick("Unstaged b.txt"); err != nil {
 		t.Fatalf("right-click b.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
@@ -296,8 +295,7 @@ func TestIgnoreMenuDisabledWhileBusy(t *testing.T) {
 	}
 	h.ui.CloseMenu()
 	h.ui.Frame()
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	if got := string(repoFileBytes(t, repo, ".gitignore")); got != "/a.txt\n" {
 		t.Fatalf(".gitignore changed through the disabled submenu: %q", got)
 	}

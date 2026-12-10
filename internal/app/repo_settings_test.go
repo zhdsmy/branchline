@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -108,7 +109,7 @@ func openLoggedRepoSettingsHarness(t *testing.T, f *gitRepoFixture) (*testHarnes
 	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	h.openRepo(f.StoreRepo())
 	h.drain()

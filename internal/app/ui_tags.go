@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // tagsUIState is the sidebar Tags state of one repository tab, mounted
@@ -42,7 +43,7 @@ func (a *app) tagsUI() *tagsUIState {
 	st := featureState(a, func() *tagsUIState { return &tagsUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
 		if st.delChecking {
-			a.session.cancelRead("tags-delete-check")
+			a.session.CancelRead("tags-delete-check")
 		}
 		*st = tagsUIState{repoGen: gen}
 	}
@@ -402,7 +403,7 @@ func (a *app) submitNewTag() {
 	if name == "" || target == "" {
 		return
 	}
-	a.session.do("Create tag "+name, func(r *git.Repo) error {
+	a.session.Do("Create tag "+name, func(r *git.Repo) error {
 		return r.SafeCreateTag(name, target, message)
 	})
 }
@@ -418,7 +419,7 @@ func (a *app) openDeleteTagDialog(name string) {
 	st.delInfo = git.TagRefInfo{}
 	st.delErr = nil
 	target := name
-	sessionRead(a.session, "tags-delete-check", func(r *git.Repo) (git.TagRefInfo, error) {
+	session.Read(a.session, "tags-delete-check", func(r *git.Repo) (git.TagRefInfo, error) {
 		return r.TagRefInfo(target)
 	}, func(info git.TagRefInfo, err error) {
 		if !st.delOpen || st.delTarget != target {
@@ -484,7 +485,7 @@ func (a *app) deleteTagDialog(c *ui.Context) {
 func (a *app) closeDeleteTagDialog() {
 	st := a.tagsUI()
 	if st.delOpen || st.delChecking {
-		a.session.cancelRead("tags-delete-check")
+		a.session.CancelRead("tags-delete-check")
 	}
 	st.delOpen = false
 	st.delTarget = ""
@@ -506,7 +507,7 @@ func (a *app) submitDeleteTag() {
 	if target == "" || expectedRefOID == "" {
 		return
 	}
-	a.session.do("Delete tag "+target, func(r *git.Repo) error {
+	a.session.Do("Delete tag "+target, func(r *git.Repo) error {
 		return r.SafeDeleteTag(target, expectedRefOID, nil)
 	})
 }

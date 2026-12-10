@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -156,14 +157,14 @@ func newReadCancelFixture(t *testing.T, name string) (*gitRepoFixture, *readProb
 
 // newReadCancelSession wires a controlled UI queue into a session whose
 // repositories are opened through factory.
-func newReadCancelSession(t *testing.T, factory func(store.Repo) *git.Repo) (*repoSession, *uiQueue) {
+func newReadCancelSession(t *testing.T, factory func(store.Repo) *git.Repo) (*session.Session, *uiQueue) {
 	t.Helper()
 	q := newUIQueue()
 	t.Cleanup(q.releaseAllAndWait)
-	s := newRepoSession(q.post, q.spawn, factory)
+	s := session.New(q.post, q.spawn, factory)
 	t.Cleanup(func() {
-		if s.repo != nil {
-			if ex, ok := s.repo.Exec.(*readProbeExecutor); ok {
+		if s.Repo() != nil {
+			if ex, ok := s.Repo().Exec.(*readProbeExecutor); ok {
 				ex.close()
 			}
 		}
@@ -175,19 +176,19 @@ func localFactory(ex *readProbeExecutor) func(store.Repo) *git.Repo {
 	return func(store.Repo) *git.Repo { return git.New(ex) }
 }
 
-// startProbeRead begins a sessionRead of scope whose work runs one blocking
+// startProbeRead begins a session.Read of scope whose work runs one blocking
 // probe command named token; deliveries are counted into the int done points
 // at.
-func startProbeRead(t *testing.T, s *repoSession, scope, token string, delivered *int) {
+func startProbeRead(t *testing.T, s *session.Session, scope, token string, delivered *int) {
 	t.Helper()
-	ok := sessionRead(s, scope, func(repo *git.Repo) (string, error) {
+	ok := session.Read(s, scope, func(repo *git.Repo) (string, error) {
 		err := repo.Run(readProbeToken + token)
 		return token, err
 	}, func(string, error) {
 		*delivered++
 	})
 	if !ok {
-		t.Fatalf("sessionRead of %q in scope %q did not start", token, scope)
+		t.Fatalf("session.Read of %q in scope %q did not start", token, scope)
 	}
 }
 
@@ -230,12 +231,12 @@ func TestReadCancelSupersedeStopsGit(t *testing.T) {
 	if doneC != 1 {
 		t.Fatalf("the read of scope-y delivered %d results, want 1", doneC)
 	}
-	if len(s.readCancels) != 0 {
-		t.Fatalf("readCancels holds %d entries after every read finished, want 0", len(s.readCancels))
+	if s.PendingReadsForTest() != 0 {
+		t.Fatalf("readCancels holds %d entries after every read finished, want 0", s.PendingReadsForTest())
 	}
 }
 
-// cancelRead cancels the scope's in-flight read, Close cancels every
+// CancelRead cancels the scope's in-flight read, Close cancels every
 // in-flight read, and opening another repository does the same.
 func TestReadCancelCancelCloseOpen(t *testing.T) {
 	t.Run("cancelRead", func(t *testing.T) {
@@ -248,15 +249,15 @@ func TestReadCancelCancelCloseOpen(t *testing.T) {
 		startProbeRead(t, s, "scope-x", "xa", &done)
 		call := ex.probeCall(t, readProbeToken+"xa", 0)
 
-		s.cancelRead("scope-x")
+		s.CancelRead("scope-x")
 		waitProbeCtxDone(t, call, "read canceled through cancelRead", time.Second)
 		q.Drain(t)
 
 		if done != 0 {
 			t.Fatalf("the canceled read delivered %d results, want 0", done)
 		}
-		if len(s.readCancels) != 0 {
-			t.Fatalf("readCancels holds %d entries after the canceled read finished, want 0", len(s.readCancels))
+		if s.PendingReadsForTest() != 0 {
+			t.Fatalf("readCancels holds %d entries after the canceled read finished, want 0", s.PendingReadsForTest())
 		}
 	})
 
@@ -328,14 +329,14 @@ func TestReadCancelLateFinishKeepsSuccessor(t *testing.T) {
 		callA.waitDead(t, 5*time.Second)
 		q.RunNext(t)
 
-		if s.readCancels["scope-x"] == nil {
+		if !s.HasPendingReadForTest("scope-x") {
 			t.Fatal("the late finish removed the successor's entry from readCancels")
 		}
 		if callB.ctx.Err() != nil {
 			t.Fatalf("the late finish canceled the successor: %v", callB.ctx.Err())
 		}
 
-		s.cancelRead("scope-x")
+		s.CancelRead("scope-x")
 		waitProbeCtxDone(t, callB, "successor canceled through cancelRead", time.Second)
 	})
 
@@ -357,8 +358,8 @@ func TestReadCancelLateFinishKeepsSuccessor(t *testing.T) {
 		s.Open(repoB.StoreRepo())
 		startProbeRead(t, s, "scope-x", "xb", &done)
 		callB := ex.probeCall(t, readProbeToken+"xb", 0)
-		if s.readSeq["scope-x"] != 1 {
-			t.Fatalf("the successor's sequence = %d, want 1 after the switch reset", s.readSeq["scope-x"])
+		if s.ReadSeqForTest("scope-x") != 1 {
+			t.Fatalf("the successor's sequence = %d, want 1 after the switch reset", s.ReadSeqForTest("scope-x"))
 		}
 
 		// Two completions are pending in some order: the superseded read's
@@ -369,14 +370,14 @@ func TestReadCancelLateFinishKeepsSuccessor(t *testing.T) {
 		q.RunNext(t)
 		q.RunNext(t)
 
-		if s.readCancels["scope-x"] == nil {
+		if !s.HasPendingReadForTest("scope-x") {
 			t.Fatal("the late finish removed the successor's entry from readCancels")
 		}
 		if callB.ctx.Err() != nil {
 			t.Fatalf("the late finish canceled the successor: %v", callB.ctx.Err())
 		}
 
-		s.cancelRead("scope-x")
+		s.CancelRead("scope-x")
 		waitProbeCtxDone(t, callB, "successor canceled through cancelRead", time.Second)
 	})
 }
@@ -400,8 +401,8 @@ func TestReadCancelReleasesEntries(t *testing.T) {
 	if done != 50 {
 		t.Fatalf("delivered results = %d, want 50", done)
 	}
-	if len(s.readCancels) != 0 {
-		t.Fatalf("readCancels holds %d entries after fifty finished reads, want 0", len(s.readCancels))
+	if s.PendingReadsForTest() != 0 {
+		t.Fatalf("readCancels holds %d entries after fifty finished reads, want 0", s.PendingReadsForTest())
 	}
 }
 
@@ -659,7 +660,7 @@ func countKillLines(t *testing.T, logFile string) int {
 // measure with.
 type sshReadCancelTarget struct {
 	srv        *sshtest.Target
-	session    *repoSession
+	session    *session.Session
 	queue      *uiQueue
 	startedDir string
 	logFile    string
@@ -739,7 +740,7 @@ func TestReadCancelSSH(t *testing.T) {
 	tokenB := "sshb"
 	x.waitStarted(t, tokenB)
 	pgB := waitServerGroupLeader(t, readProbeToken+tokenB)
-	s.cancelRead("scope-x")
+	s.CancelRead("scope-x")
 	waitServerGroupGone(t, pgB, time.Now().Add(10*time.Second))
 
 	q.Drain(t)
@@ -768,7 +769,7 @@ func TestReadCancelRapidSupersede(t *testing.T) {
 			startProbeRead(t, s, "scope-x", token, &done)
 		}
 		// The last read is still in flight; canceling the scope ends it.
-		s.cancelRead("scope-x")
+		s.CancelRead("scope-x")
 		q.Drain(t)
 
 		deadline := time.Now().Add(5 * time.Second)
@@ -800,7 +801,7 @@ func TestReadCancelRapidSupersede(t *testing.T) {
 		}
 		// The first nineteen were superseded in flight; the last is still
 		// running. Canceling the scope ends it too.
-		s.cancelRead("scope-x")
+		s.CancelRead("scope-x")
 		q.Drain(t)
 
 		deadline := time.Now().Add(10 * time.Second)
@@ -909,13 +910,13 @@ func linuxGroupAlive(entries [][3]string, pg int) bool {
 }
 
 // On a configured Linux SSH container (sshlab), superseding an in-flight
-// sessionRead stops the remote git process group on the server within ten
+// session.Read stops the remote git process group on the server within ten
 // seconds, and canceling the superseding read stops its process group too.
 func TestConfiguredLinuxReadCancel(t *testing.T) {
 	repo, srv := configuredLinuxRepo(t)
 	startedDir := srv.TempDir(t, "rc-started")
 
-	s, q := newReadCancelSession(t, defaultOpenGitRepo)
+	s, q := newReadCancelSession(t, session.DefaultOpenGitRepo)
 	s.Open(repo)
 	q.Drain(t)
 	if err := s.LoadErr(); err != nil {
@@ -925,14 +926,14 @@ func TestConfiguredLinuxReadCancel(t *testing.T) {
 	startLinuxProbe := func(token string, delivered *int) {
 		t.Helper()
 		aliasCmd := fmt.Sprintf("alias.rcprobe=!sh -c 'touch %s; sleep 30 & wait'", git.ShellQuote(startedDir+"/"+token))
-		ok := sessionRead(s, "scope-x", func(r *git.Repo) (string, error) {
+		ok := session.Read(s, "scope-x", func(r *git.Repo) (string, error) {
 			err := r.Run("-c", aliasCmd, "rcprobe", readProbeToken+token)
 			return token, err
 		}, func(string, error) {
 			*delivered++
 		})
 		if !ok {
-			t.Fatalf("sessionRead of %q did not start", token)
+			t.Fatalf("session.Read of %q did not start", token)
 		}
 	}
 
@@ -975,7 +976,7 @@ func TestConfiguredLinuxReadCancel(t *testing.T) {
 	waitLinuxGroupGone(pgA, "superseded read on linux server")
 
 	pgB := waitLinuxProbe("linuxb")
-	s.cancelRead("scope-x")
+	s.CancelRead("scope-x")
 	waitLinuxGroupGone(pgB, "canceled read on linux server")
 
 	q.Drain(t)

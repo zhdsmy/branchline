@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // Scopes of the all-files view's background reads. They are fixed so a tree
@@ -167,7 +168,7 @@ func flattenHistoryFilesFolder(folder *historyFilesFolder, prefix string, depth 
 // historyFilesView is the state of the all-files view of one commit: the
 // tree of the repository at the commit in the left pane, the content of the
 // selected file in the right one. All fields are owned by the UI thread;
-// the reads publish through sessionRead with the fixed scopes above.
+// the reads publish through session.Read with the fixed scopes above.
 type historyFilesView struct {
 	// view is the header's choice: the commit's changed files, or the whole
 	// tree. It is memory only: a repository switch resets it to Changes.
@@ -323,8 +324,8 @@ func (a *app) resetHistoryFilesForModeChange() {
 		!st.contentLoading && st.contentErr == nil && st.focusFolder == "" {
 		return
 	}
-	a.session.cancelRead(historyFilesTreeScope)
-	a.session.cancelRead(historyFilesContentScope)
+	a.session.CancelRead(historyFilesTreeScope)
+	a.session.CancelRead(historyFilesContentScope)
 	st.resetForModeChange()
 }
 
@@ -346,7 +347,7 @@ func (a *app) historyFilesCommitChanged(hash string) {
 // startHistoryFilesTreeRead begins the asynchronous read of the commit's
 // whole tree under the fixed history-files-tree scope. The nested index is
 // built inside the worker, so the UI thread only flattens rows. Results of
-// superseded reads are discarded by sessionRead itself; done additionally
+// superseded reads are discarded by session.Read itself; done additionally
 // checks the request still is for the same commit before applying, so a
 // result landing after the selection moved on — or after the user left for
 // Changes, where no new read ever supersedes this one — is dropped.
@@ -356,7 +357,7 @@ func (a *app) startHistoryFilesTreeRead(hash string) {
 	st.treeReqCommit = hash
 	st.treeLoading = true
 	st.treeErr = nil
-	started := sessionRead(a.session, historyFilesTreeScope, func(repo *git.Repo) (*historyFilesIndex, error) {
+	started := session.Read(a.session, historyFilesTreeScope, func(repo *git.Repo) (*historyFilesIndex, error) {
 		entries, err := repo.Tree(hash)
 		if err != nil {
 			return nil, err
@@ -414,16 +415,16 @@ func (a *app) selectHistoryFilesEntry(entry git.TreeEntry) {
 	st.clearContent()
 	switch {
 	case entry.Mode == "160000":
-		a.session.cancelRead(historyFilesContentScope)
+		a.session.CancelRead(historyFilesContentScope)
 		st.contentKind = historyContentSubmodule
 		st.contentPath, st.contentCommit = path, commit
 	case entry.Size > defaultMaxDiffBytes:
-		a.session.cancelRead(historyFilesContentScope)
+		a.session.CancelRead(historyFilesContentScope)
 		st.contentKind = historyContentTooLarge
 		st.contentPath, st.contentCommit = path, commit
 	default:
 		st.contentLoading = true
-		started := sessionRead(a.session, historyFilesContentScope, func(repo *git.Repo) (historyFilesContentResult, error) {
+		started := session.Read(a.session, historyFilesContentScope, func(repo *git.Repo) (historyFilesContentResult, error) {
 			data, err := repo.Blob(entry.Hash)
 			if err != nil {
 				return historyFilesContentResult{}, err

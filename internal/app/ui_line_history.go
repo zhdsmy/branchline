@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // lineHistoryState is the Line History mode's share of the file inspector's
@@ -138,7 +139,7 @@ func (a *app) startLineHistoryLoad() {
 	lines.limit = limit
 	lines.truncated = false
 	lines.loading = true
-	started := sessionRead(a.session, lineHistoryScope, func(repo *git.Repo) ([]git.LineHistoryCommit, error) {
+	started := session.Read(a.session, lineHistoryScope, func(repo *git.Repo) ([]git.LineHistoryCommit, error) {
 		return repo.LineHistory(path, start, end, rev, limit+1)
 	}, func(commits []git.LineHistoryCommit, err error) {
 		if !st.open || st.path != path || st.lines.rev != rev || st.lines.start != start || st.lines.end != end {

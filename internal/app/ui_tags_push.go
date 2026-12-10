@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // tagsPushUIState is the per-app state of the remote tag pushing: the Push
@@ -45,7 +46,7 @@ func (a *app) tagsPushUI() *tagsPushUIState {
 	st := featureState(a, func() *tagsPushUIState { return &tagsPushUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
 		if st.forceChecking {
-			a.session.cancelRead("tags-remote-check")
+			a.session.CancelRead("tags-remote-check")
 		}
 		*st = tagsPushUIState{repoGen: gen}
 	}
@@ -69,7 +70,7 @@ func (a *app) runTagSyncAction(label string, work func(repo *git.Repo) (string, 
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := work(repo)
@@ -144,7 +145,7 @@ func (a *app) openPushTagDialog(tag string) {
 func (a *app) closePushTagDialog() {
 	st := a.tagsPushUI()
 	if st.pushOpen || st.forceChecking {
-		a.session.cancelRead("tags-remote-check")
+		a.session.CancelRead("tags-remote-check")
 	}
 	st.pushOpen = false
 	st.pushTag = ""
@@ -168,7 +169,7 @@ func (a *app) startTagForceProbe(tag, remote string) {
 	st.forceOID = ""
 	st.forceExists = false
 	st.forceAgree = false
-	if !sessionRead(a.session, "tags-remote-check", func(r *git.Repo) (tagOIDProbe, error) {
+	if !session.Read(a.session, "tags-remote-check", func(r *git.Repo) (tagOIDProbe, error) {
 		oid, exists, err := r.RemoteTagOID(remote, tag)
 		return tagOIDProbe{oid: oid, exists: exists}, err
 	}, func(probe tagOIDProbe, err error) {
@@ -237,7 +238,7 @@ func (a *app) pushTagDialog(c *ui.Context) {
 			if st.force {
 				a.startTagForceProbe(st.pushTag, st.pushRemote)
 			} else {
-				a.session.cancelRead("tags-remote-check")
+				a.session.CancelRead("tags-remote-check")
 				st.forceChecking = false
 				st.forceErr = nil
 				st.forceOID = ""

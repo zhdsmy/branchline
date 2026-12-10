@@ -439,7 +439,7 @@ func (a *app) submitPatchApply(st *patchApplyUIState) {
 	st.applyErr = ""
 	st.gen++
 	gen := st.gen
-	started := a.session.doThen("Applying patch", func(repo *git.Repo) error {
+	started := a.session.DoThen("Applying patch", func(repo *git.Repo) error {
 		_, err := repo.ApplyPatchWith(patch, opts)
 		return err
 	}, func(err error) {

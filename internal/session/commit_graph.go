@@ -1,15 +1,15 @@
-package app
+package session
 
 import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// commitGraphMinCommits is how many reachable commits a local repository
+// CommitGraphMinCommits is how many reachable commits a local repository
 // needs before a commit-graph is written for it. Below it the one-time cost
 // of counting and writing buys nothing the log's first page can feel. It is
 // a variable so tests can lower it and build small fixtures; production
 // never changes it.
-var commitGraphMinCommits = 10000
+var CommitGraphMinCommits = 10000
 
 // considerCommitGraph starts the one background commit-graph write a local
 // repository gets per run of the app. It runs on the UI thread when a
@@ -23,7 +23,7 @@ var commitGraphMinCommits = 10000
 // Its result and any error go nowhere: a failure is a missed optimization,
 // not something the user can or should act on, so neither busy nor the
 // snapshot nor any error surface changes for it, and nothing reloads.
-func (s *repoSession) considerCommitGraph(more bool) {
+func (s *Session) considerCommitGraph(more bool) {
 	if !more || s.repo == nil || s.meta.Kind != store.Local {
 		return
 	}
@@ -36,6 +36,6 @@ func (s *repoSession) considerCommitGraph(more bool) {
 	// the session moves on to another repository before the worker finishes.
 	repo := s.repo
 	s.spawn(func() {
-		_, _ = repo.WriteCommitGraphIfLarge(commitGraphMinCommits)
+		_, _ = repo.WriteCommitGraphIfLarge(CommitGraphMinCommits)
 	})
 }

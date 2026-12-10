@@ -304,7 +304,7 @@ func (a *app) submitFileReset() {
 		return
 	}
 	a.closeFileResetModal()
-	a.session.do("Resetting file", func(repo *git.Repo) error {
+	a.session.Do("Resetting file", func(repo *git.Repo) error {
 		return resetFileWithGuard(repo, rev, revIsCommit, paths, local)
 	})
 }

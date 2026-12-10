@@ -232,7 +232,7 @@ func (a *app) submitSubmoduleAdd() {
 	seq := st.openSeq
 	syncSt.syncErr = ""
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		return addSubmoduleGuarded(repo, url, folder, recursive)

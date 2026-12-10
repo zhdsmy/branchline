@@ -325,7 +325,7 @@ func TestTagMergeRebaseItemsDisabledBusyAndDetached(t *testing.T) {
 
 	h.queue.PauseWorkers()
 	defer h.queue.ResumeWorkers()
-	if !h.app.session.do("Hold the session busy", func(*git.Repo) error { return nil }) {
+	if !h.app.session.Do("Hold the session busy", func(*git.Repo) error { return nil }) {
 		h.queue.ResumeWorkers()
 		t.Fatal("session refused the holding write")
 	}

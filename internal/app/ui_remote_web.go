@@ -384,11 +384,11 @@ func (a *app) submitPushPR() {
 	a.session.ClearActionErr()
 	syncSt.syncErr = ""
 	// prURL crosses from the worker to the completion through the closure,
-	// exactly as the error of doThen does: the worker's return orders it
+	// exactly as the error of DoThen does: the worker's return orders it
 	// before the completion posts.
 	var prURL string
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Pushing "+branch, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pushing "+branch, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		url, err := pushPRWithGuard(repo, branch, expectHash, remoteName, expectURL)

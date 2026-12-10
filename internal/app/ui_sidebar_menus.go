@@ -162,7 +162,7 @@ func (a *app) fetchRemote(remote string) {
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
-	if !a.session.doThen("Fetching", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Fetching", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		liveURL, err := repo.RemoteURL(expectedRemote)

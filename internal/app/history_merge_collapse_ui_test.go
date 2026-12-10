@@ -284,7 +284,7 @@ func TestHistoryMergeCollapseSurvivesReloadAndPaging(t *testing.T) {
 
 	// Paging deeper into the walk keeps it too: narrow the page so Load
 	// More actually appends rows.
-	h.app.session.logLimit = 2
+	h.app.session.LogLimit = 2
 	h.app.session.Reload()
 	h.drain()
 	if got := len(h.app.session.Snapshot().Commits); got != 2 {

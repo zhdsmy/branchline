@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -362,7 +363,7 @@ func buildAutoRefreshRepo(a *app, meta store.Repo) *git.Repo {
 		prefs := a.store.Settings()
 		return git.New(meta.ExecutorWith(prefs.GitPath, prefs.Trace(), prefs.EnvPath))
 	}
-	return defaultOpenGitRepo(meta)
+	return session.DefaultOpenGitRepo(meta)
 }
 
 // checkStamped asserts the last successful check completed exactly at the
@@ -665,21 +666,21 @@ func TestAutoRefreshUnchangedSkipsReload(t *testing.T) {
 	openAutoRefreshRepo(t, h, rig, repo.StoreRepo())
 
 	// An unchanged check leaves the load generation untouched: no reload.
-	genBefore := h.app.session.loadGen
+	genBefore := h.app.session.LoadGeneration()
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the unchanged check")
-	if got := h.app.session.loadGen - genBefore; got != 0 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 		t.Fatalf("an unchanged check advanced the load generation by %d, want 0 — it must not reload", got)
 	}
 
 	// A real difference — a new terminal commit — reloads exactly once.
 	repo.CommitFile("b.txt", "two\n", "terminal commit")
-	genBefore = h.app.session.loadGen
+	genBefore = h.app.session.LoadGeneration()
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the changed check")
-	if got := h.app.session.loadGen - genBefore; got != 1 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 1 {
 		t.Fatalf("a changed check advanced the load generation by %d, want exactly the reload's 1", got)
 	}
 }
@@ -774,7 +775,7 @@ func TestAutoRefreshFailureBackoffSilent(t *testing.T) {
 	// silent check failure must never overwrite it. The write's own reload
 	// completes before the executor starts failing.
 	wantErr := errors.New("operation error already shown")
-	if ok := h.app.session.do("Failing write", func(*git.Repo) error {
+	if ok := h.app.session.Do("Failing write", func(*git.Repo) error {
 		return wantErr
 	}); !ok {
 		t.Fatal("the seeded write was rejected")
@@ -857,7 +858,7 @@ func TestAutoRefreshSwitchRepoClosesWatchDropsResult(t *testing.T) {
 	pollA := h.queue.WaitWorker(t)
 
 	h.openRepo(repoB.StoreRepo())
-	genAfterOpen := h.app.session.loadGen
+	genAfterOpen := h.app.session.LoadGeneration()
 	loadWorker := h.queue.WaitWorker(t)
 	h.queue.ResumeWorkers()
 	h.queue.ReleaseWorker(pollA)
@@ -879,7 +880,7 @@ func TestAutoRefreshSwitchRepoClosesWatchDropsResult(t *testing.T) {
 	// The generation increments of Open and its initial load all happened
 	// synchronously; anything past them is a reload. Had the dropped check
 	// applied, its comparison against repo A's state would have forced one.
-	if got := h.app.session.loadGen - genAfterOpen; got != 0 {
+	if got := h.app.session.LoadGeneration() - genAfterOpen; got != 0 {
 		t.Fatalf("the load generation advanced by %d after the switch, want 0 — the dropped check reloaded the new repository", got)
 	}
 

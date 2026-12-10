@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // multiRebaseUIState is the per-app state of the multi-commit rewrite
@@ -43,7 +44,7 @@ func multiRebaseUI(a *app) *multiRebaseUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		if st.open || st.loading {
-			a.session.cancelRead("multi-rebase-read")
+			a.session.CancelRead("multi-rebase-read")
 		}
 		st.clearMultiRebaseDraft()
 	}
@@ -109,7 +110,7 @@ func (a *app) startMultiRebaseMessageRead(st *multiRebaseUIState) {
 	hashes := slices.Clone(st.hashes)
 	st.loading = true
 	st.readErr = nil
-	sessionRead(a.session, "multi-rebase-read", func(repo *git.Repo) (string, error) {
+	session.Read(a.session, "multi-rebase-read", func(repo *git.Repo) (string, error) {
 		parts := make([]string, 0, len(hashes))
 		for _, h := range hashes {
 			message, err := repo.Message(h)
@@ -300,7 +301,7 @@ func (a *app) multiRebaseDropModal(c *ui.Context) {
 func (a *app) closeMultiRebaseModal() {
 	st := multiRebaseUI(a)
 	if st.open || st.loading {
-		a.session.cancelRead("multi-rebase-read")
+		a.session.CancelRead("multi-rebase-read")
 	}
 	st.clearMultiRebaseDraft()
 }
@@ -331,7 +332,7 @@ func (a *app) submitMultiRebase() {
 	hashes := slices.Clone(st.hashes)
 	message := st.message
 	var stopped bool
-	a.session.doThen("Rebasing", func(repo *git.Repo) error {
+	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
 		var err error
 		stopped, err = multiRebaseWithGuard(repo, action, expectedHead, expectedBranch, hashes, message)
 		return err

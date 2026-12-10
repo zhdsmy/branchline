@@ -164,7 +164,7 @@ func (a *app) startBisect(cm git.Commit, good bool) {
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
 	target := cm.Hash
-	a.session.do("Starting bisect", func(repo *git.Repo) error {
+	a.session.Do("Starting bisect", func(repo *git.Repo) error {
 		return startBisectWithGuard(repo, expectedHead, expectedBranch, target, good)
 	})
 }
@@ -217,7 +217,7 @@ func (a *app) markBisectCommit(cm git.Commit, term string) {
 	}
 	goodTerm, badTerm := bisectTermsOf(a.session.Snapshot().Bisect)
 	target := cm.Hash
-	a.session.do("Marking bisect", func(repo *git.Repo) error {
+	a.session.Do("Marking bisect", func(repo *git.Repo) error {
 		return markBisectCommitWithGuard(repo, term, target, goodTerm, badTerm)
 	})
 }
@@ -377,7 +377,7 @@ func (a *app) markBisectHead(term string) {
 		return
 	}
 	captured := captureBisectIdentity(a.session.Snapshot().Bisect)
-	a.session.do("Marking bisect", func(repo *git.Repo) error {
+	a.session.Do("Marking bisect", func(repo *git.Repo) error {
 		return markBisectHeadWithGuard(repo, term, captured)
 	})
 }
@@ -457,7 +457,7 @@ func (a *app) endBisect(captured bisectIdentity) {
 	if a.session.Busy() {
 		return
 	}
-	a.session.do("Ending bisect", func(repo *git.Repo) error {
+	a.session.Do("Ending bisect", func(repo *git.Repo) error {
 		return endBisectWithGuard(repo, captured)
 	})
 }

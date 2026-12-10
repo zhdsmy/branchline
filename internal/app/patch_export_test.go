@@ -618,10 +618,10 @@ func TestPatchExportSupersedeSamePathKeepsNewerCommit(t *testing.T) {
 	chooseSaveAsPatch(t, h, c1, "first commit")
 	pick1 := h.queue.WaitWorker(t)
 	h.queue.ReleaseWorker(pick1)
-	h.queue.RunNext(t) // posts exportPatch(c1, path) -> starts sessionRead
+	h.queue.RunNext(t) // posts exportPatch(c1, path) -> starts session.Read
 	read1 := h.queue.WaitWorker(t)
 	h.queue.ReleaseWorker(read1)
-	h.queue.RunNext(t) // sessionRead done -> spawns local write worker for c1
+	h.queue.RunNext(t) // session.Read done -> spawns local write worker for c1
 	write1 := h.queue.WaitWorker(t)
 
 	// Before c1's write runs, export c2 to the exact same path and finish it.

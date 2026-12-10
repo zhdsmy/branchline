@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // openSigningKeyDialog opens the Signing Key dialog of the commit box and
@@ -34,7 +35,7 @@ func (a *app) loadSigningKeys() {
 	s.signKeys = nil
 	s.signKeysErr = ""
 	s.signKeysNoGPG = false
-	sessionRead(a.session, "commit-sign-keys", func(repo *git.Repo) ([]git.GPGKey, error) {
+	session.Read(a.session, "commit-sign-keys", func(repo *git.Repo) ([]git.GPGKey, error) {
 		return repo.GPGKeys()
 	}, func(keys []git.GPGKey, err error) {
 		s.signKeysLoading = false
@@ -42,7 +43,7 @@ func (a *app) loadSigningKeys() {
 			if errors.Is(err, git.ErrNoGPG) {
 				s.signKeysNoGPG = true
 			} else {
-				s.signKeysErr = redactSessionError(err).Error()
+				s.signKeysErr = session.RedactError(err).Error()
 			}
 			return
 		}
@@ -58,7 +59,7 @@ func (a *app) chooseSigningKey(id string) {
 	s := &a.changesView
 	s.signKey = id
 	s.signKeyOpen = false
-	a.session.cancelRead("commit-sign-keys")
+	a.session.CancelRead("commit-sign-keys")
 	if a.store == nil {
 		return
 	}
@@ -114,7 +115,7 @@ func (a *app) signingKeyDialog(c *ui.Context) {
 	// cancel button closes it here, and either stops an in-flight read.
 	if cancelled || dismissed {
 		s.signKeyOpen = false
-		a.session.cancelRead("commit-sign-keys")
+		a.session.CancelRead("commit-sign-keys")
 	}
 }
 

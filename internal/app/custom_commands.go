@@ -8,6 +8,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -157,7 +158,7 @@ func (a *app) runCustomCommand(target, name string, values [][2]string) {
 }
 
 const (
-	// customCommandStashVerifyScope is the single sessionRead scope used for
+	// customCommandStashVerifyScope is the single session.Read scope used for
 	// pre-write stash position checks. Because writes are serialized anyway,
 	// a newer stash command click supersedes an in-flight pre-check cleanly
 	// instead of growing s.readSeq without bound.
@@ -190,7 +191,7 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 	if customcmd.TargetOf(cmd.Target) == "stash" {
 		cmdCopy := cmd
 		vals := append([][2]string(nil), values...)
-		sessionRead(a.session, customCommandStashVerifyScope, func(repo *git.Repo) (struct{}, error) {
+		session.Read(a.session, customCommandStashVerifyScope, func(repo *git.Repo) (struct{}, error) {
 			return struct{}{}, verifyStashPositionUnmoved(repo, vals)
 		}, func(_ struct{}, err error) {
 			if err != nil {
@@ -221,7 +222,7 @@ func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool
 	// The worker writes it before the completion is posted, and the queue
 	// runs the completion after — one direction, never concurrent.
 	res := &customCommandResult{}
-	if !a.session.doThen(name, func(repo *git.Repo) error {
+	if !a.session.DoThen(name, func(repo *git.Repo) error {
 		if target == "stash" {
 			if err := verifyStashPositionUnmoved(repo, vals); err != nil {
 				return err

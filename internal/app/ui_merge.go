@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // mergeUIState is the per-app state of the merge dialog: the draft with the
@@ -35,7 +36,7 @@ func mergeUI(a *app) *mergeUIState {
 	st := featureState(a, func() *mergeUIState { return &mergeUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
-		a.session.cancelRead("merge-predict")
+		a.session.CancelRead("merge-predict")
 		st.clearDraft()
 	}
 	return st
@@ -148,7 +149,7 @@ func (a *app) openMergeDialog(sourceRev, sourceLabel, sourceOID string) {
 	st.style = git.MergeFastForward
 	st.predictState = ""
 	rev := sourceRev
-	sessionRead(a.session, "merge-predict", func(r *git.Repo) (bool, error) {
+	session.Read(a.session, "merge-predict", func(r *git.Repo) (bool, error) {
 		return r.MergeConflicts(rev, "HEAD")
 	}, func(conflicts bool, err error) {
 		if !st.open || st.sourceRev != rev {
@@ -221,7 +222,7 @@ func (a *app) mergeDialog(c *ui.Context) {
 // so no captured source or answer survives the dialog.
 func (a *app) closeMergeDialog() {
 	st := mergeUI(a)
-	a.session.cancelRead("merge-predict")
+	a.session.CancelRead("merge-predict")
 	st.clearDraft()
 }
 
@@ -241,7 +242,7 @@ func (a *app) submitMerge() {
 	expectedBranch := st.expectedBranch
 	style := st.style
 	a.closeMergeDialog()
-	a.session.do("Merging", func(repo *git.Repo) error {
+	a.session.Do("Merging", func(repo *git.Repo) error {
 		return mergeWithGuard(repo, expectedHead, expectedBranch, sourceRev, sourceOID, style)
 	})
 }

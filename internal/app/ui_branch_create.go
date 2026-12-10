@@ -180,7 +180,7 @@ func (a *app) submitBranchCreate() {
 	if name == "" || expectedOID == "" {
 		return
 	}
-	a.session.do("Create branch "+name, func(r *git.Repo) error {
+	a.session.Do("Create branch "+name, func(r *git.Repo) error {
 		return createBranchFromGuarded(r, name, sourceRef, expectedOID, expectedHead, expectedCurrent, checkout)
 	})
 }

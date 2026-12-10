@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // statsNow is the clock the statistics dialog reads, a test seam as the
@@ -70,7 +71,7 @@ func statsUI(a *app) *statsUIState {
 	return st
 }
 
-// statsReadScope is the sessionRead scope of the dialog's streaming read.
+// statsReadScope is the session.Read scope of the dialog's streaming read.
 const statsReadScope = "statistics"
 
 // openStatisticsDialog opens the Statistics dialog of the active
@@ -100,7 +101,7 @@ func (a *app) closeStatisticsDialog() {
 	st := statsUI(a)
 	st.open = false
 	st.gen++
-	a.session.cancelRead(statsReadScope)
+	a.session.CancelRead(statsReadScope)
 }
 
 // startStatsRead reads one scope's commits through the session's read
@@ -115,7 +116,7 @@ func (a *app) startStatsRead(st *statsUIState, scope int) {
 	st.readErr = ""
 	gen := st.gen
 	gitScope := git.StatsScope(scope)
-	started := sessionReadStream(a.session, statsReadScope,
+	started := session.ReadStream(a.session, statsReadScope,
 		func(repo *git.Repo, emit func(int)) (git.StatsData, error) {
 			return repo.StatsCommits(gitScope, emit)
 		},
@@ -133,7 +134,7 @@ func (a *app) startStatsRead(st *statsUIState, scope int) {
 			}
 			cur.reading = false
 			if err != nil {
-				cur.readErr = redactSessionError(err).Error()
+				cur.readErr = session.RedactError(err).Error()
 				return
 			}
 			if cur.cache == nil {
@@ -159,7 +160,7 @@ func (a *app) statsScopeSwitched(st *statsUIState) {
 	st.reading = false
 	st.readSoFar = 0
 	if _, ok := st.cache[st.scope]; ok {
-		a.session.cancelRead(statsReadScope)
+		a.session.CancelRead(statsReadScope)
 		return
 	}
 	a.startStatsRead(st, st.scope)

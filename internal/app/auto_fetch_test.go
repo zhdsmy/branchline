@@ -23,7 +23,7 @@ import (
 // fetch, oldest first.
 func autoFetchEntries(h *testHarness) []*activity.Entry {
 	var out []*activity.Entry
-	for _, e := range h.app.session.activity.Entries {
+	for _, e := range h.app.session.Activity.Entries {
 		if e.Label == "Auto-fetching" {
 			out = append(out, e)
 		}

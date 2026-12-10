@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -60,7 +61,7 @@ const (
 	diffLineHistory
 )
 
-// diffRequest describes one file diff to load asynchronously via sessionRead.
+// diffRequest describes one file diff to load asynchronously via session.Read.
 // Callers build it on the UI thread with plain value types so background
 // workers never read live UI state.
 type diffRequest struct {
@@ -222,7 +223,7 @@ func diffShortHash(h string) string {
 }
 
 // diffLoadResult is the pure background-worker payload returned through
-// sessionRead before building editor.DiffState on the UI thread.
+// session.Read before building editor.DiffState on the UI thread.
 type diffLoadResult struct {
 	patch    editor.FilePatch
 	hasPatch bool
@@ -310,15 +311,15 @@ func (d *diffPanel) SetLayout(l editor.DiffLayout) {
 	}
 }
 
-// Load requests the diff for req via sessionRead under scope. The session's
+// Load requests the diff for req via session.Read under scope. The session's
 // current diff choices — ignoring whitespace, the entire file, the context
 // line count — are copied into the request on the UI thread, so a changed
 // choice counts as a changed request and reloads.
 // Calling Load repeatedly with an unchanged request on the same repository
 // generation is a no-op, so callers can synchronize selection safely without
-// triggering loops. When the selection changes, sessionRead discards any
+// triggering loops. When the selection changes, session.Read discards any
 // superseded in-flight result for scope.
-func (d *diffPanel) Load(s *repoSession, scope string, req diffRequest) bool {
+func (d *diffPanel) Load(s *session.Session, scope string, req diffRequest) bool {
 	if s == nil || !s.HasRepo() || !req.valid() {
 		d.Clear(s, scope)
 		return false
@@ -343,7 +344,7 @@ func (d *diffPanel) Load(s *repoSession, scope string, req diffRequest) bool {
 // untouched — and a failed read keeps the content on display instead of
 // replacing it with the error, which only user-triggered reads (Load,
 // Reload) surface. The next passive refresh retries either way.
-func (d *diffPanel) Refresh(s *repoSession, scope string, req diffRequest) bool {
+func (d *diffPanel) Refresh(s *session.Session, scope string, req diffRequest) bool {
 	if s == nil || !s.HasRepo() || !req.valid() {
 		d.Clear(s, scope)
 		return false
@@ -363,7 +364,7 @@ func (d *diffPanel) Refresh(s *repoSession, scope string, req diffRequest) bool 
 // Reload forces a fresh background load of the current request, for example
 // when the user clicks Retry after a transient error. The session's current
 // diff choices are applied, as in Load.
-func (d *diffPanel) Reload(s *repoSession, scope string) bool {
+func (d *diffPanel) Reload(s *session.Session, scope string) bool {
 	if s == nil || !s.HasRepo() || !d.req.valid() {
 		return false
 	}
@@ -376,10 +377,10 @@ func (d *diffPanel) Reload(s *repoSession, scope string) bool {
 
 // Clear resets the displayed diff and invalidates any in-flight request for
 // scope while preserving the user's Split/Unified layout choice.
-func (d *diffPanel) Clear(s *repoSession, scope string) {
+func (d *diffPanel) Clear(s *session.Session, scope string) {
 	if s != nil && scope != "" {
-		s.cancelRead(scope)
-		s.cancelRead(scope + "-img")
+		s.CancelRead(scope)
+		s.CancelRead(scope + "-img")
 	}
 	d.resetContent()
 	if s != nil {
@@ -412,14 +413,14 @@ func (d *diffPanel) resetContent() {
 // failure keeps the whole diff, errors being for the user-triggered reads
 // alone. Every other load resets the panel up front and shows whatever the
 // read returns.
-func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key string, gen uint64, keepExisting bool) bool {
+func (d *diffPanel) startLoad(s *session.Session, scope string, req diffRequest, key string, gen uint64, keepExisting bool) bool {
 	captured := req
 	captured.Commit.Parents = slices.Clone(req.Commit.Parents)
 	limit := d.limit()
 
 	if !keepExisting {
 		if s != nil && scope != "" {
-			s.cancelRead(scope + "-img")
+			s.CancelRead(scope + "-img")
 		}
 		d.resetContent()
 		d.loading = true
@@ -428,7 +429,7 @@ func (d *diffPanel) startLoad(s *repoSession, scope string, req diffRequest, key
 	d.req = captured
 	d.loadedKey = key
 
-	started := sessionRead(s, scope, func(repo *git.Repo) (diffLoadResult, error) {
+	started := session.Read(s, scope, func(repo *git.Repo) (diffLoadResult, error) {
 		return readDiffPatch(repo, captured, limit)
 	}, func(res diffLoadResult, err error) {
 		if d.repoGen != gen || d.loadedKey != key {
@@ -593,7 +594,7 @@ func applyDiffDisplayPrefs(st *editor.DiffState, prefs store.Settings, tabWidth 
 
 // View renders the shared diff header (file title, change badge, stats,
 // Split/Unified toggle) and the editor.DiffView or placeholder body.
-func (d *diffPanel) View(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) View(c *ui.Context, s *session.Session, scope string, p palette) {
 	if s != nil && d.repoGen != 0 && d.repoGen != s.Generation() {
 		d.resetContent()
 		d.repoGen = s.Generation()
@@ -694,7 +695,7 @@ func diffHeaderLevel(c *ui.Context, avail float32, badge string, statsShown bool
 	return diffHeaderLevelFor(avail, controls, statsExtra, badgeExtra)
 }
 
-func (d *diffPanel) header(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) header(c *ui.Context, s *session.Session, scope string, p palette) {
 	box := ui.Column(c.Key("diff-header")).
 		FillWidth().
 		PaddingX(12).
@@ -849,7 +850,7 @@ func (d *diffPanel) layoutCapsule(c *ui.Context, p palette) {
 // the minimum window width is nearly saturated once a file badge and the
 // change stats render, and a full-length label would push the Split/Unified
 // control out of the header. The tooltip names the action in full.
-func (d *diffPanel) ignoreSpaceBtn(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) ignoreSpaceBtn(c *ui.Context, s *session.Session, scope string, p palette) {
 	active := s != nil && s.IgnoreSpace()
 	b := ui.ButtonBase(c.Key("diff-ignore-space")).
 		Height(22).
@@ -883,7 +884,7 @@ func (d *diffPanel) ignoreSpaceBtn(c *ui.Context, s *repoSession, scope string, 
 // toggleIgnoreSpace flips the session's ignore-whitespace choice and reloads
 // the active diff with the new choice. When the choice fails to persist,
 // SetIgnoreSpace leaves it unchanged and nothing is reloaded.
-func (d *diffPanel) toggleIgnoreSpace(s *repoSession, scope string) {
+func (d *diffPanel) toggleIgnoreSpace(s *session.Session, scope string) {
 	if s == nil {
 		return
 	}
@@ -923,7 +924,7 @@ func (d *diffPanel) layoutBtn(c *ui.Context, label string, target editor.DiffLay
 	}
 }
 
-func (d *diffPanel) body(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) body(c *ui.Context, s *session.Session, scope string, p palette) {
 	switch {
 	case d.req.Kind == diffNone:
 		placeholderCard(c, "No File Selected", "Select a file to view its diff.", "", p)

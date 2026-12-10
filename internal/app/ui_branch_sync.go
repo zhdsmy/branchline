@@ -178,7 +178,7 @@ func (a *app) branchSyncPull(expectedBranch, expectedHead, expectedUpstream stri
 	st.syncErr = ""
 	a.session.ClearActionErr()
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pulling", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := branchPullWithGuard(repo, expectedBranch, expectedHead, expectedUpstream)

@@ -158,7 +158,7 @@ func startAutoFetch(a *app, remotes []string, fetchTags bool) {
 	all := len(remotes) == len(a.session.Snapshot().Refs.Remotes)
 	included := slices.Clone(remotes)
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Auto-fetching", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Auto-fetching", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		if all {

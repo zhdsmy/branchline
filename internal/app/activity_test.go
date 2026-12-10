@@ -42,7 +42,7 @@ func newActivityTester(t *testing.T, h *testHarness) *ui.Tester {
 
 // activityEntries is the session's record list, for assertions only.
 func activityEntries(h *testHarness) []*activity.Entry {
-	return h.app.session.activity.Entries
+	return h.app.session.Activity.Entries
 }
 
 // mirrorActivityCommands copies every command recorded in Activity write
@@ -53,9 +53,9 @@ func activityEntries(h *testHarness) []*activity.Entry {
 // dst would otherwise miss the dropped commands silently.
 func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
 	seen := map[*activity.Entry]int{}
-	prev := a.session.activity.OnChange
-	a.session.activity.OnChange = func() {
-		for _, e := range a.session.activity.Entries {
+	prev := a.session.Activity.OnChange
+	a.session.Activity.OnChange = func() {
+		for _, e := range a.session.Activity.Entries {
 			cmds, dropped := e.Commands()
 			if dropped > 0 {
 				t.Errorf("the activity entry %q dropped %d record(s) past the %d-entry cap: the mirrored command log misses them", e.Label, dropped, git.MaxLoggedCommands)
@@ -83,7 +83,7 @@ func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
 // fixedActivityClock pins the records' clock so durations and timestamps
 // read exactly in assertions.
 func fixedActivityClock(h *testHarness, now time.Time) {
-	h.app.session.activity.Now = func() time.Time { return now }
+	h.app.session.Activity.Now = func() time.Time { return now }
 }
 
 // activityRowLabel is the accessible name of one record's list row.
@@ -728,8 +728,8 @@ func TestActivityEntriesNotifyWindowHook(t *testing.T) {
 	h := newTestApp(t)
 	installActivityHooks(h)
 	fired := 0
-	wrapped := h.app.session.activity.OnChange
-	h.app.session.activity.OnChange = func() {
+	wrapped := h.app.session.Activity.OnChange
+	h.app.session.Activity.OnChange = func() {
 		fired++
 		if wrapped != nil {
 			wrapped()
@@ -746,7 +746,7 @@ func TestActivityEntriesNotifyWindowHook(t *testing.T) {
 	}
 	// The production hook never dereferences a nil window.
 	h.app.closeActivityWindow()
-	if h.app.session.activity.OnChange == nil {
+	if h.app.session.Activity.OnChange == nil {
 		t.Fatal("the app wires no change hook: an open Activity window would never repaint when an operation ends")
 	}
 }
@@ -755,7 +755,7 @@ func TestActivityEntriesNotifyWindowHook(t *testing.T) {
 // start and end format exactly.
 func TestActivityDurationFormat(t *testing.T) {
 	h := newTestApp(t)
-	l := h.app.session.activity
+	l := h.app.session.Activity
 	base := time.Date(2025, 5, 15, 10, 30, 0, 0, time.UTC)
 	fixedActivityClock(h, base)
 	e := l.Begin("repo", "Op")
@@ -849,7 +849,7 @@ func TestActivityDroppedCommandsShown(t *testing.T) {
 	h := newTestApp(t)
 	installActivityHooks(h)
 
-	l := h.app.session.activity
+	l := h.app.session.Activity
 	entry := l.Begin("repo", "Op")
 	for i := 0; i < 70; i++ {
 		entry.CommandLog.Record([]string{"rev-parse", "HEAD"}, nil, "", nil)
@@ -909,14 +909,14 @@ func TestActivityWriteCallbacksNameRepoParameter(t *testing.T) {
 	badSrc := `package app
 func bad(a *app) {
 	repo, _ := a.syncRepo()
-	a.session.doThen("Fetching", func(*git.Repo) error {
+	a.session.DoThen("Fetching", func(*git.Repo) error {
 		return repo.Fetch()
 	}, nil)
-	a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
+	a.session.DoThen("Pushing", func(taskRepo *git.Repo) error {
 		repo = repo.WithCommandLog(taskRepo.CommandLog())
 		return repo.Fetch()
 	}, nil)
-	a.session.do("Discard", func(taskRepo *git.Repo) error {
+	a.session.Do("Discard", func(taskRepo *git.Repo) error {
 		_ = taskRepo
 		return nil
 	})
@@ -933,7 +933,7 @@ func bad(a *app) {
 	}
 }
 
-// checkWriteCallbacksInFile validates every session.do and session.doThen
+// checkWriteCallbacksInFile validates every session.Do and session.DoThen
 // callback literal in f: the repository parameter must be named and used,
 // and the worker closure must bind a local variable with := rather than
 // mutating an outer captured repo variable with =.
@@ -945,7 +945,7 @@ func checkWriteCallbacksInFile(fset *token.FileSet, f *ast.File) []string {
 			return true
 		}
 		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (sel.Sel.Name != "do" && sel.Sel.Name != "doThen") {
+		if !ok || (sel.Sel.Name != "Do" && sel.Sel.Name != "DoThen") {
 			return true
 		}
 		recv, ok := sel.X.(*ast.SelectorExpr)
@@ -954,7 +954,7 @@ func checkWriteCallbacksInFile(fset *token.FileSet, f *ast.File) []string {
 				return true
 			}
 		}
-		// The operation is the second argument of both do and doThen.
+		// The operation is the second argument of both Do and DoThen.
 		if len(call.Args) < 2 {
 			return true
 		}

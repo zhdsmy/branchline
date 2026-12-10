@@ -530,7 +530,7 @@ func (a *app) submitWorktreeNew() {
 	if params.folder == "" {
 		return
 	}
-	a.session.doThen("Create worktree "+params.folder, func(r *git.Repo) error {
+	a.session.DoThen("Create worktree "+params.folder, func(r *git.Repo) error {
 		return createWorktreeWithGuard(r, params)
 	}, func(err error) {
 		if err != nil || !params.openAfter {

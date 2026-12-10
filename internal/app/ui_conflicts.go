@@ -387,7 +387,7 @@ func (a *app) submitConflictResolve() {
 		return
 	}
 	gen := a.session.Generation()
-	a.session.doThen("Resolve "+path, func(repo *git.Repo) error {
+	a.session.DoThen("Resolve "+path, func(repo *git.Repo) error {
 		switch kind {
 		case resolveOurs:
 			return repo.SafeTakeConflictSide(path, "ours", target)
@@ -421,7 +421,7 @@ func (a *app) markConflictResolved(f git.FileChange) {
 	}
 	path := f.Path
 	gen := a.session.Generation()
-	a.session.doThen("Resolve "+path, func(repo *git.Repo) error {
+	a.session.DoThen("Resolve "+path, func(repo *git.Repo) error {
 		return repo.SafeMarkConflictResolved(path, identity)
 	}, func(err error) {
 		if err != nil {

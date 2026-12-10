@@ -292,7 +292,7 @@ func (a *app) submitReplay() {
 	if kind == "revert" {
 		label = "Reverting"
 	}
-	a.session.do(label, func(repo *git.Repo) error {
+	a.session.Do(label, func(repo *git.Repo) error {
 		if len(many) > 0 {
 			return replayManyWithGuard(repo, kind, expectedHead, expectedBranch, many, opts)
 		}
@@ -473,7 +473,7 @@ func (a *app) recoverOperation(action string) {
 	if action == "skip" {
 		label = "Skipping"
 	}
-	a.session.do(label, func(repo *git.Repo) error {
+	a.session.Do(label, func(repo *git.Repo) error {
 		return recoverOperationWithGuard(repo, action, captured)
 	})
 }
@@ -556,7 +556,7 @@ func (a *app) submitAbortOperation() {
 	if !captured.valid() {
 		return
 	}
-	a.session.do("Aborting", func(repo *git.Repo) error {
+	a.session.Do("Aborting", func(repo *git.Repo) error {
 		return recoverOperationWithGuard(repo, "abort", captured)
 	})
 }

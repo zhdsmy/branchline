@@ -4,13 +4,14 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // reflogPageSize is how many entries one read of the dialog fetches: the
 // page the dialog opens with, and the page every Load More appends.
 const reflogPageSize = 100
 
-// reflogReadScope is the sessionRead scope of the dialog's reflog reads.
+// reflogReadScope is the session.Read scope of the dialog's reflog reads.
 const reflogReadScope = "reflog-entries"
 
 // reflogUIState is the per-app state of the Reflog dialog: the entries the
@@ -87,7 +88,7 @@ func (a *app) closeReflogDialog() {
 	st := reflogUI(a)
 	st.open = false
 	st.gen++
-	a.session.cancelRead(reflogReadScope)
+	a.session.CancelRead(reflogReadScope)
 }
 
 // startReflogRead reads one page of HEAD's reflog through the session's
@@ -101,7 +102,7 @@ func (a *app) startReflogRead(st *reflogUIState, skip int) {
 	st.reading = true
 	st.readErr = ""
 	gen := st.gen
-	started := sessionRead(a.session, reflogReadScope, func(repo *git.Repo) ([]git.ReflogEntry, error) {
+	started := session.Read(a.session, reflogReadScope, func(repo *git.Repo) ([]git.ReflogEntry, error) {
 		return repo.Reflog(skip, reflogPageSize+1)
 	}, func(entries []git.ReflogEntry, err error) {
 		cur := reflogUI(a)
@@ -110,7 +111,7 @@ func (a *app) startReflogRead(st *reflogUIState, skip int) {
 		}
 		cur.reading = false
 		if err != nil {
-			cur.readErr = redactSessionError(err).Error()
+			cur.readErr = session.RedactError(err).Error()
 			return
 		}
 		hasMore := len(entries) > reflogPageSize

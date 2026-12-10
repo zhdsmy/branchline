@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // errPatchExportSuperseded marks a local write skipped because a newer export
@@ -139,7 +140,7 @@ func (a *app) copyFilePatchMenuItem(m *ui.Menu, commit git.Commit, f git.FileCha
 }
 
 // copyPatchReader reads a patch text through read in the background and
-// copies it onto the clipboard. The read runs through sessionRead like the
+// copies it onto the clipboard. The read runs through session.Read like the
 // Save as Patch export's — the same read function for the commit menu's
 // entry — so a canceled, superseded or repo-switched read never copies
 // anything, and a copy chosen twice keeps only the newer one's result. A
@@ -150,7 +151,7 @@ func (a *app) copyFilePatchMenuItem(m *ui.Menu, commit git.Commit, f git.FileCha
 // patchApplyDialog, which every frame of the main window passes, to write
 // with the frame's own context.
 func (a *app) copyPatchReader(read func(*git.Repo) (string, error)) {
-	sessionRead(a.session, "patch-copy", read, func(patch string, err error) {
+	session.Read(a.session, "patch-copy", read, func(patch string, err error) {
 		if err != nil {
 			a.toast = "Cannot copy patch: " + strings.TrimSpace(git.RedactText(err.Error()))
 			return
@@ -177,7 +178,7 @@ func (a *app) exportPatch(hash, path string) {
 
 // exportPatchReader reads a patch text through read in the background and
 // writes it to path on this Mac, toasting the outcome. The read runs through
-// sessionRead without touching disk, so a canceled, superseded or
+// session.Read without touching disk, so a canceled, superseded or
 // repo-switched read never writes anything. Once the read succeeds on the UI
 // thread, the local write runs serialized against other exports and checks
 // the target path's sequence before creating the temporary file and before
@@ -188,7 +189,7 @@ func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error
 	key := filepath.Clean(path)
 	seq := st.nextSeq(key)
 	scope := "patch-export:" + key
-	sessionRead(a.session, scope, read, func(patch string, err error) {
+	session.Read(a.session, scope, read, func(patch string, err error) {
 		if err != nil {
 			a.toast = "Cannot save patch: " + strings.TrimSpace(git.RedactText(err.Error()))
 			return

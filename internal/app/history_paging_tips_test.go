@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // TestRefTipsMatchesRefTipsOfRefs checks RefTips returns exactly the tips
@@ -48,7 +49,7 @@ func TestRefTipsMatchesRefTipsOfRefs(t *testing.T) {
 		if err != nil {
 			t.Fatalf("RefTips %s: %v", what, err)
 		}
-		if want := refTips(refs); !maps.Equal(tips, want) {
+		if want := session.RefTips(refs); !maps.Equal(tips, want) {
 			t.Fatalf("RefTips %s differs from the tips of Refs:\n got %v\nwant %v", what, tips, want)
 		}
 		return tips
@@ -79,7 +80,7 @@ func TestHistoryPagingReadsTipsWithOneCommand(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 	step := 30
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 
@@ -120,7 +121,7 @@ func TestHistoryPagingTipAmendFallsBackToReload(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 	step := 30
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 	if got := h.app.session.Snapshot().Commits[0].Subject; got != "commit 90" {

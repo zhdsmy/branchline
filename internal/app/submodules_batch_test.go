@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -138,7 +139,7 @@ func TestSubmoduleUpdateBatchesBeyondFifty(t *testing.T) {
 	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	rig := installMenuBar(h)
 	openSyncRepo(t, h, super.StoreRepo())

@@ -95,7 +95,7 @@ func openAutoLoadHistory(t *testing.T, name string, n int) (*gitRepoFixture, *te
 // historyAutoLoadState reports the pagination facts the assertions share.
 func historyAutoLoadState(h *testHarness) (commits, logLimit int, more bool) {
 	snap := h.app.session.Snapshot()
-	return len(snap.Commits), h.app.session.logLimit, snap.More
+	return len(snap.Commits), h.app.session.LogLimit, snap.More
 }
 
 // Scrolling the commit list to its end — without ever clicking Load More —
@@ -115,7 +115,7 @@ func TestHistoryAutoLoadAtEnd(t *testing.T) {
 	if _, last := h.app.historyView.list.Visible(); last >= 499 {
 		t.Fatalf("page read waited until last visible row %d, want it to start in the near-end zone before row 499", last)
 	}
-	if got := h.app.session.logLimit; got != 1000 {
+	if got := h.app.session.LogLimit; got != 1000 {
 		t.Fatalf("logLimit after reaching the end = %d, want 1000 (exactly one step)", got)
 	}
 	if !h.app.session.Loading() {
@@ -157,7 +157,7 @@ func TestHistoryAutoLoadNotInMiddle(t *testing.T) {
 	if h.app.session.Loading() {
 		t.Fatal("a page read started while scrolled in the middle of the list")
 	}
-	if got := h.app.session.logLimit; got != 500 {
+	if got := h.app.session.LogLimit; got != 500 {
 		t.Fatalf("logLimit changed in the middle of the list: %d, want 500", got)
 	}
 	if commits, _, _ := historyAutoLoadState(h); commits != 500 {
@@ -225,7 +225,7 @@ func TestHistoryAutoLoadEndKey(t *testing.T) {
 	h.ui.Key(0, ui.KeyEnd)
 	h.ui.Frame()
 
-	if got := h.app.session.logLimit; got != 1000 {
+	if got := h.app.session.LogLimit; got != 1000 {
 		t.Fatalf("logLimit after End at the last row = %d, want 1000", got)
 	}
 	if !h.app.session.Loading() {
@@ -280,7 +280,7 @@ func TestHistoryAutoLoadSkippedWhileBusy(t *testing.T) {
 		}
 		scrollHistoryStep(t, h, -1500)
 	}
-	if got := h.app.session.logLimit; got != 500 {
+	if got := h.app.session.LogLimit; got != 500 {
 		t.Fatalf("logLimit grew while busy: %d, want 500", got)
 	}
 	if commits, _, _ := historyAutoLoadState(h); commits != 500 {
@@ -296,7 +296,7 @@ func TestHistoryAutoLoadSkippedWhileBusy(t *testing.T) {
 	if h.app.session.Loading() {
 		t.Fatal("a queued page read started after the busy write finished")
 	}
-	if got := h.app.session.logLimit; got != 500 {
+	if got := h.app.session.LogLimit; got != 500 {
 		t.Fatalf("logLimit changed after the busy write finished = %d, want 500", got)
 	}
 
@@ -304,7 +304,7 @@ func TestHistoryAutoLoadSkippedWhileBusy(t *testing.T) {
 	if err := h.ui.Click("Load More"); err != nil {
 		t.Fatalf("click Load More after the write: %v\ntexts=%q", err, h.ui.Texts())
 	}
-	if got := h.app.session.logLimit; got != 1000 {
+	if got := h.app.session.LogLimit; got != 1000 {
 		t.Fatalf("logLimit after clicking Load More = %d, want 1000", got)
 	}
 	h.drain()
@@ -324,7 +324,7 @@ func TestHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 		t.Fatal("scrolling to the end started no page read")
 	}
 	worker := h.queue.WaitWorker(t)
-	if got := h.app.session.logLimit; got != 1000 {
+	if got := h.app.session.LogLimit; got != 1000 {
 		t.Fatalf("logLimit after the first read started = %d, want 1000", got)
 	}
 	if !h.app.session.Loading() {
@@ -346,7 +346,7 @@ func TestHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 		}
 		scrollHistoryStep(t, h, 1500)
 	}
-	if got := h.app.session.logLimit; got != 1000 {
+	if got := h.app.session.LogLimit; got != 1000 {
 		t.Fatalf("logLimit grew during the in-flight read: %d, want 1000", got)
 	}
 
@@ -361,7 +361,7 @@ func TestHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 	if err := h.ui.Click("Load More"); err != nil {
 		t.Fatalf("click Load More after the read: %v\ntexts=%q", err, h.ui.Texts())
 	}
-	if got := h.app.session.logLimit; got != 1500 {
+	if got := h.app.session.LogLimit; got != 1500 {
 		t.Fatalf("logLimit after clicking Load More = %d, want 1500", got)
 	}
 	h.drain()

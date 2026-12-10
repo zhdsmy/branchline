@@ -150,7 +150,7 @@ func TestPatchCopyMenuItemDisabledWhileBusy(t *testing.T) {
 	}
 
 	// Before the first snapshot is marked loaded the item is disabled too.
-	h.app.session.loaded = false
+	h.app.session.SetLoadedForTest(false)
 	h.ui.Frame()
 	if err := h.ui.RightClick(row); err != nil {
 		t.Fatalf("right-click commit row while unloaded: %v", err)
@@ -160,7 +160,7 @@ func TestPatchCopyMenuItemDisabledWhileBusy(t *testing.T) {
 		t.Fatalf("choosing Copy as Patch while unloaded = %v, want a disabled error", err)
 	}
 	h.ui.CloseMenu()
-	h.app.session.loaded = true
+	h.app.session.SetLoadedForTest(true)
 	h.ui.Frame()
 	if got := h.ui.Clipboard(); got != "" {
 		t.Fatalf("a disabled unloaded copy wrote %d bytes to the clipboard, want none", len(got))

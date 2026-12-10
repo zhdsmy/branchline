@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // TestRepoTabPostInTabRunsInOwningTab pins the capture-time binding of the
@@ -32,7 +34,7 @@ func TestRepoTabPostInTabRunsInOwningTab(t *testing.T) {
 	postB := h.app.postInTab()
 
 	var order []string
-	var sessions []*repoSession
+	var sessions []*session.Session
 	postB(func() {
 		order = append(order, "B")
 		sessions = append(sessions, h.app.session)
@@ -113,7 +115,7 @@ func TestRepoTabPostInTabInsideRunInTabBindsSwappedTab(t *testing.T) {
 		followUp = h.app.postInTab()
 	})
 
-	var gotSession *repoSession
+	var gotSession *session.Session
 	followUp(func() {
 		gotSession = h.app.session
 	})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 	"github.com/zhdsmy/branchline/internal/update"
 )
@@ -68,7 +69,7 @@ type repoUIState struct {
 type app struct {
 	win       *mygo.Window
 	store     *store.Store
-	session   *repoSession
+	session   *session.Session
 	pal       palette
 	darkKnown bool
 	lastDark  bool
@@ -226,31 +227,31 @@ func newApp(s *store.Store) *app {
 // session of the window shares — read from the store once, so a choice made
 // in one tab is every tab's — and the one activity log every session
 // shares: a write belongs to the application however many tabs it crosses.
-func (a *app) wireSession(s *repoSession) {
-	s.activity = a.activity
-	s.onFirstLoad = a.onRepoFirstLoaded
-	s.settingsFn = a.store.Settings
-	s.diffPrefs = appFeatureState(a, func() *diffPrefs {
+func (a *app) wireSession(s *session.Session) {
+	s.Activity = a.activity
+	s.OnFirstLoad = a.onRepoFirstLoaded
+	s.SettingsFunc = a.store.Settings
+	s.DiffPrefs = appFeatureState(a, func() *session.DiffPrefs {
 		prefs := a.store.Settings()
-		return &diffPrefs{
-			ignoreSpace:  prefs.IgnoreSpace,
-			changesOnly:  prefs.DiffChangesOnly,
-			contextLines: prefs.DiffContextLines,
-			contextSaved: prefs.DiffContextSaved,
-			wrap:         prefs.DiffWrap,
+		return &session.DiffPrefs{
+			IgnoreSpace:  prefs.IgnoreSpace,
+			ChangesOnly:  prefs.DiffChangesOnly,
+			ContextLines: prefs.DiffContextLines,
+			ContextSaved: prefs.DiffContextSaved,
+			Wrap:         prefs.DiffWrap,
 		}
 	})
-	s.dateOrder = a.store.Settings().DateOrder
-	s.saveIgnoreSpace = func(v bool) error {
+	s.SetDateOrder(a.store.Settings().DateOrder)
+	s.SaveIgnoreSpace = func(v bool) error {
 		return saveIgnoreSpacePref(a, v)
 	}
-	s.saveDiffChangesOnly = func(v bool) error {
+	s.SaveDiffChangesOnly = func(v bool) error {
 		return saveDiffChangesOnlyPref(a, v)
 	}
-	s.saveDiffContextLines = func(v int) error {
+	s.SaveDiffContextLines = func(v int) error {
 		return saveDiffContextLinesPref(a, v)
 	}
-	s.saveDiffWrap = func(v bool) error {
+	s.SaveDiffWrap = func(v bool) error {
 		return saveDiffWrapPref(a, v)
 	}
 }
@@ -291,7 +292,7 @@ func (a *app) buildGitRepo(meta store.Repo) *git.Repo {
 		prefs := a.store.Settings()
 		return git.New(meta.ExecutorFor(prefs))
 	}
-	return defaultOpenGitRepo(meta)
+	return session.DefaultOpenGitRepo(meta)
 }
 
 func (a *app) redraw() {

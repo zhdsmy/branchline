@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // Load More pagination of a linear history on a configured Linux SSH
@@ -23,8 +24,8 @@ func TestConfiguredLinuxHistoryPagingLinear(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("SSH snapshot load failed: %v", err)
 	}
-	if got := len(h.app.session.Snapshot().Commits); got != defaultSSHLogLimit {
-		t.Fatalf("SSH first page = %d commits, want %d", got, defaultSSHLogLimit)
+	if got := len(h.app.session.Snapshot().Commits); got != session.DefaultSSHLogLimit {
+		t.Fatalf("SSH first page = %d commits, want %d", got, session.DefaultSSHLogLimit)
 	}
 
 	h.app.session.LoadMore(0)
@@ -55,8 +56,8 @@ func TestConfiguredLinuxHistoryPagingMerges(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("SSH snapshot load failed: %v", err)
 	}
-	if got := len(h.app.session.Snapshot().Commits); got != defaultSSHLogLimit {
-		t.Fatalf("SSH first page = %d commits, want %d", got, defaultSSHLogLimit)
+	if got := len(h.app.session.Snapshot().Commits); got != session.DefaultSSHLogLimit {
+		t.Fatalf("SSH first page = %d commits, want %d", got, session.DefaultSSHLogLimit)
 	}
 
 	h.app.session.LoadMore(0)

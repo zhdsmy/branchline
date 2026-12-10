@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sshkey"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -266,7 +267,7 @@ func (a *app) saveSSHKeySettings(prefs store.Settings) error {
 	if err := a.store.SetSettings(prefs); err != nil {
 		return err
 	}
-	a.forEachSession((*repoSession).RebuildExecutor)
+	a.forEachSession((*session.Session).RebuildExecutor)
 	return nil
 }
 

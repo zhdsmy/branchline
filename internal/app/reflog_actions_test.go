@@ -228,7 +228,7 @@ func TestReflogMenuItemsDisabledWhileBusy(t *testing.T) {
 	h.drain()
 
 	h.queue.PauseWorkers()
-	started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+	started := h.app.session.Do("Test write", func(*git.Repo) error { return nil })
 	if !started {
 		t.Fatal("could not start the write")
 	}

@@ -227,7 +227,7 @@ func TestHistoryLoadMoreFetchesOlderCommits(t *testing.T) {
 
 	// Narrow the page size through the session so pagination is observable
 	// without hundreds of commits, the same hook session_test.go uses.
-	h.app.session.logLimit = 5
+	h.app.session.LogLimit = 5
 	h.app.session.Reload()
 	h.drain()
 
@@ -289,7 +289,7 @@ func TestHistoryLoadMoreFetchesOlderCommits(t *testing.T) {
 }
 
 // While a real UI write operation (Stage on Local Changes) holds the session
-// busy, Load More is disabled and clicking it cannot accumulate logLimit;
+// busy, Load More is disabled and clicking it cannot accumulate LogLimit;
 // once the write finishes and the snapshot reload completes, the button is
 // usable again.
 func TestHistoryLoadMoreDisabledWhileWriteBusy(t *testing.T) {
@@ -301,7 +301,7 @@ func TestHistoryLoadMoreDisabledWhileWriteBusy(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	h.app.session.logLimit = 5
+	h.app.session.LogLimit = 5
 	h.app.session.Reload()
 	h.drain()
 
@@ -312,7 +312,7 @@ func TestHistoryLoadMoreDisabledWhileWriteBusy(t *testing.T) {
 	if got := len(h.app.session.Snapshot().Commits); got != 5 || !h.app.session.Snapshot().More {
 		t.Fatalf("initial page = %d commits (More=%v), want 5 (More=true)", got, h.app.session.Snapshot().More)
 	}
-	limitBefore := h.app.session.logLimit
+	limitBefore := h.app.session.LogLimit
 
 	// Trigger a real UI write from Local Changes while workers are paused so
 	// the session stays busy without loading, then navigate back to History.
@@ -348,8 +348,8 @@ func TestHistoryLoadMoreDisabledWhileWriteBusy(t *testing.T) {
 		t.Fatalf("click disabled Load More: %v", err)
 	}
 	h.ui.Frame()
-	if h.app.session.logLimit != limitBefore {
-		t.Fatalf("logLimit grew while busy: %d -> %d, want unchanged", limitBefore, h.app.session.logLimit)
+	if h.app.session.LogLimit != limitBefore {
+		t.Fatalf("logLimit grew while busy: %d -> %d, want unchanged", limitBefore, h.app.session.LogLimit)
 	}
 	if got := len(h.app.session.Snapshot().Commits); got != 5 {
 		t.Fatalf("commits changed while busy: %d, want still 5", got)

@@ -179,11 +179,11 @@ func TestStateRefreshFixBisectInProgressStaysQuiet(t *testing.T) {
 	// load generation must never advance, as it does not for a quiet
 	// repository.
 	for i := 1; i <= 2; i++ {
-		genBefore := h.app.session.loadGen
+		genBefore := h.app.session.LoadGeneration()
 		rig.clock.advance(61 * time.Second)
 		tickAutoRefresh(t, h)
 		checkStamped(t, rig, fmt.Sprintf("quiet bisect check %d", i))
-		if got := h.app.session.loadGen - genBefore; got != 0 {
+		if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 			t.Fatalf("quiet bisect check %d advanced the load generation by %d, want 0 — an unchanged bisect must not reload", i, got)
 		}
 		if got := h.app.session.Snapshot().Status.State; got != "bisect" {

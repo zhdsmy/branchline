@@ -6,9 +6,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
-// gitignoreTemplateCountScope is the sessionRead scope of the template
+// gitignoreTemplateCountScope is the session.Read scope of the template
 // dialog's untracked-file count: a new choice supersedes the read in
 // flight, and closing the dialog cancels it.
 const gitignoreTemplateCountScope = "gitignore-template-count"
@@ -81,7 +82,7 @@ func (a *app) closeGitignoreTemplateDialog() {
 	st := gitignoreTemplateUI(a)
 	st.open = false
 	st.gen++
-	a.session.cancelRead(gitignoreTemplateCountScope)
+	a.session.CancelRead(gitignoreTemplateCountScope)
 }
 
 // startGitignoreTemplateCount reads how many untracked files the chosen
@@ -98,7 +99,7 @@ func (a *app) startGitignoreTemplateCount() {
 	st.counting = true
 	st.countErr = ""
 	gen := st.gen
-	started := sessionRead(a.session, gitignoreTemplateCountScope, func(repo *git.Repo) ([]string, error) {
+	started := session.Read(a.session, gitignoreTemplateCountScope, func(repo *git.Repo) ([]string, error) {
 		return repo.CheckIgnore(tpl.Patterns)
 	}, func(matched []string, err error) {
 		cur := gitignoreTemplateUI(a)
@@ -109,7 +110,7 @@ func (a *app) startGitignoreTemplateCount() {
 		cur.countFor = tpl.Name
 		cur.count = len(matched)
 		if err != nil {
-			cur.countErr = redactSessionError(err).Error()
+			cur.countErr = session.RedactError(err).Error()
 		}
 	})
 	if !started {
@@ -143,10 +144,10 @@ func (a *app) submitGitignoreTemplate() {
 	tpl := st.templates[st.selected]
 	st.open = false
 	st.gen++
-	a.session.cancelRead(gitignoreTemplateCountScope)
+	a.session.CancelRead(gitignoreTemplateCountScope)
 	name, patterns := tpl.Name, tpl.Patterns
 	var added int
-	a.session.doThen("Update .gitignore", func(repo *git.Repo) error {
+	a.session.DoThen("Update .gitignore", func(repo *git.Repo) error {
 		n, err := repo.AddToGitignore(patterns)
 		added = n
 		return err
@@ -315,7 +316,7 @@ func (a *app) addIgnoreRule(rule string) {
 		return
 	}
 	var added int
-	a.session.doThen("Update .gitignore", func(repo *git.Repo) error {
+	a.session.DoThen("Update .gitignore", func(repo *git.Repo) error {
 		n, err := repo.AddToGitignore(rule)
 		added = n
 		return err

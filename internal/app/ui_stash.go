@@ -316,7 +316,7 @@ func (a *app) quickStash() {
 	if !a.quickStashEnabled() {
 		return
 	}
-	a.session.do("Quick Stash", func(r *git.Repo) error {
+	a.session.Do("Quick Stash", func(r *git.Repo) error {
 		return stashSaveWithGuard(r, "", true)
 	})
 }
@@ -447,7 +447,7 @@ func (a *app) openDropStashDialog(s git.Stash) {
 // dialog, same identity capture and worker verification as the apply path.
 func (a *app) popStash(s git.Stash) {
 	target := captureStashTarget(a.session.Snapshot().Stashes, s)
-	a.session.do("Pop "+s.Name, func(r *git.Repo) error {
+	a.session.Do("Pop "+s.Name, func(r *git.Repo) error {
 		return stashApplyWithGuard(r, target.selection, target.groupCount, git.StashApplyOptions{Pop: true, Index: true})
 	})
 }
@@ -611,13 +611,13 @@ func (a *app) submitSaveStash() {
 		files := stashSelectedFiles(a.session.Snapshot().Status, untracked)
 		paths := stashSaveSubmitPaths(files, st.saveChecked)
 		a.closeSaveStashDialog()
-		a.session.do("Save Stash", func(r *git.Repo) error {
+		a.session.Do("Save Stash", func(r *git.Repo) error {
 			return stashSaveSelectedWithGuard(r, message, paths, untracked)
 		})
 		return
 	}
 	a.closeSaveStashDialog()
-	a.session.do("Save Stash", func(r *git.Repo) error {
+	a.session.Do("Save Stash", func(r *git.Repo) error {
 		return stashSaveWithGuard(r, message, untracked)
 	})
 }
@@ -695,7 +695,7 @@ func (a *app) submitApplyStash() {
 	if pop {
 		label = "Pop " + target.name
 	}
-	a.session.do(label, func(r *git.Repo) error {
+	a.session.Do(label, func(r *git.Repo) error {
 		return stashApplyWithGuard(r, target.selection, target.groupCount, git.StashApplyOptions{Pop: pop, Index: index})
 	})
 }
@@ -756,7 +756,7 @@ func (a *app) submitDropStash() {
 	st := a.stashUI()
 	target := st.dropTarget
 	a.closeDropStashDialog()
-	a.session.do("Drop "+target.name, func(r *git.Repo) error {
+	a.session.Do("Drop "+target.name, func(r *git.Repo) error {
 		return stashDropWithGuard(r, target.selection, target.groupCount)
 	})
 }

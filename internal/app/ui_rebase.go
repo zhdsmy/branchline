@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // rebaseUIState is the per-app state of the non-interactive rebase: the
@@ -43,7 +44,7 @@ func rebaseUI(a *app) *rebaseUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		if st.open || st.inspecting {
-			a.session.cancelRead("rebase-inspect")
+			a.session.CancelRead("rebase-inspect")
 		}
 		st.clearRebaseDraft()
 	}
@@ -185,7 +186,7 @@ type rebaseInspection struct {
 func (a *app) startRebaseInspection(st *rebaseUIState) {
 	onto := st.ontoRev
 	st.inspecting = true
-	sessionRead(a.session, "rebase-inspect", func(repo *git.Repo) (rebaseInspection, error) {
+	session.Read(a.session, "rebase-inspect", func(repo *git.Repo) (rebaseInspection, error) {
 		res := rebaseInspection{}
 		caps, err := repo.Capabilities()
 		res.caps = caps
@@ -286,7 +287,7 @@ func (a *app) rebaseDialog(c *ui.Context) {
 func (a *app) closeRebaseModal() {
 	st := rebaseUI(a)
 	if st.open || st.inspecting {
-		a.session.cancelRead("rebase-inspect")
+		a.session.CancelRead("rebase-inspect")
 	}
 	st.clearRebaseDraft()
 }
@@ -311,7 +312,7 @@ func (a *app) submitRebase() {
 	expectedHead := st.expectedHead
 	expectedBranch := st.branch
 	a.closeRebaseModal()
-	a.session.do("Rebasing", func(repo *git.Repo) error {
+	a.session.Do("Rebasing", func(repo *git.Repo) error {
 		return rebaseWithGuard(repo, expectedHead, expectedBranch, ontoRev, expectedOntoOID, opts)
 	})
 }

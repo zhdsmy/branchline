@@ -160,7 +160,7 @@ func TestRepoTabOpenAlreadyOpenInsideRunInTabSwitchesCleanly(t *testing.T) {
 	sessLinked := h.app.session
 
 	// Return to tab 0 (repoMain), open the linked worktree's context menu,
-	// pause workers, and click Open so the sessionRead runs in background.
+	// pause workers, and click Open so the session.Read runs in background.
 	h.app.switchTab(0)
 	h.drain()
 	menu := openWorktreeMenu(t, h, linked)

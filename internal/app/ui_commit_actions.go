@@ -308,7 +308,7 @@ func (a *app) submitReset() {
 	expectedHead := st.resetExpectedHead
 	expectedBranch := st.resetBranch
 	a.closeResetModal("confirm")
-	a.session.do("Resetting", func(repo *git.Repo) error {
+	a.session.Do("Resetting", func(repo *git.Repo) error {
 		return resetWithGuard(repo, expectedHead, expectedBranch, target, mode)
 	})
 }

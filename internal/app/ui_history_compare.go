@@ -8,11 +8,12 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // historyCompare is the two-commit comparison state of the History page.
 // All fields are owned by the UI thread; the background file-list read
-// publishes through sessionRead with the fixed scope "history-compare".
+// publishes through session.Read with the fixed scope "history-compare".
 type historyCompareState struct {
 	// base is the older side of the comparison, target the newer one: the
 	// files and diffs are those of git diff <base> <target>. By default base
@@ -314,9 +315,9 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 // is dropped, so nothing of it can surface under the new mode.
 func (a *app) exitHistoryMode() {
 	hv := &a.historyView
-	a.session.cancelRead("history-detail")
-	a.session.cancelRead("history-compare")
-	a.session.cancelRead("history-compare-local")
+	a.session.CancelRead("history-detail")
+	a.session.CancelRead("history-compare")
+	a.session.CancelRead("history-compare-local")
 	hv.diff.Clear(a.session, "history-diff")
 	hv.detail = git.CommitDetail{}
 	hv.detailErr = nil
@@ -334,7 +335,7 @@ func (a *app) exitHistoryMode() {
 // startHistoryCompareLoad begins the asynchronous read of the files changed
 // between the comparison's base and target under the "history-compare"
 // scope. Only the hashes cross into the worker. Results of superseded reads
-// are discarded by sessionRead itself; done additionally checks the state
+// are discarded by session.Read itself; done additionally checks the state
 // still compares the same commits in the same direction before applying, so
 // a slow read cannot surface after the selection changed or the direction
 // was swapped.
@@ -349,7 +350,7 @@ func (a *app) startHistoryCompareLoad() {
 	hv.compare.fileList = ui.ListState{}
 	hv.compare.tree = historyTreeView{}
 	hv.diff.Clear(a.session, "history-diff")
-	started := sessionRead(a.session, "history-compare", func(repo *git.Repo) ([]git.FileChange, error) {
+	started := session.Read(a.session, "history-compare", func(repo *git.Repo) ([]git.FileChange, error) {
 		return repo.RangeFiles(baseHash, targetHash)
 	}, func(files []git.FileChange, err error) {
 		if hv.compare.base.Hash != baseHash || hv.compare.target.Hash != targetHash {

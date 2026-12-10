@@ -206,7 +206,7 @@ func (a *app) trackLargeFiles() {
 		paths = append(paths, f.Path)
 	}
 	closeLargeFilesDialog(st)
-	a.session.doThen("Track with Git LFS", func(repo *git.Repo) error {
+	a.session.DoThen("Track with Git LFS", func(repo *git.Repo) error {
 		return repo.LFSTrackFiles(paths)
 	}, func(err error) {
 		if err != nil {

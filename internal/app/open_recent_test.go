@@ -446,8 +446,7 @@ func TestOpenRecentEnabledFollowsDialogGate(t *testing.T) {
 	// Turning the session busy leaves Open Recent enabled and applies nothing
 	// to its items: only the dialog gate greys them.
 	rig.resetCounters()
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	h.ui.Frame()
 	for _, id := range ids {
 		if !rig.states[id] {
@@ -457,8 +456,7 @@ func TestOpenRecentEnabledFollowsDialogGate(t *testing.T) {
 			t.Errorf("busy transition applied item %q %d time(s), want 0", id, rig.applied[id])
 		}
 	}
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 }
 
 // A click resolving to no app — the getter answers nil before startup

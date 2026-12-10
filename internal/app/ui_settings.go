@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -361,7 +362,7 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		if err := a.store.SetSettings(cur); err != nil {
 			return err
 		}
-		a.forEachSession(func(s *repoSession) { s.SetDateOrder(byDate) })
+		a.forEachSession(func(s *session.Session) { s.SetDateOrder(byDate) })
 		a.redraw()
 		return nil
 	})

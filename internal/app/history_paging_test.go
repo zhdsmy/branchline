@@ -10,6 +10,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -179,7 +180,7 @@ func historyPagingTwoRootStream(n int) string {
 // graph: the reference every paged result must match exactly.
 func fullLoadCommits(t *testing.T, meta store.Repo, limit int, dateOrder bool) ([]git.Commit, []git.GraphRow) {
 	t.Helper()
-	repo := defaultOpenGitRepo(meta)
+	repo := session.DefaultOpenGitRepo(meta)
 	snap, err := repository.Load(repo, repository.Options{
 		SkipCapabilities: true,
 		Log:              git.LogOptions{Limit: limit, DateOrder: dateOrder},
@@ -221,7 +222,7 @@ func assertMatchesFullLoad(t *testing.T, h *testHarness, count int, dateOrder bo
 // returns the number of commits loaded.
 func loadCommitsThroughPaging(t *testing.T, h *testHarness, step, rounds int) int {
 	t.Helper()
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 	if got := len(h.app.session.Snapshot().Commits); got != step {
@@ -356,7 +357,7 @@ func TestHistoryPagingMatchesFullLoadBoundaryOnMerge(t *testing.T) {
 	}
 
 	step := 500
-	h.app.session.logLimit = boundary + 1
+	h.app.session.LogLimit = boundary + 1
 	h.app.session.Reload()
 	h.drain()
 
@@ -393,7 +394,7 @@ func TestHistoryPagingHistoryChangedFallsBackToReload(t *testing.T) {
 	h.drain()
 
 	step := 30
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 	if got := len(h.app.session.Snapshot().Commits); got != step {
@@ -415,7 +416,7 @@ func TestHistoryPagingHistoryChangedFallsBackToReload(t *testing.T) {
 		t.Fatalf("load error after fallback: %v", err)
 	}
 	loaded := len(h.app.session.Snapshot().Commits)
-	// logLimit grew to 60 while the history holds 91 commits: a correct
+	// LogLimit grew to 60 while the history holds 91 commits: a correct
 	// fallback reload reads exactly 60 including the outside commit.
 	if loaded != 60 {
 		t.Fatalf("loaded commits = %d, want 60 after the fallback reload", loaded)
@@ -443,7 +444,7 @@ func TestHistoryPagingDetachedHeadMoveFallsBackToReload(t *testing.T) {
 	h.drain()
 
 	step := 30
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 	if got := len(h.app.session.Snapshot().Commits); got != step {
@@ -464,7 +465,7 @@ func TestHistoryPagingDetachedHeadMoveFallsBackToReload(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("load error after fallback: %v", err)
 	}
-	// logLimit grew to 60 while the walk from the moved HEAD holds exactly
+	// LogLimit grew to 60 while the walk from the moved HEAD holds exactly
 	// 60 commits: the fallback reload reads them all.
 	loaded := len(h.app.session.Snapshot().Commits)
 	if loaded != 60 {
@@ -485,7 +486,7 @@ func TestHistoryPagingDiscardedOnRepoSwitch(t *testing.T) {
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
 
-	h.app.session.logLimit = 100
+	h.app.session.LogLimit = 100
 	h.app.session.Reload()
 	h.drain()
 
@@ -522,7 +523,7 @@ func TestHistoryPagingDiscardedWhenReloadIntervenes(t *testing.T) {
 	// The fixture must genuinely order differently by date than by topology
 	// within the window the test inspects, or it proves nothing.
 	meta := store.Repo{Kind: store.Local, Path: repo.Path(), Name: "paging-intervene"}
-	probe := defaultOpenGitRepo(meta)
+	probe := session.DefaultOpenGitRepo(meta)
 	topo, err := probe.Log(git.LogOptions{Limit: 200})
 	if err != nil {
 		t.Fatalf("probe topo walk: %v", err)
@@ -539,7 +540,7 @@ func TestHistoryPagingDiscardedWhenReloadIntervenes(t *testing.T) {
 	h.openRepo(meta)
 	h.drain()
 
-	h.app.session.logLimit = 100
+	h.app.session.LogLimit = 100
 	h.app.session.Reload()
 	h.drain()
 
@@ -571,11 +572,11 @@ func TestHistoryPagingDeferredWhileWriteBusy(t *testing.T) {
 
 	q := newUIQueue()
 	t.Cleanup(q.releaseAllAndWait)
-	s := newRepoSession(q.post, q.spawn, defaultOpenGitRepo)
+	s := session.New(q.post, q.spawn, session.DefaultOpenGitRepo)
 	s.Open(repo.StoreRepo())
 	q.Drain(t)
 
-	s.logLimit = 5
+	s.LogLimit = 5
 	s.Reload()
 	q.Drain(t)
 	if got := len(s.Snapshot().Commits); got != 5 {
@@ -583,7 +584,7 @@ func TestHistoryPagingDeferredWhileWriteBusy(t *testing.T) {
 	}
 
 	q.PauseWorkers()
-	if ok := s.do("Write", func(r *git.Repo) error {
+	if ok := s.Do("Write", func(r *git.Repo) error {
 		return r.Run("branch", "busy-write")
 	}); !ok {
 		t.Fatal("write was rejected unexpectedly")
@@ -632,8 +633,8 @@ func TestHistoryPagingLoopbackSSH(t *testing.T) {
 	if err := h.app.session.LoadErr(); err != nil {
 		t.Fatalf("SSH snapshot load failed: %v", err)
 	}
-	if got := len(h.app.session.Snapshot().Commits); got != defaultSSHLogLimit {
-		t.Fatalf("SSH first page = %d commits, want %d", got, defaultSSHLogLimit)
+	if got := len(h.app.session.Snapshot().Commits); got != session.DefaultSSHLogLimit {
+		t.Fatalf("SSH first page = %d commits, want %d", got, session.DefaultSSHLogLimit)
 	}
 
 	for i := 0; i < 2; i++ {
@@ -667,7 +668,7 @@ func TestHistoryPagingSearchFindNextAcrossPages(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	h.app.session.logLimit = 500
+	h.app.session.LogLimit = 500
 	h.app.session.Reload()
 	h.drain()
 
@@ -783,7 +784,7 @@ func TestHistoryPagingLogRevsWithSkip(t *testing.T) {
 	}
 	historyPagingImport(t, repo, b.String())
 
-	r := defaultOpenGitRepo(repo.StoreRepo())
+	r := session.DefaultOpenGitRepo(repo.StoreRepo())
 	refs, err := r.Refs()
 	if err != nil {
 		t.Fatalf("read refs: %v", err)
@@ -876,7 +877,7 @@ func TestHistoryPagingAutoRefreshConcurrency(t *testing.T) {
 	h.drain()
 
 	step := 30
-	h.app.session.logLimit = step
+	h.app.session.LogLimit = step
 	h.app.session.Reload()
 	h.drain()
 

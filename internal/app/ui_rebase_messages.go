@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -163,7 +164,7 @@ func interactiveRebaseMessages(a *app) *interactiveRebaseMessagesState {
 	})
 	if gen := a.session.Generation(); ms.repoGen != gen {
 		if ms.reading {
-			a.session.cancelRead("ir-msg")
+			a.session.CancelRead("ir-msg")
 		}
 		ms.resetInteractiveRebaseMessages(gen)
 	}
@@ -193,7 +194,7 @@ func (ms *interactiveRebaseMessagesState) resetInteractiveRebaseMessages(gen uin
 func (a *app) clearInteractiveRebaseMessages() {
 	ms := interactiveRebaseMessages(a)
 	ms.resetInteractiveRebaseMessages(a.session.Generation())
-	a.session.cancelRead("ir-msg")
+	a.session.CancelRead("ir-msg")
 }
 
 // interactiveRebaseMessageTargets collects the chains whose execution needs
@@ -328,7 +329,7 @@ func ensureInteractiveRebaseMessages(a *app, st *interactiveRebaseUIState) {
 	if len(ms.failed) == 0 {
 		ms.readErr = nil
 	}
-	ok := sessionRead(a.session, "ir-msg", func(repo *git.Repo) (map[string]string, error) {
+	ok := session.Read(a.session, "ir-msg", func(repo *git.Repo) (map[string]string, error) {
 		results := make(map[string]string, len(hashes))
 		var firstErr error
 		for _, hash := range hashes {

@@ -44,7 +44,7 @@ var goroutineClasses = []struct {
 	{"exec-child", []string{"os/exec.(*Cmd).watchCtx"}},
 	{"repo-load", []string{"internal/repository.Load", "internal/repository.Poll"}},
 	{"git-io", []string{"zhdsmy/branchline/internal/git."}},
-	{"session-worker", []string{"repoSession"}},
+	{"session-worker", []string{"internal/session.(*Session)"}},
 	{"test-harness", []string{"zhdsmy/branchline/internal/app_test", "uiQueue", "testing.tRunner", "zhdsmy/branchline/internal/sshtest"}},
 	{"app-other", []string{"zhdsmy/branchline/internal/app."}},
 	{"mygo-other", []string{"egoist/mygo"}},

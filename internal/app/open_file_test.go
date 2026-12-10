@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -756,7 +757,7 @@ func TestOpenFileOpenWithReentryIgnoredWhilePickerOpen(t *testing.T) {
 	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	capture, snapParent := installOpenFileSeams(t, h)
 	openHistoryPage(t, h, repo.StoreRepo())
@@ -883,7 +884,7 @@ func TestOpenFileReadOnlyLeavesRepoUntouched(t *testing.T) {
 	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	capture, snapParent := installOpenFileSeams(t, h)
 	capture.setPickResult("/Applications/Fake Editor.app")

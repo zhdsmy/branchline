@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -106,8 +107,8 @@ func TestConfiguredLinuxHistoryListDetailDiffAndLoadMore(t *testing.T) {
 	if snap.Status.Head != wantHead {
 		t.Fatalf("snapshot HEAD = %q, want %q", snap.Status.Head, wantHead)
 	}
-	if len(snap.Commits) != defaultSSHLogLimit {
-		t.Fatalf("SSH first page commits = %d, want %d", len(snap.Commits), defaultSSHLogLimit)
+	if len(snap.Commits) != session.DefaultSSHLogLimit {
+		t.Fatalf("SSH first page commits = %d, want %d", len(snap.Commits), session.DefaultSSHLogLimit)
 	}
 	if !snap.More {
 		t.Fatal("SSH snapshot.More = false, want true with 1022 commits")

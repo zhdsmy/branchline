@@ -10,10 +10,11 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
-// lfsReadScope and lfsPreviewScope are the sessionRead scopes of the Git
+// lfsReadScope and lfsPreviewScope are the session.Read scopes of the Git
 // LFS dialog: the status read of opening and the preview of a pattern.
 // Separate scopes keep a preview from superseding the status read.
 const (
@@ -126,9 +127,9 @@ func (a *app) closeLFSDialog() {
 	st := lfsUI(a)
 	st.open = false
 	st.gen++
-	a.session.cancelRead(lfsReadScope)
-	a.session.cancelRead(lfsPreviewScope)
-	a.session.cancelRead(lfsFilesScope)
+	a.session.CancelRead(lfsReadScope)
+	a.session.CancelRead(lfsPreviewScope)
+	a.session.CancelRead(lfsFilesScope)
 }
 
 // lfsStatus is what one status read produces.
@@ -148,7 +149,7 @@ func (a *app) startLFSRead(st *lfsUIState) {
 	st.reading = true
 	st.readErr = ""
 	gen := st.gen
-	started := sessionRead(a.session, lfsReadScope, func(repo *git.Repo) (lfsStatus, error) {
+	started := session.Read(a.session, lfsReadScope, func(repo *git.Repo) (lfsStatus, error) {
 		version, err := repo.LFSVersion()
 		if err != nil {
 			if errors.Is(err, git.ErrNoLFS) {
@@ -177,7 +178,7 @@ func (a *app) startLFSRead(st *lfsUIState) {
 		}
 		cur.reading = false
 		if err != nil {
-			cur.readErr = redactSessionError(err).Error()
+			cur.readErr = session.RedactError(err).Error()
 			return
 		}
 		cur.noLFS = res.noLFS
@@ -207,7 +208,7 @@ func (a *app) submitLFSSetup() {
 	if !st.open || a.session.Busy() {
 		return
 	}
-	a.session.doThen("Set Up Git LFS", func(repo *git.Repo) error {
+	a.session.DoThen("Set Up Git LFS", func(repo *git.Repo) error {
 		return repo.LFSInstall()
 	}, func(err error) {
 		if err == nil {
@@ -238,7 +239,7 @@ func (a *app) startLFSPreview() {
 	st.previewing = true
 	st.previewErr = ""
 	gen := st.gen
-	started := sessionRead(a.session, lfsPreviewScope, func(repo *git.Repo) ([]string, error) {
+	started := session.Read(a.session, lfsPreviewScope, func(repo *git.Repo) ([]string, error) {
 		return repo.LFSMatches([]string{pattern})
 	}, func(files []string, err error) {
 		cur := lfsUI(a)
@@ -247,7 +248,7 @@ func (a *app) startLFSPreview() {
 		}
 		cur.previewing = false
 		if err != nil {
-			cur.previewErr = redactSessionError(err).Error()
+			cur.previewErr = session.RedactError(err).Error()
 			cur.previewFor = pattern
 			cur.previewFiles = nil
 			return
@@ -269,7 +270,7 @@ func (a *app) submitLFSTrack() {
 	if !st.open || pattern == "" || a.session.Busy() {
 		return
 	}
-	a.session.doThen("Track Git LFS Pattern", func(repo *git.Repo) error {
+	a.session.DoThen("Track Git LFS Pattern", func(repo *git.Repo) error {
 		return repo.LFSTrackAll([]string{pattern})
 	}, func(err error) {
 		if err != nil {
@@ -282,7 +283,7 @@ func (a *app) submitLFSTrack() {
 			cur.previewFor = ""
 			cur.previewFiles = nil
 			cur.previewErr = ""
-			a.session.cancelRead(lfsPreviewScope)
+			a.session.CancelRead(lfsPreviewScope)
 			// The re-read restarts even when one is already in flight —
 			// a read the session supersedes answers nothing — so a second
 			// track finishing while the first one's re-read still runs,
@@ -309,7 +310,7 @@ func (a *app) submitLFSFetch() {
 		return
 	}
 	remote := st.lfsObjectRemote()
-	a.session.doThen("Fetch Git LFS Objects", func(repo *git.Repo) error {
+	a.session.DoThen("Fetch Git LFS Objects", func(repo *git.Repo) error {
 		return repo.LFSFetch(remote)
 	}, func(err error) {
 		if err == nil {
@@ -326,7 +327,7 @@ func (a *app) submitLFSPull() {
 		return
 	}
 	remote := st.lfsObjectRemote()
-	a.session.doThen("Pull Git LFS Objects", func(repo *git.Repo) error {
+	a.session.DoThen("Pull Git LFS Objects", func(repo *git.Repo) error {
 		return repo.LFSPull(remote)
 	}, func(err error) {
 		if err == nil {
@@ -346,7 +347,7 @@ func (a *app) submitLFSPrune() {
 		return
 	}
 	st.pruneConfirming = false
-	a.session.doThen("Prune Git LFS Objects", func(repo *git.Repo) error {
+	a.session.DoThen("Prune Git LFS Objects", func(repo *git.Repo) error {
 		return repo.LFSPrune()
 	}, func(err error) {
 		if err == nil {

@@ -436,7 +436,9 @@ func TestWorktreeSidebarRowCacheTracksWorktrees(t *testing.T) {
 	if len(snap.Worktrees) != 2 {
 		t.Fatalf("fixture: snapshot holds %d worktrees, want 2", len(snap.Worktrees))
 	}
-	h.app.session.snapshot.Worktrees = snap.Worktrees[:1]
+	trimmed := snap
+	trimmed.Worktrees = snap.Worktrees[:1]
+	h.app.session.SetSnapshotForTest(trimmed)
 	h.ui.Frame()
 	rows := h.app.refsView.sidebarRows.rows
 	if sameBackingSlice(before, rows) {
@@ -651,7 +653,7 @@ func TestWorktreeMenuDisabledStates(t *testing.T) {
 	// While a write is in flight both items disable on the linked row too,
 	// and Copy Path keeps working.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if !h.app.session.Busy() {
@@ -1372,7 +1374,7 @@ func TestWorktreeRemoveDialogCancelEscapeReturnAndBusy(t *testing.T) {
 
 	// While a write runs, the Confirm button is disabled.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Remove Worktree"); !ok || !btn.Disabled {

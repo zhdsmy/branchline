@@ -78,7 +78,7 @@ func (a *app) branchTrackingMenuItems(m *ui.Menu, br git.Branch) {
 func (a *app) fastForwardBranch(br git.Branch, upstreamRef, upstreamHash string) {
 	name, hash, current := br.Name, br.Hash, br.Current
 	upstream := br.Upstream
-	a.session.do("Fast-forwarding "+name, func(r *git.Repo) error {
+	a.session.Do("Fast-forwarding "+name, func(r *git.Repo) error {
 		return fastForwardWithGuard(r, name, hash, current, upstream, upstreamRef, upstreamHash)
 	})
 }
@@ -138,13 +138,13 @@ func fastForwardWithGuard(r *git.Repo, branch, branchHash string, wasCurrent boo
 // tracking setting that changed since the click belongs to someone else's
 // decision, never to this one.
 func (a *app) trackBranch(branch, upstream, expectedUpstream string) {
-	a.session.do("Tracking "+upstream, func(r *git.Repo) error {
+	a.session.Do("Tracking "+upstream, func(r *git.Repo) error {
 		return trackBranchWithGuard(r, branch, upstream, expectedUpstream)
 	})
 }
 
 func (a *app) unsetUpstream(branch, expectedUpstream string) {
-	a.session.do("Removing tracking reference", func(r *git.Repo) error {
+	a.session.Do("Removing tracking reference", func(r *git.Repo) error {
 		return unsetUpstreamWithGuard(r, branch, expectedUpstream)
 	})
 }

@@ -350,7 +350,7 @@ func TestHistoryFilterFirstParentLoadMore(t *testing.T) {
 	}
 	h.drain()
 
-	h.app.session.logLimit = 3
+	h.app.session.LogLimit = 3
 	h.app.session.Reload()
 	h.drain()
 

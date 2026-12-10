@@ -70,7 +70,7 @@ func (st *checkoutBlockedUIState) clear() {
 func (a *app) checkoutOfferingStash(label, target string, run func(r *git.Repo, force bool) error) {
 	var blocked git.CheckoutBlocked
 	wasBlocked := false
-	a.session.doThen(label, func(r *git.Repo) error {
+	a.session.DoThen(label, func(r *git.Repo) error {
 		err := run(r, false)
 		blocked, wasBlocked = git.CheckoutBlockedBy(err)
 		return err
@@ -178,12 +178,12 @@ func (a *app) submitCheckoutBlocked() {
 		return
 	}
 	if choice == checkoutBlockedDiscard {
-		a.session.do(label, func(r *git.Repo) error {
+		a.session.Do(label, func(r *git.Repo) error {
 			return run(r, true)
 		})
 		return
 	}
-	a.session.do(label, func(r *git.Repo) error {
+	a.session.Do(label, func(r *git.Repo) error {
 		return r.WithSavedChanges("Branchline checkout", func() error {
 			return run(r, false)
 		})

@@ -122,7 +122,7 @@ func (a *app) conflictMergeToolMenuItems(m *ui.Menu, f git.FileChange, stage git
 // write back, all in one background worker detached from the session. The
 // tool can stay open for minutes, so the worker neither takes the write busy
 // state nor follows the repository generation; the write back happens through
-// the ordinary doThen write of the session once the tool has exited.
+// the ordinary DoThen write of the session once the tool has exited.
 func (a *app) openMergeTool(f git.FileChange) {
 	if a.session.Busy() {
 		return
@@ -314,7 +314,7 @@ func (a *app) writeMergeToolResult(result mergeToolResult) bool {
 	content := result.content
 	identity := result.identity
 	repoKey := result.repoKey
-	return a.session.doThen("Resolve "+path, func(repo *git.Repo) error {
+	return a.session.DoThen("Resolve "+path, func(repo *git.Repo) error {
 		return repo.SafeWriteResolvedConflict(path, content, identity)
 	}, func(err error) {
 		if err != nil {

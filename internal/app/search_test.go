@@ -717,7 +717,7 @@ func TestCommitSearchShowInHistoryAcrossPages(t *testing.T) {
 
 	// Narrow the first history page so the ancient commit is past it, the
 	// same hook the Load More tests use.
-	h.app.session.logLimit = 3
+	h.app.session.LogLimit = 3
 	h.app.session.Reload()
 	h.drain()
 
@@ -786,7 +786,7 @@ func TestCommitSearchRevealNotFoundShowsToast(t *testing.T) {
 	h.openRepo(repo.StoreRepo())
 	h.drain()
 
-	h.app.session.logLimit = 3
+	h.app.session.LogLimit = 3
 	h.app.session.Reload()
 	h.drain()
 
@@ -842,7 +842,7 @@ func TestCommitSearchContextMenuShowInHistory(t *testing.T) {
 	if len(st.results) != 1 || st.results[0].Hash != needle {
 		t.Fatalf("results = %q, want [needle menu commit]", searchResultSubjects(st))
 	}
-	limitBefore := h.app.session.logLimit
+	limitBefore := h.app.session.LogLimit
 
 	if err := h.ui.RightClick(searchRowLabel(needle, "needle menu commit")); err != nil {
 		t.Fatalf("right-click result row: %v\ntexts=%q", err, h.ui.Texts())
@@ -863,8 +863,8 @@ func TestCommitSearchContextMenuShowInHistory(t *testing.T) {
 	if h.app.historyView.sel != needle {
 		t.Fatalf("history selection = %q, want %q", h.app.historyView.sel, needle)
 	}
-	if h.app.session.logLimit != limitBefore {
-		t.Fatalf("history grew although the commit was loaded: limit %d -> %d", limitBefore, h.app.session.logLimit)
+	if h.app.session.LogLimit != limitBefore {
+		t.Fatalf("history grew although the commit was loaded: limit %d -> %d", limitBefore, h.app.session.LogLimit)
 	}
 }
 
@@ -878,7 +878,7 @@ func TestCommitSearchManualSelectionCancelsReveal(t *testing.T) {
 	h := newTestApp(t)
 	h.openRepo(repo.StoreRepo())
 	h.drain()
-	h.app.session.logLimit = 1
+	h.app.session.LogLimit = 1
 	h.app.session.Reload()
 	h.drain()
 
@@ -1051,7 +1051,7 @@ func TestCommitSearchLoopbackSSH(t *testing.T) {
 
 	// Narrow the history page to the same 500 commits the search pages in,
 	// so the needle commit is past the first page of both.
-	h.app.session.logLimit = 500
+	h.app.session.LogLimit = 500
 	h.app.session.Reload()
 	h.drain()
 

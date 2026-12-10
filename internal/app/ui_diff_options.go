@@ -5,11 +5,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
-)
 
-// defaultDiffContextLines is how many unchanged lines a diff shows around a
-// change until the user chooses a count: git's own default.
-const defaultDiffContextLines = 3
+	"github.com/zhdsmy/branchline/internal/session"
+)
 
 // entireFileContext is the context count entire-file diffs pass to git, as
 // -U: large enough that one hunk covers any file the size cap lets through.
@@ -143,10 +141,10 @@ func diffContextMoreTooltip(entire, canMore bool) string {
 // diffOptionsGroup renders the diff toolbar's four choices together: the
 // entire file, the context line count in both directions, and line wrapping.
 // They are global for every diff panel, as the ignore-whitespace toggle is.
-func (d *diffPanel) diffOptionsGroup(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) diffOptionsGroup(c *ui.Context, s *session.Session, scope string, p palette) {
 	entire := s != nil && s.DiffEntireFile()
 	wrap := s != nil && s.DiffWrap()
-	cur := defaultDiffContextLines
+	cur := session.DefaultDiffContextLines
 	if s != nil {
 		cur = s.DiffContextLines()
 	}
@@ -181,7 +179,7 @@ func (d *diffPanel) diffOptionsGroup(c *ui.Context, s *repoSession, scope string
 // active diff with it. When the choice fails to persist, SetDiffChangesOnly
 // leaves it unchanged and nothing is reloaded, as with the ignore-whitespace
 // toggle.
-func (d *diffPanel) toggleEntireFile(s *repoSession, scope string) {
+func (d *diffPanel) toggleEntireFile(s *session.Session, scope string) {
 	if s == nil {
 		return
 	}
@@ -194,7 +192,7 @@ func (d *diffPanel) toggleEntireFile(s *repoSession, scope string) {
 // stepContextLines moves the session's context line count one tier in the
 // given direction and reloads the active diff with it. At the ladder's ends,
 // or when the choice fails to persist, nothing is reloaded.
-func (d *diffPanel) stepContextLines(s *repoSession, scope string, up bool) {
+func (d *diffPanel) stepContextLines(s *session.Session, scope string, up bool) {
 	if s == nil {
 		return
 	}
@@ -212,7 +210,7 @@ func (d *diffPanel) stepContextLines(s *repoSession, scope string, up bool) {
 // display choice applied as the diff renders, so the diff is not reloaded:
 // the open diff wraps or unwraps on the next frame. When the choice fails to
 // persist it is left unchanged, as with the ignore-whitespace toggle.
-func (d *diffPanel) toggleWrapLines(s *repoSession) {
+func (d *diffPanel) toggleWrapLines(s *session.Session) {
 	if s == nil {
 		return
 	}

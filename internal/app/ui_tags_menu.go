@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // tagsMenuUIState is the per-app state of the tag context menu items this
@@ -68,8 +69,8 @@ type tagsMenuUIState struct {
 func (a *app) tagsMenuUI() *tagsMenuUIState {
 	st := featureState(a, func() *tagsMenuUIState { return &tagsMenuUIState{} })
 	if gen := a.session.Generation(); st.repoGen != gen {
-		a.session.cancelRead("tags-details")
-		a.session.cancelRead("tags-remote-del-check")
+		a.session.CancelRead("tags-details")
+		a.session.CancelRead("tags-remote-del-check")
 		*st = tagsMenuUIState{repoGen: gen}
 	}
 	return st
@@ -235,7 +236,7 @@ func (a *app) openTagDetailsDialog(name string) {
 	st.detSubject = ""
 	st.detErr = nil
 	target := name
-	sessionRead(a.session, "tags-details", func(r *git.Repo) (tagDetails, error) {
+	session.Read(a.session, "tags-details", func(r *git.Repo) (tagDetails, error) {
 		info, err := r.TagRefInfo(target)
 		if err != nil {
 			return tagDetails{}, err
@@ -266,7 +267,7 @@ type tagDetails struct {
 func (a *app) closeTagDetailsDialog() {
 	st := a.tagsMenuUI()
 	if st.detOpen || st.detChecking {
-		a.session.cancelRead("tags-details")
+		a.session.CancelRead("tags-details")
 	}
 	st.detOpen = false
 	st.detTag = ""
@@ -351,7 +352,7 @@ func (a *app) openTagRemoteDeleteDialog(name string) {
 func (a *app) closeTagRemoteDeleteDialog() {
 	st := a.tagsMenuUI()
 	if st.rdOpen || st.rdChecking {
-		a.session.cancelRead("tags-remote-del-check")
+		a.session.CancelRead("tags-remote-del-check")
 	}
 	st.rdOpen = false
 	st.rdTag = ""
@@ -373,7 +374,7 @@ func (a *app) startTagRemoteDeleteProbe(tag, remote string) {
 	st.rdErr = nil
 	st.rdOID = ""
 	st.rdExists = false
-	if !sessionRead(a.session, "tags-remote-del-check", func(r *git.Repo) (tagOIDProbe, error) {
+	if !session.Read(a.session, "tags-remote-del-check", func(r *git.Repo) (tagOIDProbe, error) {
 		oid, exists, err := r.RemoteTagOID(remote, tag)
 		return tagOIDProbe{oid: oid, exists: exists}, err
 	}, func(probe tagOIDProbe, err error) {

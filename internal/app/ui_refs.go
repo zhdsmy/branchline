@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // refsState holds the sidebar branches/remotes/tags state on app:
@@ -113,7 +114,7 @@ func (a *app) refsResetForRepoGen() {
 		return
 	}
 	if a.refsView.delOpen {
-		a.session.cancelRead("refs-delete-check")
+		a.session.CancelRead("refs-delete-check")
 	}
 	a.refsView = refsState{repoGen: a.session.Generation()}
 }
@@ -486,7 +487,7 @@ func (a *app) submitNewBranch() {
 	st.newOpen = false
 	st.newName = ""
 	st.newNameChanged = false
-	a.session.do("Create branch "+name, func(r *git.Repo) error {
+	a.session.Do("Create branch "+name, func(r *git.Repo) error {
 		return r.CreateBranch(name, "HEAD", checkout)
 	})
 }
@@ -502,7 +503,7 @@ func (a *app) openDeleteBranchDialog(name string) {
 	st.delErr = nil
 	st.delForceAgreed = false
 	target := name
-	sessionRead(a.session, "refs-delete-check", func(r *git.Repo) (bool, error) {
+	session.Read(a.session, "refs-delete-check", func(r *git.Repo) (bool, error) {
 		return r.BranchMerged(target)
 	}, func(merged bool, err error) {
 		if !st.delOpen || st.delTarget != target {
@@ -584,7 +585,7 @@ func (a *app) deleteBranchDialog(c *ui.Context) {
 func (a *app) closeDeleteBranchDialog() {
 	st := &a.refsView
 	if st.delOpen || st.delChecking {
-		a.session.cancelRead("refs-delete-check")
+		a.session.CancelRead("refs-delete-check")
 	}
 	st.delOpen = false
 	st.delTarget = ""
@@ -607,7 +608,7 @@ func (a *app) submitDeleteBranch(force bool) {
 	if target == "" {
 		return
 	}
-	a.session.do("Delete branch "+target, func(r *git.Repo) error {
+	a.session.Do("Delete branch "+target, func(r *git.Repo) error {
 		// Re-check on the repository: the dialog's answer can be stale by
 		// the time the write runs, and a branch is never deleted on a
 		// failed or outdated verification.

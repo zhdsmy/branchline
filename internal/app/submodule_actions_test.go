@@ -162,7 +162,7 @@ func TestSubmoduleMenuWriteItemsDisabledWhileBusy(t *testing.T) {
 	openSubmoduleRepo(t, h, super.StoreRepo())
 
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if !h.app.session.Busy() {
@@ -915,7 +915,7 @@ func TestSubmoduleDeinitDialogEnterDoesNotConfirmAndBusyDisables(t *testing.T) {
 
 	// While a write runs, the primary button disables even with discard ticked.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	btn, ok = h.ui.AccessByRole(ui.RoleButton, "Confirm Deinit Submodule")

@@ -398,7 +398,7 @@ func (a *app) submitFlowInit() {
 	expectedCfg := snap.Flow
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
-	a.session.doThen("Initialize Git Flow", func(repo *git.Repo) error {
+	a.session.DoThen("Initialize Git Flow", func(repo *git.Repo) error {
 		return flowInitGuarded(repo, cfg, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {
@@ -543,7 +543,7 @@ func (a *app) submitFlowStart() {
 	expectedCfg := snap.Flow
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
-	a.session.doThen("Start "+flowKindTitle(kind), func(repo *git.Repo) error {
+	a.session.DoThen("Start "+flowKindTitle(kind), func(repo *git.Repo) error {
 		return flowStartGuarded(repo, kind, name, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {
@@ -794,7 +794,7 @@ func (a *app) submitFlowFinish() {
 	for _, name := range names {
 		branches = append(branches, flowBranchExpectation{name: name, oid: branchOID(name)})
 	}
-	a.session.doThen("Finish "+flowKindTitle(o.Kind)+" "+o.Branch, func(repo *git.Repo) error {
+	a.session.DoThen("Finish "+flowKindTitle(o.Kind)+" "+o.Branch, func(repo *git.Repo) error {
 		return flowFinishGuarded(repo, o, expectedCfg, expectedHead, expectedBranch, branches, flowErr)
 	}, func(err error) {
 		if err == nil {
@@ -908,7 +908,7 @@ func (a *app) submitFlowDeinit() {
 	expectedCfg := snap.Flow
 	expectedHead := snap.Status.Head
 	expectedBranch := snap.Status.Branch
-	a.session.doThen("Deinitialize Git Flow", func(repo *git.Repo) error {
+	a.session.DoThen("Deinitialize Git Flow", func(repo *git.Repo) error {
 		return flowDeinitGuarded(repo, expectedCfg, expectedHead, expectedBranch, flowErr)
 	}, func(err error) {
 		if err == nil {

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // appGlobalFields is the allow-list of application-wide state fields of
@@ -638,7 +640,7 @@ func TestRunInTabPanicRestoresActiveTab(t *testing.T) {
 		t.Fatal("runInTab for the active tab panicked")
 	}
 
-	var insideSession *repoSession
+	var insideSession *session.Session
 	panicked := h.app.runInTabCatching(tabA, func() {
 		insideSession = h.app.session
 		panic("boom")

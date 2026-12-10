@@ -344,14 +344,14 @@ func (a *app) saveRemoteEdit(key remoteEditKey, entry *remoteEditEntry) {
 	copy := entry.copy
 	path := key.path
 	var meta git.RemoteFileMeta
-	if !a.session.doThen("Save to Server", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Save to Server", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		var err error
 		meta, err = repo.SaveEdited(context.Background(), copy)
 		return err
 	}, func(err error) {
-		// doThen drops this completion when the repository generation moved
+		// DoThen drops this completion when the repository generation moved
 		// on, so nothing of the save is published to another repository, and
 		// the copy's metadata deliberately stays where it is.
 		if err == nil {

@@ -406,7 +406,7 @@ func (a *app) syncFetchOpts(opts git.FetchOptions) {
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
-	if !a.session.doThen("Fetching", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Fetching", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		if opts.Remote != "" && !opts.All {
@@ -442,7 +442,7 @@ func (a *app) syncPull() {
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pulling", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := repo.PullNote(git.PullOptions{Rebase: false})
@@ -599,7 +599,7 @@ func (a *app) syncPush() {
 	}
 
 	st.syncWorkerStarted()
-	if !a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pushing", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		refs, err := repo.Refs()

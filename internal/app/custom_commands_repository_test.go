@@ -455,8 +455,7 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	if rec.calls != 7 {
 		t.Fatalf("seeding the third command rebuilt the menu bar %d time(s), want exactly 7", rec.calls)
 	}
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	h.ui.Frame()
 	if it := customCommandMenuItem(t, h, "Sweep three"); it == nil || it.IsEnabled() {
 		t.Fatal("Sweep three is not disabled while busy; the gate assertions below would prove nothing")
@@ -480,8 +479,7 @@ func TestCustomCommandRepositoryMenuUpdatesOnSettingsChanges(t *testing.T) {
 	if rig.states[menuIDFetch] != false {
 		t.Error("Fetch… was not re-applied disabled after the rebuild while busy")
 	}
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	h.ui.Frame()
 }
 
@@ -1259,8 +1257,7 @@ func TestCustomCommandRepositoryQuickLaunchBusyAndLoading(t *testing.T) {
 		t.Fatalf("idle custom row: found=%v disabled=%v, want found=true disabled=false", found, disabled)
 	}
 	builds := quickLaunchStateOf(h).builds
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	h.ui.Frame()
 	if quickLaunchStateOf(h).builds != builds+1 {
 		t.Fatalf("turning busy rebuilt palette %d time(s), want 1", quickLaunchStateOf(h).builds-builds)
@@ -1281,8 +1278,7 @@ func TestCustomCommandRepositoryQuickLaunchBusyAndLoading(t *testing.T) {
 	}
 
 	openQuickLaunchThroughMenu(t, h, rig)
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	h.ui.Frame()
 	if found, disabled := findCustomRow(); !found || disabled {
 		t.Fatalf("unbusy custom row: found=%v disabled=%v, want found=true disabled=false", found, disabled)

@@ -9,11 +9,12 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // historyCompareLocalState is the commit-to-working-tree comparison state of
 // the History page. All fields are owned by the UI thread; the background
-// file-list read publishes through sessionRead with the fixed scope
+// file-list read publishes through session.Read with the fixed scope
 // "history-compare-local".
 type historyCompareLocalState struct {
 	// commit is the commit the working tree is compared against, captured
@@ -83,7 +84,7 @@ func (a *app) startHistoryCompareLocal(cm git.Commit) {
 // startHistoryCompareLocalLoad begins the asynchronous read of the files the
 // working tree changes relative to the comparison's commit under the
 // "history-compare-local" scope. Only the hash crosses into the worker.
-// Results of superseded reads are discarded by sessionRead itself; done
+// Results of superseded reads are discarded by session.Read itself; done
 // additionally checks the state still compares the same commit before
 // applying, so a slow read cannot surface after the selection changed.
 //
@@ -108,7 +109,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 		cl.tree = historyTreeView{}
 		hv.diff.Clear(a.session, "history-diff")
 	}
-	started := sessionRead(a.session, "history-compare-local", func(repo *git.Repo) ([]git.FileChange, error) {
+	started := session.Read(a.session, "history-compare-local", func(repo *git.Repo) ([]git.FileChange, error) {
 		return repo.WorktreeFiles(hash)
 	}, func(files []git.FileChange, err error) {
 		if hv.mode != historyCompareLocal || cl.commit.Hash != hash {

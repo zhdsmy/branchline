@@ -31,6 +31,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -245,7 +246,7 @@ func (a *app) submoduleStatesTick() {
 			st.input = nil
 			st.states = nil
 			st.stateRev++
-			a.session.cancelRead("submodule-row-status")
+			a.session.CancelRead("submodule-row-status")
 		}
 		return
 	}
@@ -278,7 +279,7 @@ func (a *app) submoduleStatesTick() {
 		}
 	}
 	paths := append([]string(nil), readPaths...)
-	sessionRead(a.session, "submodule-row-status", func(repo *git.Repo) (map[string]git.SubmoduleState, error) {
+	session.Read(a.session, "submodule-row-status", func(repo *git.Repo) (map[string]git.SubmoduleState, error) {
 		// The batch read answers every path in one fixed set of git
 		// invocations — over SSH a few round trips instead of four to five
 		// per submodule. A submodule whose state does not read shows
@@ -310,7 +311,7 @@ func (a *app) submoduleStatesTick() {
 func (a *app) openSubmodule(subPath string) {
 	meta := a.session.Meta()
 	dirName := submoduleDirName(subPath)
-	sessionRead(a.session, "submodule-open", func(repo *git.Repo) (string, error) {
+	session.Read(a.session, "submodule-open", func(repo *git.Repo) (string, error) {
 		state, err := repo.SubmoduleStateOf(subPath)
 		if err != nil {
 			return "", err
@@ -369,7 +370,7 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 		return
 	}
 	st := submoduleUI(a)
-	sessionRead(a.session, "submodule-update-check", func(repo *git.Repo) (submoduleUpdatePlan, error) {
+	session.Read(a.session, "submodule-update-check", func(repo *git.Repo) (submoduleUpdatePlan, error) {
 		live, err := repo.Submodules()
 		if err != nil {
 			return submoduleUpdatePlan{}, err
@@ -531,7 +532,7 @@ func (a *app) submitSubmoduleUpdate(plan submoduleUpdatePlan, confirmed bool) {
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
-	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		return updateSubmodulesGuarded(repo, plan, confirmed)

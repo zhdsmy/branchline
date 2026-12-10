@@ -387,7 +387,7 @@ func (a *app) submitPushDialog() {
 	syncSt.syncErr = ""
 	a.session.ClearActionErr()
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Pushing", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Pushing", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := pushDialogWithGuard(repo, req)

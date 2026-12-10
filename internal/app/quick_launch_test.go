@@ -303,7 +303,7 @@ func TestQuickLaunchBranchRevealAcrossPages(t *testing.T) {
 
 	// Narrow the first history page so the branch's commit is past it, the
 	// same hook the search reveal tests use.
-	h.app.session.logLimit = 3
+	h.app.session.LogLimit = 3
 	h.app.session.Reload()
 	h.drain()
 

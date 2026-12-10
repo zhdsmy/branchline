@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -37,7 +38,7 @@ func newLoggedApp(t *testing.T, initial ...store.Repo) (*testHarness, *git.Comma
 	h := newTestApp(t, initial...)
 	closeSync(t, h)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	mirrorActivityCommands(t, h.app, cmdLog)
 	return h, cmdLog

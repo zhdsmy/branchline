@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // quickRebaseUIState is the per-app state of the single-commit quick rebase
@@ -42,7 +43,7 @@ func quickRebaseUI(a *app) *quickRebaseUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		if st.open || st.loading {
-			a.session.cancelRead("ir-quick-read")
+			a.session.CancelRead("ir-quick-read")
 		}
 		st.clearQuickRebaseDraft()
 	}
@@ -152,7 +153,7 @@ func (a *app) startQuickRebaseMessageRead(st *quickRebaseUIState) {
 	parentHash := st.parentHash
 	st.loading = true
 	st.readErr = nil
-	sessionRead(a.session, "ir-quick-read", func(repo *git.Repo) (string, error) {
+	session.Read(a.session, "ir-quick-read", func(repo *git.Repo) (string, error) {
 		switch action {
 		case "reword":
 			return repo.Message(targetHash)
@@ -339,7 +340,7 @@ func (a *app) quickRebaseConfirmModal(c *ui.Context) {
 func (a *app) closeQuickRebaseModal() {
 	st := quickRebaseUI(a)
 	if st.open || st.loading {
-		a.session.cancelRead("ir-quick-read")
+		a.session.CancelRead("ir-quick-read")
 	}
 	st.clearQuickRebaseDraft()
 }
@@ -367,7 +368,7 @@ func (a *app) submitQuickRebase() {
 	targetHash := st.target.Hash
 	parentHash := st.parentHash
 	message := st.message
-	a.session.doThen("Rebasing", func(repo *git.Repo) error {
+	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
 		return quickRebaseWithGuard(repo, action, expectedHead, expectedBranch, targetHash, parentHash, message)
 	}, func(err error) {
 		if err == nil {

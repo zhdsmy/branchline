@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // interactiveRebaseOptionsUIState is the per-app state of the interactive
@@ -43,7 +44,7 @@ func interactiveRebaseOptionsUI(a *app) *interactiveRebaseOptionsUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		if st.inspecting {
-			a.session.cancelRead("ir-options")
+			a.session.CancelRead("ir-options")
 		}
 		st.clearInteractiveRebaseOptionsDraft()
 	}
@@ -73,7 +74,7 @@ func (st *interactiveRebaseOptionsUIState) clearInteractiveRebaseOptionsDraft() 
 func (a *app) clearInteractiveRebaseOptions() {
 	st := interactiveRebaseOptionsUI(a)
 	if st.inspecting {
-		a.session.cancelRead("ir-options")
+		a.session.CancelRead("ir-options")
 	}
 	st.clearInteractiveRebaseOptionsDraft()
 }
@@ -89,7 +90,7 @@ func (a *app) clearInteractiveRebaseOptions() {
 func (a *app) startInteractiveRebaseOptionsRead(onto, branch, expectedHead string) {
 	st := interactiveRebaseOptionsUI(a)
 	if st.inspecting {
-		a.session.cancelRead("ir-options")
+		a.session.CancelRead("ir-options")
 	}
 	st.clearInteractiveRebaseOptionsDraft()
 	st.onto = onto
@@ -136,7 +137,7 @@ type interactiveRebaseOptionsProbe struct {
 // only when the form still waits for the probe of exactly that base.
 func (a *app) probeInteractiveRebaseOptions(st *interactiveRebaseOptionsUIState, onto string) {
 	st.inspecting = true
-	ok := sessionRead(a.session, "ir-options", func(repo *git.Repo) (interactiveRebaseOptionsProbe, error) {
+	ok := session.Read(a.session, "ir-options", func(repo *git.Repo) (interactiveRebaseOptionsProbe, error) {
 		res := interactiveRebaseOptionsProbe{}
 		caps, err := repo.Capabilities()
 		res.caps = caps

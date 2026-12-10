@@ -192,7 +192,7 @@ func (a *app) submitCheckoutSync() {
 	if err := a.store.SetSheets(map[string]bool{store.CheckoutSyncAutostash: stash}); err != nil {
 		a.toast = "Cannot save settings: " + err.Error()
 	}
-	a.session.do("Checking out "+branch, func(repo *git.Repo) error {
+	a.session.Do("Checking out "+branch, func(repo *git.Repo) error {
 		return checkoutSyncWithGuard(repo, branch, expectHash, upstream, action, stash)
 	})
 }

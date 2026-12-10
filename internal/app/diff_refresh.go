@@ -5,7 +5,9 @@ import (
 	"slices"
 
 	"github.com/egoist/mygo/ui/editor"
+
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // RefreshIfChanged re-reads the diff of the panel's current request in the
@@ -18,7 +20,7 @@ import (
 // the status-driven reloads cannot see.
 //
 // Nothing happens while a normal load is in flight or no diff is loaded.
-func (d *diffPanel) RefreshIfChanged(s *repoSession, scope string) bool {
+func (d *diffPanel) RefreshIfChanged(s *session.Session, scope string) bool {
 	if s == nil || !s.HasRepo() || !d.req.valid() || d.loading {
 		return false
 	}
@@ -35,7 +37,7 @@ func (d *diffPanel) RefreshIfChanged(s *repoSession, scope string) bool {
 	limit := d.limit()
 	gen := s.Generation()
 
-	return sessionRead(s, scope, func(repo *git.Repo) (diffLoadResult, error) {
+	return session.Read(s, scope, func(repo *git.Repo) (diffLoadResult, error) {
 		return readDiffPatch(repo, captured, limit)
 	}, func(res diffLoadResult, err error) {
 		if d.repoGen != gen || d.loadedKey != key || d.loading {
@@ -80,7 +82,7 @@ func diffResultUnchanged(d *diffPanel, res diffLoadResult) bool {
 // applyRefreshResult replaces the panel content with a fresh read, as a
 // normal load's completion does. It runs only for content known to differ,
 // so the swap is always a real change.
-func (d *diffPanel) applyRefreshResult(s *repoSession, res diffLoadResult) {
+func (d *diffPanel) applyRefreshResult(s *session.Session, res diffLoadResult) {
 	d.err = nil
 	d.binary = false
 	d.tooLarge = false

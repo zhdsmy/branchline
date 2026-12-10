@@ -507,7 +507,7 @@ func TestSettingsDiffGeneralRebuildExecutorUsesCustomGit(t *testing.T) {
 	// mid-flight. The write runs on the executor it captured — the plain
 	// one — and its automatic reload is the first command of the new one.
 	h.queue.PauseWorkers()
-	if ok := h.app.session.do("Test write", func(r *git.Repo) error {
+	if ok := h.app.session.Do("Test write", func(r *git.Repo) error {
 		return r.Run("branch", "rebuild-probe")
 	}); !ok {
 		t.Fatal("session.do was rejected unexpectedly")

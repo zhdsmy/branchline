@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // submitSubmoduleInitSync registers one submodule — or copies its
@@ -47,7 +48,7 @@ func (a *app) submitSubmoduleInitSync(subPath string, sync bool) {
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
-	if !a.session.doThen(label, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		return submoduleInitSyncGuarded(repo, subPath, sync)
@@ -94,7 +95,7 @@ func (a *app) startSubmoduleDeinit(subPath string) {
 	if a.session.Busy() || a.dialogOpen || !a.session.HasRepo() {
 		return
 	}
-	sessionRead(a.session, "submodule-deinit-check", func(repo *git.Repo) (git.SubmoduleState, error) {
+	session.Read(a.session, "submodule-deinit-check", func(repo *git.Repo) (git.SubmoduleState, error) {
 		return repo.SubmoduleStateOf(subPath)
 	}, func(state git.SubmoduleState, err error) {
 		cur := submoduleUI(a)
@@ -203,7 +204,7 @@ func (a *app) submitSubmoduleDeinit() {
 	}
 	syncSt.syncErr = ""
 	syncSt.syncWorkerStarted()
-	if !a.session.doThen("Deinit submodule "+path, func(taskRepo *git.Repo) error {
+	if !a.session.DoThen("Deinit submodule "+path, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		return deinitSubmoduleGuarded(repo, path, state, force)

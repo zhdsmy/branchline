@@ -599,8 +599,7 @@ func TestQuickLaunchCommandRechecksEnabledState(t *testing.T) {
 
 	// The session turns busy: the list rebuilds with the sync commands
 	// grey, and the same choice does nothing.
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	openQuickLaunchThroughMenu(t, h, rig)
 	foundPushRow := false
 	for _, it := range quickLaunchCommandRows(st.items) {
@@ -626,8 +625,7 @@ func TestQuickLaunchCommandRechecksEnabledState(t *testing.T) {
 	if ran := h.queue.Drain(t); ran != 0 {
 		t.Fatalf("the disabled choice posted %d worker callback(s), want 0", ran)
 	}
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	h.ui.Frame()
 
 	h.app.chooseQuickLaunch("cmd:no-such-command")
@@ -706,8 +704,7 @@ func TestQuickLaunchCommandCacheRebuildsOnEnabledChanges(t *testing.T) {
 		t.Fatalf("4 quiet frames rebuilt the list %d time(s), want 0", st.builds-before)
 	}
 
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	h.ui.Frame()
 	if st.builds != before+1 {
 		t.Fatalf("the session turning busy rebuilt the list %d time(s), want exactly 1", st.builds-before)
@@ -726,8 +723,7 @@ func TestQuickLaunchCommandCacheRebuildsOnEnabledChanges(t *testing.T) {
 		t.Fatalf("a busy quiet frame rebuilt the list %d time(s), want 0 more", st.builds-before-1)
 	}
 
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	h.ui.Frame()
 	if st.builds != before+2 {
 		t.Fatalf("the session turning idle rebuilt the list %d time(s), want exactly 1 more", st.builds-before-1)

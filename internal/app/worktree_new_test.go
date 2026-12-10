@@ -123,7 +123,7 @@ func TestWorktreeNewMenuEntry(t *testing.T) {
 
 	// While a write runs the item disables with the other create items.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if !h.app.session.Busy() {
@@ -217,7 +217,7 @@ func TestWorktreeNewLocalBranchMenuItems(t *testing.T) {
 
 	// While a write runs the item disables everywhere.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if err := h.ui.RightClick("free"); err != nil {
@@ -279,7 +279,7 @@ func TestWorktreeNewRemoteBranchMenuItems(t *testing.T) {
 
 	// While a write runs the item disables.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if err := h.ui.RightClick("origin/feature"); err != nil {
@@ -495,7 +495,7 @@ func TestWorktreeNewDialogInlineValidation(t *testing.T) {
 
 	// While a write runs Create disables regardless of the inputs.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if btn, ok := worktreeNewConfirmButton(t, h); !ok || !btn.Disabled {

@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -157,7 +158,7 @@ func (a *app) worktreeRow(c *ui.Context, wt git.Worktree, main bool) {
 func (a *app) openWorktree(wt git.Worktree) {
 	meta := a.session.Meta()
 	dirName := worktreeDirName(wt.Path)
-	sessionRead(a.session, "worktree-open", func(repo *git.Repo) (string, error) {
+	session.Read(a.session, "worktree-open", func(repo *git.Repo) (string, error) {
 		return repo.ResolveWorktreePath(wt.Path)
 	}, func(resolved string, err error) {
 		if err != nil {
@@ -262,7 +263,7 @@ func (a *app) submitRemoveWorktree() {
 	path := st.remPath
 	force := st.remForce
 	a.closeRemoveWorktreeDialog()
-	a.session.do("Remove worktree "+path, func(r *git.Repo) error {
+	a.session.Do("Remove worktree "+path, func(r *git.Repo) error {
 		return removeWorktreeWithGuard(r, path, force)
 	})
 }

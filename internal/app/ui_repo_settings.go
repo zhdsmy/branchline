@@ -11,9 +11,10 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/issuelink"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
-// repoSettingsReadScope is the sessionRead scope of the Repository Settings
+// repoSettingsReadScope is the session.Read scope of the Repository Settings
 // dialog's identity and rules read.
 const repoSettingsReadScope = "repo-settings-identity"
 
@@ -160,7 +161,7 @@ func (a *app) closeRepoSettingsDialog() {
 	st := repoSettingsUI(a)
 	st.open = false
 	st.gen++
-	a.session.cancelRead(repoSettingsReadScope)
+	a.session.CancelRead(repoSettingsReadScope)
 }
 
 // retryRepoSettings restarts the read after a failure, exactly as opening
@@ -198,7 +199,7 @@ func (a *app) startRepoSettingsRead(st *repoSettingsUIState) {
 		shared    []git.TrackerRule
 		sharedErr error
 	}
-	sessionRead(a.session, repoSettingsReadScope, func(repo *git.Repo) (settingsRead, error) {
+	session.Read(a.session, repoSettingsReadScope, func(repo *git.Repo) (settingsRead, error) {
 		var out settingsRead
 		local, err := repo.LocalIdentityStrict()
 		if err != nil {
@@ -217,7 +218,7 @@ func (a *app) startRepoSettingsRead(st *repoSettingsUIState) {
 		cur.loading = false
 		cur.loaded = true
 		if err != nil {
-			cur.readErr = redactSessionError(err).Error()
+			cur.readErr = session.RedactError(err).Error()
 			return
 		}
 		cur.readErr = ""
@@ -227,10 +228,10 @@ func (a *app) startRepoSettingsRead(st *repoSettingsUIState) {
 		cur.global = res.global
 		cur.globalErr = res.globalErr
 		if res.rulesErr != nil {
-			cur.trackerErr = redactSessionError(res.rulesErr).Error()
+			cur.trackerErr = session.RedactError(res.rulesErr).Error()
 		}
 		if res.sharedErr != nil {
-			cur.sharedErr = redactSessionError(res.sharedErr).Error()
+			cur.sharedErr = session.RedactError(res.sharedErr).Error()
 		}
 		cur.loadedRules = slices.Clone(res.rules)
 		cur.rules = nil
@@ -396,7 +397,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 			st.saveErr = "Diff tab width: " + err.Error()
 			return
 		}
-		a.session.setMetaTabWidth(tabWidth)
+		a.session.SetMetaTabWidth(tabWidth)
 		st.tabWidth = tabWidth
 	}
 
@@ -427,7 +428,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 				if errors.Is(identityErr, git.ErrLocalIdentityChanged) {
 					cur.saveErr = "The repository's identity changed since it was read. Close and reopen this dialog to see it."
 				} else {
-					cur.saveErr = "Commit identity: " + redactSessionError(identityErr).Error()
+					cur.saveErr = "Commit identity: " + session.RedactError(identityErr).Error()
 				}
 			case rulesErr != nil:
 				if identityChanged {
@@ -439,7 +440,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 				if errors.Is(rulesErr, git.ErrTrackerRulesChanged) {
 					cur.saveErr = "Issue tracker: The issue tracker rules changed since they were read. Close and reopen this dialog to see them."
 				} else {
-					cur.saveErr = "Issue tracker: " + redactSessionError(rulesErr).Error()
+					cur.saveErr = "Issue tracker: " + session.RedactError(rulesErr).Error()
 				}
 			default:
 				if rulesChanged {

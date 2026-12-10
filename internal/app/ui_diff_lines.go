@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // diffLineActionsEligible reports whether the diff of req may act on its
@@ -126,7 +127,7 @@ func diffPatchIsLinkOrGitlink(patch editor.FilePatch) bool {
 // commit diffs, which no inspector can open from, the comparison against
 // the working tree, whose new side is not a commit, and the line history's
 // own patches.
-func (d *diffPanel) syncLineActions(s *repoSession, scope string, p palette) {
+func (d *diffPanel) syncLineActions(s *session.Session, scope string, p palette) {
 	st := d.state
 	if st == nil {
 		return
@@ -292,7 +293,7 @@ func (d *diffPanel) renderHistoryLineActions() func(c *ui.Context, bar ui.Elemen
 // instead. The render runs every frame, so it only compares ranges;
 // mapping the viewer's lines back to the patch and building the patch text
 // happens when a button is clicked.
-func (d *diffPanel) renderLineActions(s *repoSession, scope string, p palette) func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
+func (d *diffPanel) renderLineActions(s *session.Session, scope string, p palette) func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 	return func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 		stageVerb := "Stage"
 		if d.req.Kind == diffStaged {
@@ -329,7 +330,7 @@ func (d *diffPanel) renderLineActions(s *repoSession, scope string, p palette) f
 // lineActionButton renders one button of the diff's action bar: label the
 // verb and the unit it acts on, the accessibility label the same so the
 // button reads as it shows.
-func (d *diffPanel) lineActionButton(c *ui.Context, s *repoSession, p palette, unit, verb string, act func()) {
+func (d *diffPanel) lineActionButton(c *ui.Context, s *session.Session, p palette, unit, verb string, act func()) {
 	label := verb + " " + unit
 	t := c.Theme()
 	btn := ui.ButtonBase(c.Key(unit+"-"+verb)).
@@ -372,7 +373,7 @@ type diffDiscardState struct {
 // selection on the UI thread, maps the change back to the patch's lines,
 // and builds the patch whose reverse application discards them. Nothing is
 // written before the confirmation answers.
-func (d *diffPanel) askDiscardDiffLines(s *repoSession, hk editor.DiffHunk, lines bool) {
+func (d *diffPanel) askDiscardDiffLines(s *session.Session, hk editor.DiffHunk, lines bool) {
 	if s == nil || s.Busy() || d.discard != nil {
 		return
 	}
@@ -437,7 +438,7 @@ func (d *diffPanel) cancelDiscardDiffLines() {
 // Discard: the write worker re-reads the diff and applies the captured
 // patch to the working tree in reverse, only while the diff still reads as
 // it did when the question was asked. The index is never touched.
-func (d *diffPanel) confirmDiscardDiffLines(s *repoSession, scope string) {
+func (d *diffPanel) confirmDiscardDiffLines(s *session.Session, scope string) {
 	st := d.discard
 	if st == nil {
 		return
@@ -447,7 +448,7 @@ func (d *diffPanel) confirmDiscardDiffLines(s *repoSession, scope string) {
 		return
 	}
 	key := st.key
-	s.doThen("Discard", func(repo *git.Repo) error {
+	s.DoThen("Discard", func(repo *git.Repo) error {
 		return applyDiffLinesGuarded(repo, st.req, st.patch, st.limit, st.text, false, true)
 	}, func(error) {
 		// Whatever the outcome — applied, refused, or failed — the working
@@ -464,7 +465,7 @@ func (d *diffPanel) confirmDiscardDiffLines(s *repoSession, scope string) {
 // panel reads again, and the guarded write refuses a file that moved — but
 // it is answered with cancel when the selection or the repository moves,
 // since the question then no longer names what the user is looking at.
-func (d *diffPanel) discardDiffLinesModal(c *ui.Context, s *repoSession, scope string, p palette) {
+func (d *diffPanel) discardDiffLinesModal(c *ui.Context, s *session.Session, scope string, p palette) {
 	st := d.discard
 	if st == nil {
 		return
@@ -491,7 +492,7 @@ func (d *diffPanel) discardDiffLinesModal(c *ui.Context, s *repoSession, scope s
 // change back to the patch's lines, and builds the patch applying them.
 // The write worker re-reads the same diff and refuses to touch the index
 // when it no longer matches what the user saw.
-func (d *diffPanel) applyDiffLines(s *repoSession, scope string, hk editor.DiffHunk, lines bool) {
+func (d *diffPanel) applyDiffLines(s *session.Session, scope string, hk editor.DiffHunk, lines bool) {
 	if s == nil || s.Busy() {
 		return
 	}
@@ -524,7 +525,7 @@ func (d *diffPanel) applyDiffLines(s *repoSession, scope string, hk editor.DiffH
 	if staged {
 		label = "Unstage"
 	}
-	s.doThen(label, func(repo *git.Repo) error {
+	s.DoThen(label, func(repo *git.Repo) error {
 		return applyDiffLinesGuarded(repo, req, patch, limit, text, true, staged)
 	}, func(error) {
 		// Whatever the outcome — applied, refused, or failed — the index the

@@ -629,8 +629,7 @@ func TestGitignoreTemplateAddDisabledWhileBusy(t *testing.T) {
 	openGitignoreTemplateThroughMenu(t, h)
 	selectGitignoreTemplate(t, h, "Go")
 
-	h.app.session.busy = true
-	h.app.session.busyLabel = "Busy for test"
+	h.app.session.SetBusyForTest("Busy for test")
 	h.ui.Frame()
 
 	btn, ok := h.ui.AccessByRole(ui.RoleButton, "Add")
@@ -646,8 +645,7 @@ func TestGitignoreTemplateAddDisabledWhileBusy(t *testing.T) {
 	if !gitignoreTemplateStateOf(h).open {
 		t.Fatal("clicking disabled Add or pressing Enter closed the dialog while busy")
 	}
-	h.app.session.busy = false
-	h.app.session.busyLabel = ""
+	h.app.session.SetBusyForTest("")
 	if h.queue.Drain(t) != 0 {
 		t.Fatal("disabled Add queued a write while busy")
 	}

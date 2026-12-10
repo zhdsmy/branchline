@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // Scopes of the file inspector's scoped background reads. They are fixed so
@@ -57,7 +58,7 @@ var fileBlameWrapHunk func(func(git.BlameHunk)) func(git.BlameHunk)
 // fileInspectorState is the UI state of one app instance's file inspector:
 // the unified File History and Blame viewer opened from a file's context
 // menu. All fields are owned by the UI thread; background reads publish
-// through sessionRead with the fixed scopes above.
+// through session.Read with the fixed scopes above.
 type fileInspectorState struct {
 	// repoGen is the repository generation the state below belongs to. When
 	// session.Generation() moves past it the inspector closes itself.
@@ -131,9 +132,9 @@ func (a *app) fileInspectorActive(page pageKind) bool {
 // the next time it opens.
 func (a *app) closeFileInspector() {
 	st := a.fileInspectorUI()
-	a.session.cancelRead(fileHistoryLogScope)
-	a.session.cancelRead(fileBlameScope)
-	a.session.cancelRead(lineHistoryScope)
+	a.session.CancelRead(fileHistoryLogScope)
+	a.session.CancelRead(fileBlameScope)
+	a.session.CancelRead(lineHistoryScope)
 	st.diff.Clear(a.session, fileHistoryDiffScope)
 	layout := st.diff.Layout()
 	split := st.splitSize
@@ -242,7 +243,7 @@ func (a *app) startFileHistoryLogLoad() {
 	}
 	path, limit := st.path, st.histLimit
 	st.histLoading = true
-	started := sessionRead(a.session, fileHistoryLogScope, func(repo *git.Repo) ([]git.FileHistoryCommit, error) {
+	started := session.Read(a.session, fileHistoryLogScope, func(repo *git.Repo) ([]git.FileHistoryCommit, error) {
 		return repo.FileHistoryLog(path, limit)
 	}, func(commits []git.FileHistoryCommit, err error) {
 		if !st.open || st.path != path || st.mode != inspectorModeHistory {
@@ -377,7 +378,7 @@ func (a *app) startFileBlameLoad() {
 
 	now, wrapHunk := fileBlameNow, fileBlameWrapHunk
 	st.blameLoading = true
-	started := sessionReadStream(a.session, fileBlameScope,
+	started := session.ReadStream(a.session, fileBlameScope,
 		func(repo *git.Repo, emit func(fileBlameBatch)) (struct{}, error) {
 			content, err := repo.BlobContent(git.BlobSide{Rev: at, Path: path})
 			if err != nil {

@@ -189,7 +189,7 @@ func TestCustomCommandStashMovedBetweenVerifyAndWriteRefuses(t *testing.T) {
 
 	h := newTestApp(t)
 	rec := &commandRecorder{}
-	h.app.session.openRepo = recordingOpenRepoFn(h, rec)
+	h.app.session.OpenRepo = recordingOpenRepoFn(h, rec)
 	seedCommands(t, h,
 		store.CustomCommand{Name: "Write stash file", Command: `printf '%s' "${sha}" > out-stash-race.txt`, Kind: "bash", Target: "stash"},
 	)
@@ -239,7 +239,7 @@ func TestCustomCommandStashVerifyCompletesWhileBusyToasts(t *testing.T) {
 
 	h := newTestApp(t)
 	rec := &commandRecorder{}
-	h.app.session.openRepo = recordingOpenRepoFn(h, rec)
+	h.app.session.OpenRepo = recordingOpenRepoFn(h, rec)
 	seedCommands(t, h,
 		store.CustomCommand{Name: "Write stash file", Command: `printf '%s' "${sha}" > out-stash-busy.txt`, Kind: "bash", Target: "stash"},
 		store.CustomCommand{Name: "Mark branch", Command: "tag cc-busy-other ${sha}", Kind: "git", Target: "branch"},

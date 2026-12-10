@@ -39,7 +39,7 @@ func TestErrorRedactionPushHookCredentials(t *testing.T) {
 	repo.CommitFile("b.txt", "two\n", "second commit")
 	h.drain()
 	// Hold Option on toolbar Push to push directly through syncPush, so the
-	// raw *git.Error from git reaches session.doThen and is scrubbed there.
+	// raw *git.Error from git reaches session.DoThen and is scrubbed there.
 	if err := h.ui.ClickWith(ui.Alt, "Push"); err != nil {
 		t.Fatalf("Option-click Push: %v", err)
 	}

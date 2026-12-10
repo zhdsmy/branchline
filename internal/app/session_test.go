@@ -9,11 +9,12 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
-// Calling Reload or LoadMore while a mutating write (do/doThen) is in flight
+// Calling Reload or LoadMore while a mutating write (Do/DoThen) is in flight
 // does not start a concurrent repository.Load, leaves Loading() false and the
-// existing snapshot untouched, and defers the increased logLimit to the
+// existing snapshot untouched, and defers the increased LogLimit to the
 // automatic Reload scheduled once the write completes.
 func TestSessionReloadAndLoadMoreDeferredWhileBusy(t *testing.T) {
 	repo := newGitRepo(t, "busy-reload-repo")
@@ -27,16 +28,16 @@ func TestSessionReloadAndLoadMoreDeferredWhileBusy(t *testing.T) {
 	t.Cleanup(q.releaseAllAndWait)
 
 	var spawns atomic.Int32
-	s := newRepoSession(q.post, func(fn func()) {
+	s := session.New(q.post, func(fn func()) {
 		spawns.Add(1)
 		q.spawn(fn)
-	}, defaultOpenGitRepo)
+	}, session.DefaultOpenGitRepo)
 
 	s.Open(repo.StoreRepo())
 	q.Drain(t)
 
 	// Narrow the log limit to 2 so LoadMore growth is observable in the snapshot.
-	s.logLimit = 2
+	s.LogLimit = 2
 	s.Reload()
 	q.Drain(t)
 
@@ -52,7 +53,7 @@ func TestSessionReloadAndLoadMoreDeferredWhileBusy(t *testing.T) {
 
 	// Gate the write worker so it stays busy while we invoke Reload and LoadMore.
 	q.PauseWorkers()
-	if ok := s.do("Create commit 6", func(r *git.Repo) error {
+	if ok := s.Do("Create commit 6", func(r *git.Repo) error {
 		if err := os.WriteFile(filepath.Join(repo.Path(), "c6.txt"), []byte("c6\n"), 0o644); err != nil {
 			return err
 		}
@@ -86,7 +87,7 @@ func TestSessionReloadAndLoadMoreDeferredWhileBusy(t *testing.T) {
 		t.Fatalf("snapshot commit count changed during busy Reload: got %d, want 2", got)
 	}
 
-	// 2. LoadMore during a busy write records the larger logLimit without starting a read.
+	// 2. LoadMore during a busy write records the larger LogLimit without starting a read.
 	s.LoadMore(3)
 	if got := spawns.Load(); got != spawnsWhileBusy {
 		t.Fatalf("LoadMore during busy write spawned %d worker(s), want 0", got-spawnsWhileBusy)
@@ -148,7 +149,7 @@ func TestSessionReloadAndLoadMoreDeferredWhileBusy(t *testing.T) {
 	}
 }
 
-// doThen invokes its after callback on the UI thread when the same repository
+// DoThen invokes its after callback on the UI thread when the same repository
 // remains active, and skips after if the session switches repositories or
 // closes before the write completes.
 func TestSessionDoThenAfterSkippedOnSwitchOrClose(t *testing.T) {
@@ -158,14 +159,14 @@ func TestSessionDoThenAfterSkippedOnSwitchOrClose(t *testing.T) {
 
 		q := newUIQueue()
 		t.Cleanup(q.releaseAllAndWait)
-		s := newRepoSession(q.post, q.spawn, defaultOpenGitRepo)
+		s := session.New(q.post, q.spawn, session.DefaultOpenGitRepo)
 		s.Open(repo.StoreRepo())
 		q.Drain(t)
 
 		wantErr := errors.New("expected write failure")
 		called := 0
 		var gotErr error
-		if ok := s.doThen("Failing write", func(*git.Repo) error {
+		if ok := s.DoThen("Failing write", func(*git.Repo) error {
 			return wantErr
 		}, func(err error) {
 			called++
@@ -188,13 +189,13 @@ func TestSessionDoThenAfterSkippedOnSwitchOrClose(t *testing.T) {
 
 		q := newUIQueue()
 		t.Cleanup(q.releaseAllAndWait)
-		s := newRepoSession(q.post, q.spawn, defaultOpenGitRepo)
+		s := session.New(q.post, q.spawn, session.DefaultOpenGitRepo)
 		s.Open(repoA.StoreRepo())
 		q.Drain(t)
 
 		q.PauseWorkers()
 		afterCalled := false
-		if ok := s.doThen("Write on A", func(r *git.Repo) error {
+		if ok := s.DoThen("Write on A", func(r *git.Repo) error {
 			return r.Run("branch", "stale-after-switch")
 		}, func(error) {
 			afterCalled = true
@@ -228,13 +229,13 @@ func TestSessionDoThenAfterSkippedOnSwitchOrClose(t *testing.T) {
 
 		q := newUIQueue()
 		t.Cleanup(q.releaseAllAndWait)
-		s := newRepoSession(q.post, q.spawn, defaultOpenGitRepo)
+		s := session.New(q.post, q.spawn, session.DefaultOpenGitRepo)
 		s.Open(repo.StoreRepo())
 		q.Drain(t)
 
 		q.PauseWorkers()
 		afterCalled := false
-		if ok := s.doThen("Write before close", func(*git.Repo) error {
+		if ok := s.DoThen("Write before close", func(*git.Repo) error {
 			return errors.New("stale close error")
 		}, func(error) {
 			afterCalled = true

@@ -1151,7 +1151,7 @@ func TestTagsWriteActionsDisabledWhileBusy(t *testing.T) {
 		t.Fatalf("Confirm Delete Tag after the check = %+v found=%v, want enabled", btn, ok)
 	}
 	h.queue.PauseWorkers()
-	if !h.app.session.do("Hold the session busy", func(*git.Repo) error { return nil }) {
+	if !h.app.session.Do("Hold the session busy", func(*git.Repo) error { return nil }) {
 		t.Fatal("session refused the holding write")
 	}
 	hold := h.queue.WaitWorker(t)

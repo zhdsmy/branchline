@@ -547,8 +547,8 @@ func TestRepoTabRemoteWebErrorLandsInOriginTab(t *testing.T) {
 			h := newTestApp(t)
 			closeSync(t, h)
 			tabs := landingTabs(t, h, repoA, repoB)
-			tabs[0].session.actionErr = errA
-			tabs[1].session.actionErr = errB
+			tabs[0].session.SetActionErrForTest(errA)
+			tabs[1].session.SetActionErrForTest(errB)
 			h.ui.FailOpenURL(errors.New("no browser here"))
 
 			// A click is a press and a release, each with its frame. The

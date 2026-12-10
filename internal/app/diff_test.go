@@ -11,12 +11,13 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
 type diffPanelHarness struct {
 	t       *testing.T
-	session *repoSession
+	session *session.Session
 	panel   *diffPanel
 	scope   string
 	queue   *uiQueue
@@ -28,7 +29,7 @@ func newDiffPanelHarness(t *testing.T, meta store.Repo, scope string) *diffPanel
 	q := newUIQueue()
 	t.Cleanup(q.releaseAllAndWait)
 
-	s := newRepoSession(q.post, q.spawn, defaultOpenGitRepo)
+	s := session.New(q.post, q.spawn, session.DefaultOpenGitRepo)
 	panel := &diffPanel{}
 	var darkKnown, lastDark bool
 	themeGen := 0

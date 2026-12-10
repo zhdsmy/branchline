@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // The labels of the Git Instance pop-up: the default git of PATH, every
@@ -416,7 +417,7 @@ func (a *app) saveGitSettings() {
 				st.saveErr = err.Error()
 				return
 			}
-			a.forEachSession((*repoSession).RebuildExecutor)
+			a.forEachSession((*session.Session).RebuildExecutor)
 			a.redraw()
 			if !writeIdentity {
 				st.saving = false

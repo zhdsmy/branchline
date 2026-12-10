@@ -192,7 +192,7 @@ func TestHistoryFilterLoopbackSSHFirstParent(t *testing.T) {
 	// With the page limit cut below the chain length the first page is short
 	// and Load More fills in the rest of the first-parent chain — and nothing
 	// else.
-	h.app.session.logLimit = 3
+	h.app.session.LogLimit = 3
 	h.app.session.Reload()
 	h.drain()
 

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // diffImageMaxBytes caps one side of an image preview: a bigger image shows
@@ -215,12 +216,12 @@ func readDiffImages(repo *git.Repo, oldSide, newSide git.BlobSide) (*diffImages,
 // when the diff is not a binary image, doing nothing when a matching load
 // or decoded pair is already held for the current token and blob sides, and
 // starting a fresh background read otherwise.
-func (d *diffPanel) maybeLoadDiffImages(s *repoSession, scope string) {
+func (d *diffPanel) maybeLoadDiffImages(s *session.Session, scope string) {
 	if !d.binary || !diffIsImageFile(d.req) {
 		if d.images != nil {
 			d.images = nil
 			if s != nil && scope != "" {
-				s.cancelRead(scope + "-img")
+				s.CancelRead(scope + "-img")
 			}
 		}
 		return
@@ -243,13 +244,13 @@ func (d *diffPanel) maybeLoadDiffImages(s *repoSession, scope string) {
 // refresh that merely updates the request revision still lets the in-flight
 // pair complete. A failed read surfaces through the panel's error
 // placeholder with Retry, as the diff's own read does.
-func (d *diffPanel) loadDiffImages(s *repoSession, scope string) {
+func (d *diffPanel) loadDiffImages(s *session.Session, scope string) {
 	gen := d.repoGen
 	token := d.rawBytes
 	oldSide, newSide := diffImageSides(d.req)
 	imgs := &diffImages{token: token, oldSide: oldSide, newSide: newSide, loading: true}
 	d.images = imgs
-	started := sessionRead(s, scope+"-img", func(repo *git.Repo) (*diffImages, error) {
+	started := session.Read(s, scope+"-img", func(repo *git.Repo) (*diffImages, error) {
 		return readDiffImages(repo, oldSide, newSide)
 	}, func(res *diffImages, err error) {
 		if d.repoGen != gen || !d.binary || d.rawBytes != token || d.images != imgs {
@@ -257,7 +258,7 @@ func (d *diffPanel) loadDiffImages(s *repoSession, scope string) {
 		}
 		if err != nil {
 			d.images = nil
-			d.err = redactSessionError(err)
+			d.err = session.RedactError(err)
 			return
 		}
 		res.token = token

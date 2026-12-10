@@ -103,7 +103,7 @@ func (a *app) submitRenameStash() {
 	target := st.renTarget
 	message := strings.TrimSpace(st.renMessage)
 	a.closeRenameStashDialog()
-	a.session.do("Rename "+target.name, func(r *git.Repo) error {
+	a.session.Do("Rename "+target.name, func(r *git.Repo) error {
 		return r.StashRenameEntry(target.selection, message, target.groupCount)
 	})
 }
@@ -256,7 +256,7 @@ func (a *app) submitDropStashes() {
 	if len(targets) == 0 {
 		return
 	}
-	a.session.do(fmt.Sprintf("Drop %d stashes", len(targets)), func(r *git.Repo) error {
+	a.session.Do(fmt.Sprintf("Drop %d stashes", len(targets)), func(r *git.Repo) error {
 		return stashDropBatchWithGuard(r, targets)
 	})
 }

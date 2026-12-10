@@ -21,6 +21,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -457,7 +458,7 @@ func TestSubmoduleSidebarStateLimit(t *testing.T) {
 	cmdLog := git.NewCommandLog()
 	h := newTestApp(t)
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		return defaultOpenGitRepo(meta).WithCommandLog(cmdLog)
+		return session.DefaultOpenGitRepo(meta).WithCommandLog(cmdLog)
 	}
 	h.openRepo(super.StoreRepo())
 	h.drain()
@@ -761,7 +762,7 @@ func TestSubmoduleMenuDisabledWhileBusy(t *testing.T) {
 	openSubmoduleRepo(t, h, super.StoreRepo())
 
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if !h.app.session.Busy() {

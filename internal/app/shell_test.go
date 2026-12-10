@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -223,7 +224,7 @@ func TestSessionDoBusyRejectsReentryReloadsAndRetainsError(t *testing.T) {
 	var releaseProceed sync.Once
 	release := func() { releaseProceed.Do(func() { close(proceed) }) }
 	defer release()
-	if ok := h.app.session.do("Create branch", func(r *git.Repo) error {
+	if ok := h.app.session.Do("Create branch", func(r *git.Repo) error {
 		close(started)
 		<-proceed
 		return r.Run("branch", "created-by-do")
@@ -244,7 +245,7 @@ func TestSessionDoBusyRejectsReentryReloadsAndRetainsError(t *testing.T) {
 	}
 
 	reentrantRan := false
-	if ok := h.app.session.do("Second write", func(r *git.Repo) error {
+	if ok := h.app.session.Do("Second write", func(r *git.Repo) error {
 		reentrantRan = true
 		return r.Run("branch", "must-not-exist")
 	}); ok {
@@ -269,7 +270,7 @@ func TestSessionDoBusyRejectsReentryReloadsAndRetainsError(t *testing.T) {
 
 	// A failing write clears busy, reloads snapshot, and retains ActionErr.
 	wantErr := errors.New("simulated git push rejected")
-	if ok := h.app.session.do("Push", func(*git.Repo) error {
+	if ok := h.app.session.Do("Push", func(*git.Repo) error {
 		return wantErr
 	}); !ok {
 		t.Fatal("write after idle was rejected")
@@ -307,7 +308,7 @@ func TestSwitchRepositoryDiscardsStaleWriteCompletion(t *testing.T) {
 	var releaseProceed sync.Once
 	release := func() { releaseProceed.Do(func() { close(proceed) }) }
 	defer release()
-	if ok := h.app.session.do("Old failing write", func(*git.Repo) error {
+	if ok := h.app.session.Do("Old failing write", func(*git.Repo) error {
 		close(started)
 		<-proceed
 		return errors.New("old repo error")
@@ -404,7 +405,7 @@ func TestStartupRepoSelectionAndSSHExecutorWiring(t *testing.T) {
 	}
 }
 
-// Scoped asynchronous reads via sessionRead discard superseded results for the
+// Scoped asynchronous reads via session.Read discard superseded results for the
 // same scope as well as results from a previous repository.
 func TestSessionReadDiscardsSupersededAndCrossRepoResults(t *testing.T) {
 	repoA := newGitRepo(t, "read-a")
@@ -418,7 +419,7 @@ func TestSessionReadDiscardsSupersededAndCrossRepoResults(t *testing.T) {
 
 	h.queue.PauseWorkers()
 	var applied []string
-	sessionRead(h.app.session, "detail", func(*git.Repo) (string, error) {
+	session.Read(h.app.session, "detail", func(*git.Repo) (string, error) {
 		return "first", nil
 	}, func(v string, _ error) {
 		applied = append(applied, v)
@@ -426,7 +427,7 @@ func TestSessionReadDiscardsSupersededAndCrossRepoResults(t *testing.T) {
 	firstWorker := h.queue.WaitWorker(t)
 	h.queue.ResumeWorkers()
 
-	sessionRead(h.app.session, "detail", func(*git.Repo) (string, error) {
+	session.Read(h.app.session, "detail", func(*git.Repo) (string, error) {
 		return "second", nil
 	}, func(v string, _ error) {
 		applied = append(applied, v)
@@ -441,7 +442,7 @@ func TestSessionReadDiscardsSupersededAndCrossRepoResults(t *testing.T) {
 
 	// Switching repositories also discards an in-flight scoped read.
 	h.queue.PauseWorkers()
-	sessionRead(h.app.session, "detail", func(*git.Repo) (string, error) {
+	session.Read(h.app.session, "detail", func(*git.Repo) (string, error) {
 		return "stale-after-switch", nil
 	}, func(v string, _ error) {
 		applied = append(applied, v)

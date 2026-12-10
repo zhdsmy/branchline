@@ -292,7 +292,7 @@ func (a *app) submitAddRemote() {
 	st.addURL = ""
 	st.addNameChanged = false
 	st.addURLChanged = false
-	a.session.do("Add remote "+name, func(r *git.Repo) error {
+	a.session.Do("Add remote "+name, func(r *git.Repo) error {
 		if err := guardRemoteAbsent(r, "add remote", name); err != nil {
 			return err
 		}
@@ -391,7 +391,7 @@ func (a *app) submitEditRemote() {
 	name := strings.TrimSpace(st.editName)
 	url := strings.TrimSpace(st.editURL)
 	st.editOpen = false
-	a.session.do("Edit remote "+old, func(r *git.Repo) error {
+	a.session.Do("Edit remote "+old, func(r *git.Repo) error {
 		if err := guardRemoteUnchanged(r, old, expectURL, expectKnown); err != nil {
 			return err
 		}
@@ -458,7 +458,7 @@ func (a *app) submitDeleteRemote() {
 	if target == "" {
 		return
 	}
-	a.session.do("Delete remote "+target, func(r *git.Repo) error {
+	a.session.Do("Delete remote "+target, func(r *git.Repo) error {
 		if err := guardRemoteUnchanged(r, target, expectURL, expectKnown); err != nil {
 			return err
 		}

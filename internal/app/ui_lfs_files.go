@@ -4,7 +4,7 @@ package app
 // revision's LFS files and then the locks, both in one background read, and
 // the rows offer Lock and Unlock with the force-unlock escape of a lock the
 // plain unlock cannot remove. The state lives on lfsUIState of ui_lfs.go;
-// the read runs in its own sessionRead scope so closing the dialog or
+// the read runs in its own session.Read scope so closing the dialog or
 // switching repositories cancels it exactly like the status read.
 
 import (
@@ -15,9 +15,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
-// lfsFilesScope is the sessionRead scope of the files read: separate from
+// lfsFilesScope is the session.Read scope of the files read: separate from
 // the status and preview scopes, so neither supersedes it, while a second
 // files read supersedes the first.
 const lfsFilesScope = "lfs-files"
@@ -88,7 +89,7 @@ func (a *app) startLFSFilesRead(st *lfsUIState) {
 	st.filesReading = true
 	st.filesErr = ""
 	gen := st.gen
-	started := sessionRead(a.session, lfsFilesScope, func(repo *git.Repo) (lfsFilesResult, error) {
+	started := session.Read(a.session, lfsFilesScope, func(repo *git.Repo) (lfsFilesResult, error) {
 		files, err := repo.LFSFiles()
 		if err != nil {
 			return lfsFilesResult{}, err
@@ -102,14 +103,14 @@ func (a *app) startLFSFilesRead(st *lfsUIState) {
 		}
 		cur.filesReading = false
 		if err != nil {
-			cur.filesErr = redactSessionError(err).Error()
+			cur.filesErr = session.RedactError(err).Error()
 			return
 		}
 		cur.files = res.rows
 		cur.filesErr = ""
 		cur.locksErr = ""
 		if res.locksErr != nil {
-			line, _, _ := strings.Cut(redactSessionError(res.locksErr).Error(), "\n")
+			line, _, _ := strings.Cut(session.RedactError(res.locksErr).Error(), "\n")
 			cur.locksErr = strings.TrimRight(line, "\r")
 		}
 		// The re-read draws the rows again: every force-armed unlock reverts
@@ -245,7 +246,7 @@ func (a *app) submitLFSLock(path string, unlock bool) {
 		label = "Unlock Git LFS File"
 	}
 	gen := st.gen
-	a.session.doThen(label, func(repo *git.Repo) error {
+	a.session.DoThen(label, func(repo *git.Repo) error {
 		return repo.LFSLock(path, unlock, false)
 	}, func(err error) {
 		cur := lfsUI(a)
@@ -281,7 +282,7 @@ func (a *app) submitLFSForceUnlock() {
 	}
 	path := st.forceConfirm.path
 	st.forceConfirm = nil
-	a.session.doThen("Force Unlock Git LFS File", func(repo *git.Repo) error {
+	a.session.DoThen("Force Unlock Git LFS File", func(repo *git.Repo) error {
 		return repo.LFSLock(path, true, true)
 	}, func(err error) {
 		if err != nil {

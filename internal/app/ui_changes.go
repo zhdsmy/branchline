@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 const (
@@ -463,7 +464,7 @@ func (a *app) stageChanges(paths []string, all bool) {
 		return
 	}
 	captured := append([]string(nil), paths...)
-	a.session.do("Stage", func(repo *git.Repo) error {
+	a.session.Do("Stage", func(repo *git.Repo) error {
 		if all {
 			return repo.StageAll()
 		}
@@ -476,7 +477,7 @@ func (a *app) unstageChanges(paths []string, all bool) {
 		return
 	}
 	captured := append([]string(nil), paths...)
-	a.session.do("Unstage", func(repo *git.Repo) error {
+	a.session.Do("Unstage", func(repo *git.Repo) error {
 		if all {
 			return repo.UnstageAll()
 		}
@@ -501,7 +502,7 @@ func (a *app) confirmDiscardChanges() {
 	if len(targets) == 0 {
 		return
 	}
-	a.session.do("Discard", func(repo *git.Repo) error {
+	a.session.Do("Discard", func(repo *git.Repo) error {
 		return discardWithGuard(repo, targets)
 	})
 }
@@ -517,7 +518,7 @@ func (a *app) amendToggled() {
 	if !s.amend {
 		s.amendHead = ""
 		s.amendErr = ""
-		a.session.cancelRead(changesAmendScope)
+		a.session.CancelRead(changesAmendScope)
 		return
 	}
 	s.amendErr = ""
@@ -534,7 +535,7 @@ func (a *app) amendToggled() {
 	// A draft the unedited commit template fills is empty for the prefill:
 	// the user never wrote it, so the last message replaces it.
 	draftEmpty := strings.TrimSpace(s.message) == "" || commitTemplateUnedited(s)
-	sessionRead(a.session, changesAmendScope, func(repo *git.Repo) (string, error) {
+	session.Read(a.session, changesAmendScope, func(repo *git.Repo) (string, error) {
 		return repo.LastMessage()
 	}, func(msg string, err error) {
 		if err != nil {
@@ -634,7 +635,7 @@ func (a *app) commitChanges() {
 // in progress skips the scan either way: those staged files came from the
 // operation's commits, not from the user.
 func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
-	a.session.doThen("Commit", func(repo *git.Repo) error {
+	a.session.DoThen("Commit", func(repo *git.Repo) error {
 		if checkLarge && plan.operation == "" {
 			// The scan reads, and the write entry's command record is the
 			// write's own: a Commit entry that opened with git diff would
@@ -1306,7 +1307,7 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 	}
 	if gate.asked != key {
 		gate.asked = key
-		sessionRead(a.session, "changes-amend-gate", func(repo *git.Repo) (bool, error) {
+		session.Read(a.session, "changes-amend-gate", func(repo *git.Repo) (bool, error) {
 			head, err := repo.PathHash("HEAD")
 			if err != nil {
 				return false, err

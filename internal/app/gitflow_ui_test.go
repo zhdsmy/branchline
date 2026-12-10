@@ -1185,7 +1185,7 @@ func mergeCommands(records []git.CommandRecord) int {
 // the absence checks reading these records.
 func finishWriteCommands(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
-	entries := h.app.session.activity.Entries
+	entries := h.app.session.Activity.Entries
 	if len(entries) == 0 {
 		t.Fatal("no activity entries recorded")
 	}
@@ -1446,7 +1446,7 @@ func TestGitFlowMenuConfigReadErrorShowsUnavailable(t *testing.T) {
 
 	h := newTestApp(t)
 	override := &flowConfigOverrideExecutor{err: errors.New("config read failed")}
-	h.app.session.openRepo = func(meta store.Repo) *git.Repo {
+	h.app.session.OpenRepo = func(meta store.Repo) *git.Repo {
 		override.Executor = meta.Executor()
 		return git.New(override)
 	}
@@ -1525,7 +1525,7 @@ func TestGitFlowFinishGuardFlowErrRefuses(t *testing.T) {
 
 	h := newTestApp(t)
 	override := &flowConfigOverrideExecutor{}
-	h.app.session.openRepo = func(meta store.Repo) *git.Repo {
+	h.app.session.OpenRepo = func(meta store.Repo) *git.Repo {
 		override.Executor = meta.Executor()
 		return git.New(override)
 	}

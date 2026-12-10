@@ -657,7 +657,7 @@ func TestLFSButtonsDisabledWhileBusy(t *testing.T) {
 		typeInLFSField(t, h, "Pattern to Track", "*.bin")
 
 		h.queue.PauseWorkers()
-		started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+		started := h.app.session.Do("Test write", func(*git.Repo) error { return nil })
 		if !started {
 			t.Fatal("could not start the write")
 		}
@@ -690,7 +690,7 @@ func TestLFSButtonsDisabledWhileBusy(t *testing.T) {
 		h.drain()
 
 		h.queue.PauseWorkers()
-		started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+		started := h.app.session.Do("Test write", func(*git.Repo) error { return nil })
 		if !started {
 			t.Fatal("could not start the write")
 		}
@@ -1188,7 +1188,7 @@ func TestLFSTrackSupersedesInFlightStatusRead(t *testing.T) {
 	}
 
 	// Now let the superseded first read finish late with its stale ["*.one"]
-	// output; sessionRead must discard it so the list stays ["*.one", "*.two"].
+	// output; session.Read must discard it so the list stays ["*.one", "*.two"].
 	stale.releaseFirst()
 	h.drain()
 	if got := lfsStateOf(h).patterns; !reflect.DeepEqual(got, want) {

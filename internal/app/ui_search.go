@@ -8,6 +8,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // fallbackSearchIcon is the geometric magnifying-glass fallback of the
@@ -38,7 +39,7 @@ var searchFieldDefs = []struct {
 // searchUIState is the commit-search UI state of one app instance, kept
 // outside the shared app struct in the app-keyed searchUIStates table. All
 // fields are owned by the UI thread; background reads publish through
-// sessionRead with the fixed scopes "commit-search", "commit-search-more",
+// session.Read with the fixed scopes "commit-search", "commit-search-more",
 // "search-detail" and "search-diff".
 type searchUIState struct {
 	open bool
@@ -153,9 +154,9 @@ func (a *app) searchUI() *searchUIState {
 	})
 
 	if gen := a.session.Generation(); st.repoGen != gen {
-		a.session.cancelRead("commit-search")
-		a.session.cancelRead("commit-search-more")
-		a.session.cancelRead("search-detail")
+		a.session.CancelRead("commit-search")
+		a.session.CancelRead("commit-search-more")
+		a.session.CancelRead("search-detail")
 		st.diff.Clear(a.session, "search-diff")
 		split := st.splitSize
 		pageSize := st.pageSize
@@ -307,7 +308,7 @@ func (a *app) researchIfQuery() {
 // runCommitSearch starts the asynchronous search of the current controls
 // under the fixed "commit-search" scope. Starting a new search discards the
 // results and selection of the previous one, cancels any page load still in
-// flight for it, and supersedes a slower earlier search through sessionRead:
+// flight for it, and supersedes a slower earlier search through session.Read:
 // Enter and the filter checkboxes can re-search while a slower search is
 // still in flight — only the Run Search button is disabled then — and the
 // late completion of the superseded search must never overwrite the newer
@@ -325,10 +326,10 @@ func (a *app) runCommitSearch() {
 	st.moreErr = ""
 	st.results = nil
 	st.searchedOptions = opts
-	a.session.cancelRead("commit-search-more")
+	a.session.CancelRead("commit-search-more")
 	st.loadingMore = false
 	a.clearSearchSelection(st)
-	if !sessionRead(a.session, "commit-search", func(repo *git.Repo) ([]git.Commit, error) {
+	if !session.Read(a.session, "commit-search", func(repo *git.Repo) ([]git.Commit, error) {
 		return repo.Search(opts)
 	}, func(found []git.Commit, err error) {
 		st.searching = false
@@ -361,7 +362,7 @@ func (a *app) loadMoreSearchResults() {
 	have := len(st.results)
 	st.loadingMore = true
 	st.moreErr = ""
-	if !sessionRead(a.session, "commit-search-more", func(repo *git.Repo) ([]git.Commit, error) {
+	if !session.Read(a.session, "commit-search-more", func(repo *git.Repo) ([]git.Commit, error) {
 		return repo.Search(opts)
 	}, func(found []git.Commit, err error) {
 		st.loadingMore = false
@@ -401,7 +402,7 @@ func (a *app) clearSearchSelection(st *searchUIState) {
 	st.fileSel = -1
 	st.fileList = ui.ListState{}
 	st.listSel = -1
-	a.session.cancelRead("search-detail")
+	a.session.CancelRead("search-detail")
 	st.diff.Clear(a.session, "search-diff")
 }
 
@@ -425,13 +426,13 @@ func (a *app) selectSearchResult(cm git.Commit) {
 
 // startSearchDetailLoad begins the asynchronous read of the result commit's
 // detail and changed-file list under the fixed "search-detail" scope.
-// Results of superseded reads are discarded by sessionRead itself; done
+// Results of superseded reads are discarded by session.Read itself; done
 // additionally checks the selection still points at the same commit before
 // applying.
 func (a *app) startSearchDetailLoad(cm git.Commit) {
 	st := a.searchUI()
 	hash := cm.Hash
-	sessionRead(a.session, "search-detail", func(repo *git.Repo) (historyDetailResult, error) {
+	session.Read(a.session, "search-detail", func(repo *git.Repo) (historyDetailResult, error) {
 		d, err := repo.Detail(cm.Hash)
 		if err != nil {
 			return historyDetailResult{}, err

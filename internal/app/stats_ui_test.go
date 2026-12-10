@@ -840,7 +840,7 @@ func TestStatisticsOpenWhileWriteBusy(t *testing.T) {
 
 	// Pause background workers and start a write so session.Busy() stays true.
 	h.queue.PauseWorkers()
-	started := h.app.session.do("Test write", func(*git.Repo) error { return nil })
+	started := h.app.session.Do("Test write", func(*git.Repo) error { return nil })
 	if !started {
 		t.Fatal("could not start write to make session busy")
 	}

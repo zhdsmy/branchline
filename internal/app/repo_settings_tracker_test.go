@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -617,7 +618,7 @@ func drainCommitBoxCommandsSettled(t *testing.T, h *testHarness, counter *commit
 func installCommitBoxCommandCounter(t *testing.T, h *testHarness, counter *commitBoxCommandCounter) {
 	t.Helper()
 	h.app.openRepoFn = func(meta store.Repo) *git.Repo {
-		repo := defaultOpenGitRepo(meta)
+		repo := session.DefaultOpenGitRepo(meta)
 		counter.real = repo.Exec
 		return repo.WithExecutor(counter)
 	}

@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // interactiveRebaseListHeight returns the exact height of a fixed-height
@@ -142,7 +143,7 @@ func interactiveRebaseUI(a *app) *interactiveRebaseUIState {
 	if gen := a.session.Generation(); st.repoGen != gen {
 		st.repoGen = gen
 		if st.open || st.loading {
-			a.session.cancelRead("ir-plan")
+			a.session.CancelRead("ir-plan")
 		}
 		st.clearInteractiveRebaseDraft()
 		a.clearInteractiveRebaseOptions()
@@ -229,7 +230,7 @@ func (a *app) startInteractiveRebasePlanRead(st *interactiveRebaseUIState) {
 	st.list = ui.ListState{}
 	st.moves = nil
 	st.derived = irDerivedCache{}
-	sessionRead(a.session, "ir-plan", func(repo *git.Repo) ([]git.RebaseTodo, error) {
+	session.Read(a.session, "ir-plan", func(repo *git.Repo) ([]git.RebaseTodo, error) {
 		return repo.RebaseRangePlan(onto)
 	}, func(plan []git.RebaseTodo, err error) {
 		if !st.open || st.onto != onto {
@@ -619,7 +620,7 @@ func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interact
 func (a *app) closeInteractiveRebaseModal() {
 	st := interactiveRebaseUI(a)
 	if st.open || st.loading {
-		a.session.cancelRead("ir-plan")
+		a.session.CancelRead("ir-plan")
 	}
 	st.clearInteractiveRebaseDraft()
 	a.clearInteractiveRebaseOptions()
@@ -652,7 +653,7 @@ func (a *app) submitInteractiveRebase() {
 	expectedHead := st.expectedHead
 	expectedBranch := st.branch
 	opts := a.interactiveRebaseOptions()
-	a.session.doThen("Rebasing", func(repo *git.Repo) error {
+	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
 		return interactiveRebaseWithOptionsGuard(repo, expectedHead, expectedBranch, onto, plan, opts)
 	}, func(err error) {
 		if err == nil {

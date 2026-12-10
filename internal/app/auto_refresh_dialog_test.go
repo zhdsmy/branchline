@@ -79,12 +79,12 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 	assertResetDialogOpenWithChoices(t, h, "before any refresh")
 
 	// 1. The interval check with the repository unchanged: no reload.
-	genBefore := h.app.session.loadGen
+	genBefore := h.app.session.LoadGeneration()
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the unchanged interval check")
 	assertResetDialogOpenWithChoices(t, h, "after the unchanged interval check")
-	if got := h.app.session.loadGen - genBefore; got != 0 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 		t.Fatalf("the unchanged interval check reloaded: load generation advanced by %d, want 0", got)
 	}
 
@@ -98,13 +98,13 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 	assertSnapshotHead(t, h, hCommit, "after the changed interval check")
 
 	// 3. Becoming active with nothing new since: no reload.
-	genBefore = h.app.session.loadGen
+	genBefore = h.app.session.LoadGeneration()
 	rig.clock.advance(5 * time.Second)
 	autoRefreshForeground(h.app, true)
 	h.drain()
 	checkStamped(t, rig, "the unchanged activation check")
 	assertResetDialogOpenWithChoices(t, h, "after the unchanged activation check")
-	if got := h.app.session.loadGen - genBefore; got != 0 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 		t.Fatalf("the unchanged activation check reloaded: load generation advanced by %d, want 0", got)
 	}
 
@@ -119,14 +119,14 @@ func TestAutoRefreshKeepsResetDialogOpen(t *testing.T) {
 
 	// 5. A file hint whose poll finds the status exactly as loaded: no
 	// reload, only the diff re-read.
-	genBefore = h.app.session.loadGen
+	genBefore = h.app.session.LoadGeneration()
 	rig.clock.advance(5 * time.Second)
 	rig.factory.watch(t, 0).hint()
 	awaitHint(t, rig)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the unchanged hint check")
 	assertResetDialogOpenWithChoices(t, h, "after the unchanged hint check")
-	if got := h.app.session.loadGen - genBefore; got != 0 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 		t.Fatalf("the unchanged hint check reloaded: load generation advanced by %d, want 0", got)
 	}
 
@@ -259,12 +259,12 @@ func TestAutoRefreshKeepsResetDialogOpenLoopbackSSH(t *testing.T) {
 	assertResetDialogOpenWithChoices(t, h, "before any refresh")
 
 	// The interval check with the repository unchanged: no reload.
-	genBefore := h.app.session.loadGen
+	genBefore := h.app.session.LoadGeneration()
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
 	checkStamped(t, rig, "the unchanged SSH interval check")
 	assertResetDialogOpenWithChoices(t, h, "after the unchanged SSH interval check")
-	if got := h.app.session.loadGen - genBefore; got != 0 {
+	if got := h.app.session.LoadGeneration() - genBefore; got != 0 {
 		t.Fatalf("the unchanged SSH interval check reloaded: load generation advanced by %d, want 0", got)
 	}
 

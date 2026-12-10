@@ -212,9 +212,9 @@ func startAutoRefreshCheck(a *app, st *autoRefreshState, fromHint bool) {
 	st.dirty = false
 	st.repoGen = a.session.Generation()
 	repo := a.session.Repo().WithoutPrompts()
-	showIgnored := a.session.loadOptions().ShowIgnored
+	showIgnored := a.session.LoadOptions().ShowIgnored
 	repoGen := st.repoGen
-	loadGen := a.session.loadGen
+	loadGen := a.session.LoadGeneration()
 	isLocal := a.session.Meta().Kind == store.Local
 	post := a.postInTab()
 
@@ -252,7 +252,7 @@ type checkResult struct {
 // snapshot alone so no log read runs.
 func finishAutoRefreshCheck(a *app, st *autoRefreshState, polled repository.State, err error, check checkResult) {
 	st.checking = false
-	if a.session.Generation() != check.repoGen || a.session.loadGen != check.loadGen {
+	if a.session.Generation() != check.repoGen || a.session.LoadGeneration() != check.loadGen {
 		if check.isLocal && st.repoGen == check.repoGen {
 			st.dirty = true
 		}

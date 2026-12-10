@@ -650,7 +650,7 @@ func TestMenuBarAddSubmodulePositionAndEnabled(t *testing.T) {
 
 	// While a write runs the item disables.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	writeWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if !h.app.session.Busy() {
@@ -813,7 +813,7 @@ func TestSubmoduleAddBusyDisablesAddAndLocksCancel(t *testing.T) {
 
 	// An unrelated busy write disables Add while leaving Cancel enabled.
 	h.queue.PauseWorkers()
-	h.app.session.do("holding write", func(r *git.Repo) error { return nil })
+	h.app.session.Do("holding write", func(r *git.Repo) error { return nil })
 	holdWorker := h.queue.WaitWorker(t)
 	h.ui.Frame()
 	if btn, ok := addSubmoduleConfirmButton(t, h); !ok || !btn.Disabled {

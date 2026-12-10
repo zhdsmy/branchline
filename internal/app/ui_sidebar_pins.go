@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -260,7 +261,7 @@ func (a *app) mergedBranchesDeleteMenuItem(m *ui.Menu) {
 // empty remainder answers with the toast instead of opening an empty
 // dialog, and a failed read surfaces as the error's own text.
 func (a *app) openMergedBranchesDelete(target string) {
-	sessionRead(a.session, "sidebar-merged-branches", func(r *git.Repo) ([]git.MergedBranch, error) {
+	session.Read(a.session, "sidebar-merged-branches", func(r *git.Repo) ([]git.MergedBranch, error) {
 		return r.MergedBranches(target)
 	}, func(list []git.MergedBranch, err error) {
 		if err != nil {

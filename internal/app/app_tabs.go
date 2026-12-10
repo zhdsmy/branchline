@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -11,7 +12,7 @@ import (
 // app's embedded repoUIState instead, so ui here is empty exactly while its
 // tab is active.
 type repoTab struct {
-	session *repoSession
+	session *session.Session
 	ui      repoUIState
 
 	// stripName, stripLabel and stripCloseLabel cache the strip's composed
@@ -33,7 +34,7 @@ func newRepoTab(a *app) *repoTab {
 	post := func(fn func()) {
 		a.post(func() { a.runInTab(tab, fn) })
 	}
-	tab.session = newRepoSession(post, a.spawn, a.buildGitRepo)
+	tab.session = session.New(post, a.spawn, a.buildGitRepo)
 	return tab
 }
 
@@ -120,7 +121,7 @@ func (a *app) inTab(tab *repoTab, fn func()) bool {
 // one included, skipping tabs without one. It touches the sessions only and
 // swaps no interface state, so window-level changes — settings that decide
 // how git runs, global view preferences — reach every tab at once.
-func (a *app) forEachSession(fn func(*repoSession)) {
+func (a *app) forEachSession(fn func(*session.Session)) {
 	for _, t := range a.tabs {
 		if t.session != nil {
 			fn(t.session)

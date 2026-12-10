@@ -1782,7 +1782,7 @@ func setupScreenshotActivityWindow(t *testing.T) *testHarness {
 	h := newSnapshotApp(t)
 	base := screenshotFixtureTime.Add(8 * time.Hour)
 	tick := base
-	h.app.session.activity.Now = func() time.Time {
+	h.app.session.Activity.Now = func() time.Time {
 		tick = tick.Add(2 * time.Second)
 		return tick
 	}
@@ -1794,7 +1794,7 @@ func setupScreenshotActivityWindow(t *testing.T) *testHarness {
 	mustSnapshotClick(t, h, "Commit")
 	h.drain()
 
-	entries := h.app.session.activity.Entries
+	entries := h.app.session.Activity.Entries
 	if len(entries) == 0 {
 		t.Fatal("activity-window state produced no records")
 	}

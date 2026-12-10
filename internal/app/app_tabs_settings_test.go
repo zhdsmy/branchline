@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -24,7 +25,7 @@ func TestRepoTabInTabSkipsClosedTab(t *testing.T) {
 	tabB, tabC := h.app.tabs[1], h.app.tabs[2]
 	h.app.switchTab(1)
 
-	var got *repoSession
+	var got *session.Session
 	if !h.app.inTab(tabC, func() { got = h.app.session }) {
 		t.Fatal("inTab reported false for a live background tab")
 	}
@@ -72,8 +73,8 @@ func TestRepoTabCurrentTabInsideRunInTab(t *testing.T) {
 		t.Fatalf("currentTab() after the swap = %p, want tab B %p", got, tabB)
 	}
 
-	var visited []*repoSession
-	h.app.forEachSession(func(s *repoSession) { visited = append(visited, s) })
+	var visited []*session.Session
+	h.app.forEachSession(func(s *session.Session) { visited = append(visited, s) })
 	if len(visited) != 2 || visited[0] != tabA.session || visited[1] != tabB.session {
 		t.Fatalf("forEachSession visited %v, want both tabs' sessions [%p %p]", visited, tabA.session, tabB.session)
 	}
@@ -357,7 +358,7 @@ func TestRepoTabDateOrderReordersBackgroundHistory(t *testing.T) {
 
 	h := newTestApp(t)
 	rig := newTabRepoRig(t, h, repoA, repoB)
-	order := func(s *repoSession) []string {
+	order := func(s *session.Session) []string {
 		var out []string
 		for _, c := range s.Snapshot().Commits {
 			out = append(out, c.Hash)

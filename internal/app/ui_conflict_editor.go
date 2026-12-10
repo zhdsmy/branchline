@@ -7,9 +7,10 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
-// conflictInspectScope is the sessionRead scope of the asynchronous conflict
+// conflictInspectScope is the session.Read scope of the asynchronous conflict
 // inspection: one in-flight read per repository, superseded by the next
 // selection or invalidated when the selection leaves the conflicted file.
 const conflictInspectScope = "conflict-inspect"
@@ -137,7 +138,7 @@ func (st *conflictEditorState) resetDraft() {
 // of a conflict the user is no longer looking at. It is the cleanup the quick
 // resolution success paths and the repository switch call for.
 func (a *app) resetConflictEditor() {
-	a.session.cancelRead(conflictInspectScope)
+	a.session.CancelRead(conflictInspectScope)
 	conflictEditor(a).resetAll()
 }
 
@@ -218,12 +219,12 @@ func (a *app) syncConflictEditor(st *conflictEditorState, f git.FileChange) {
 	maxBytes := st.maxBytes
 	startedRev := rev
 	st.loading = true
-	sessionRead(a.session, conflictInspectScope, func(repo *git.Repo) (git.ConflictInspection, error) {
+	session.Read(a.session, conflictInspectScope, func(repo *git.Repo) (git.ConflictInspection, error) {
 		return repo.InspectConflict(path, maxBytes)
 	}, func(ins git.ConflictInspection, err error) {
 		// Publish only into the state of the exact selection this read belongs
 		// to: a late completion of a superseded or deselected read is dropped
-		// by the sessionRead sequence, and this identity check drops a read
+		// by the session.Read sequence, and this identity check drops a read
 		// whose repository, path or revision moved on after it started.
 		if st.repoGen != gen || st.path != path || a.changesView.statusRev != startedRev {
 			// The dropped read was the in-flight one; without clearing, the
@@ -285,7 +286,7 @@ func (a *app) conflictEditorPane(c *ui.Context, f git.FileChange, p palette) {
 			// Leaving one conflicted file for another drops its draft
 			// outright and invalidates its in-flight read, so nothing
 			// of it can publish into the next file's editor.
-			a.session.cancelRead(conflictInspectScope)
+			a.session.CancelRead(conflictInspectScope)
 		}
 		st.resetAll()
 		st.repoGen = gen
@@ -756,7 +757,7 @@ func (a *app) saveResolvedConflict(f git.FileChange, st *conflictEditorState) {
 	expected := st.inspection.Identity
 	gen := a.session.Generation()
 	st.saveErr = nil
-	a.session.doThen("Resolve "+path, func(repo *git.Repo) error {
+	a.session.DoThen("Resolve "+path, func(repo *git.Repo) error {
 		return repo.SafeWriteResolvedConflict(path, content, expected)
 	}, func(err error) {
 		st := conflictEditor(a)

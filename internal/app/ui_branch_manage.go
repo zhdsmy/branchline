@@ -206,7 +206,7 @@ func (a *app) submitRenameBranch() {
 	name := strings.TrimSpace(st.renName)
 	expectedHash := st.renExpectedHash
 	a.closeRenameBranchDialog()
-	a.session.do("Renaming branch "+old, func(repo *git.Repo) error {
+	a.session.Do("Renaming branch "+old, func(repo *git.Repo) error {
 		return renameBranchWithGuard(repo, old, expectedHash, name)
 	})
 }
