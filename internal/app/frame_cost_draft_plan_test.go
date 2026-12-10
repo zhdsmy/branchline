@@ -52,8 +52,8 @@ func driveIRPlanSquashReword(t *testing.T, scale string) *testHarness {
 	}
 	newest := st.rows[len(st.rows)-1]
 	second := st.rows[len(st.rows)-2]
-	chooseIRAction(t, h, newest.hash, "Pick", "Squash")
-	chooseIRAction(t, h, second.hash, "Pick", "Reword")
+	chooseIRAction(t, h, newest.Hash, "Pick", "Squash")
+	chooseIRAction(t, h, second.Hash, "Pick", "Reword")
 	h.drain()
 	ms := interactiveRebaseMessages(h.app)
 	if ms.reading {

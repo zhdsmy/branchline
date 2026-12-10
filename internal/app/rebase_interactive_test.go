@@ -10,6 +10,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -93,7 +94,7 @@ func chooseIRAction(t *testing.T, h *testHarness, hash, from, action string) {
 	if err := h.ui.Click(label); err != nil {
 		t.Fatalf("click %q: %v\ntexts=%q", label, err, h.ui.Texts())
 	}
-	steps := slices.Index(irActionNames, action) - slices.Index(irActionNames, from)
+	steps := slices.Index(rebaseplan.ActionNames, action) - slices.Index(rebaseplan.ActionNames, from)
 	if steps < 0 {
 		t.Fatalf("chooseIRAction only moves down the list: %q to %q", from, action)
 	}
@@ -103,15 +104,15 @@ func chooseIRAction(t *testing.T, h *testHarness, hash, from, action string) {
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
 	row := irRowOf(t, h, hash)
-	if row.action != action {
-		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.action, action)
+	if row.Action != action {
+		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.Action, action)
 	}
 }
 
-func irRowOf(t *testing.T, h *testHarness, hash string) *interactiveRebaseRow {
+func irRowOf(t *testing.T, h *testHarness, hash string) *rebaseplan.Row {
 	t.Helper()
 	for _, row := range interactiveRebaseUI(h.app).rows {
-		if row.hash == hash {
+		if row.Hash == hash {
 			return row
 		}
 	}
@@ -1027,7 +1028,7 @@ func TestRebaseInteractiveLatePlanReadDiscardedOnRepoSwitch(t *testing.T) {
 	openIRDialog(t, h, ontoB, "commit in beta")
 	drainIRPlan(t, h)
 	st = interactiveRebaseUI(h.app)
-	if len(st.rows) != 1 || st.rows[0].subject != "more in beta" {
+	if len(st.rows) != 1 || st.rows[0].Subject != "more in beta" {
 		t.Fatalf("plan after reopening = %+v, want only commit in beta's successor", st.rows)
 	}
 	if err := h.ui.Click("Cancel"); err != nil {

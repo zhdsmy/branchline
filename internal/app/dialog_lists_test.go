@@ -145,7 +145,7 @@ func irRowsCenter(t *testing.T, h *testHarness) (float32, float32) {
 	t.Helper()
 	st := interactiveRebaseUI(h.app)
 	top := st.rows[len(st.rows)-1]
-	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(top.hash))
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(top.Hash))
 	if !ok {
 		t.Fatalf("action choice of the top row missing; texts=%q", lastTexts(h.ui, 30))
 	}
@@ -167,7 +167,7 @@ func irExecOrder(t *testing.T, h *testHarness) []string {
 	st := interactiveRebaseUI(h.app)
 	out := make([]string, 0, len(st.rows))
 	for _, row := range st.rows {
-		out = append(out, row.hash)
+		out = append(out, row.Hash)
 	}
 	return out
 }

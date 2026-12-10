@@ -8,49 +8,11 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
-
-// interactiveRebaseFoldChain is one kept commit of the plan and the fold
-// chain hanging off it: parent indexes the commit the chain folds into, tail
-// the last row of the chain — a squash, a fixup, or the parent itself — and
-// squash the indices of its squash members, the only rows whose messages
-// join the fold message.
-type interactiveRebaseFoldChain struct {
-	parent int
-	tail   int
-	squash []int
-}
-
-// interactiveRebaseFoldChains groups the form rows oldest-first into fold
-// chains, the way the backend's rebaseMessageOwner reads them: a drop row
-// neither starts a chain nor breaks one — a squash after a drop still folds
-// into the most recent kept commit — and a fixup folds the files of its row
-// without joining its message. A squash or fixup on the oldest kept commit
-// is an invalid plan the form already refuses; it orphans here.
-func interactiveRebaseFoldChains(rows []*interactiveRebaseRow) []interactiveRebaseFoldChain {
-	var chains []interactiveRebaseFoldChain
-	for i, row := range rows {
-		switch row.action {
-		case "Drop":
-			continue
-		case "Squash", "Fixup":
-			if len(chains) == 0 {
-				continue
-			}
-			c := &chains[len(chains)-1]
-			c.tail = i
-			if row.action == "Squash" {
-				c.squash = append(c.squash, i)
-			}
-		default:
-			chains = append(chains, interactiveRebaseFoldChain{parent: i, tail: i})
-		}
-	}
-	return chains
-}
 
 // irDerivedCache is the one-entry cache of everything the form derives from
 // the plan rows and the message state: the fold chains, the message targets,
@@ -58,20 +20,20 @@ func interactiveRebaseFoldChains(rows []*interactiveRebaseRow) []interactiveReba
 // button and the message panel read, and the original messages still to read.
 // A hit answers every one of them without scanning a single row.
 type irDerivedCache struct {
-	rows        []*interactiveRebaseRow
+	rows        []*rebaseplan.Row
 	planVersion uint64
 	msgVersion  uint64
 	valid       bool
 
-	chains        []interactiveRebaseFoldChain
-	targets       map[string]interactiveRebaseFoldChain
+	chains        []rebaseplan.FoldChain
+	targets       map[string]rebaseplan.FoldChain
 	problem       string
 	drops         int
 	msgLoading    bool
 	msgFailed     bool
 	msgValidation string
 	needed        []string
-	results       []interactiveRebaseResult
+	results       []rebaseplan.Result
 }
 
 // irDerived returns the derived results of the current plan rows and message
@@ -93,22 +55,22 @@ func (st *interactiveRebaseUIState) irDerived(ms *interactiveRebaseMessagesState
 	c.rows = rows
 	c.planVersion = st.planVersion
 	c.msgVersion = ms.version
-	c.chains = interactiveRebaseFoldChains(rows)
-	c.targets = interactiveRebaseMessageTargets(rows, c.chains)
-	c.problem = interactiveRebasePlanProblem(rows)
+	c.chains = rebaseplan.FoldChains(rows)
+	c.targets = rebaseplan.MessageTargets(rows, c.chains)
+	c.problem = rebaseplan.Problem(rows)
 	c.drops = 0
 	for _, row := range rows {
-		if row.action == "Drop" {
+		if row.Action == "Drop" {
 			c.drops++
 		}
 	}
-	c.msgLoading, c.msgFailed, c.msgValidation = interactiveRebaseMessagesBlocker(rows, c.targets, ms)
-	c.needed = interactiveRebaseNeededMessages(rows, c.targets, ms)
+	c.msgLoading, c.msgFailed, c.msgValidation = rebaseplan.MessagesBlocker(rows, c.targets, ms.drafts, ms.originals, ms.failed)
+	c.needed = rebaseplan.NeededMessages(rows, c.targets, ms.drafts, ms.originals, ms.failed)
 	// The result preview derives from the same inputs on the same key: an
 	// unchanged plan and message state shows the cached outcome frame after
 	// frame, and a drag, a move, a changed action or an edited draft
 	// recomputes it once for the summary and the list of the same frame.
-	c.results = interactiveRebaseResults(rows, c.chains, ms.drafts)
+	c.results = rebaseplan.Results(rows, c.chains, ms.drafts)
 	c.valid = true
 	return c
 }
@@ -197,116 +159,6 @@ func (a *app) clearInteractiveRebaseMessages() {
 	ms := interactiveRebaseMessages(a)
 	ms.resetInteractiveRebaseMessages(a.session.Generation())
 	a.session.CancelRead("ir-msg")
-}
-
-// interactiveRebaseMessageTargets collects the chains whose execution needs
-// a full commit message: every chain whose parent is Reword, and every chain
-// carrying a squash member whose parent is not Edit — an Edit parent's
-// message is the user's to write at the stop, so its chain neither reads nor
-// compiles one. The result is keyed by the full hash of the chain parent.
-func interactiveRebaseMessageTargets(rows []*interactiveRebaseRow, chains []interactiveRebaseFoldChain) map[string]interactiveRebaseFoldChain {
-	targets := map[string]interactiveRebaseFoldChain{}
-	for _, chain := range chains {
-		parent := rows[chain.parent]
-		if parent.action == "Reword" || (len(chain.squash) > 0 && parent.action != "Edit") {
-			targets[parent.hash] = chain
-		}
-	}
-	return targets
-}
-
-// interactiveRebaseMessageHashes lists the commits whose full original
-// messages the chain's default message joins: the parent first, then every
-// squash member oldest-to-newest. Fixup members contribute their files only,
-// never their messages.
-func interactiveRebaseMessageHashes(rows []*interactiveRebaseRow, chain interactiveRebaseFoldChain) []string {
-	hashes := []string{rows[chain.parent].hash}
-	for _, i := range chain.squash {
-		hashes = append(hashes, rows[i].hash)
-	}
-	return hashes
-}
-
-// interactiveRebaseDefaultMessage composes the chain's default message from
-// the original messages of its members: the parent's full message, then each
-// squash member's, trimmed and joined by a blank line, exactly as git's own
-// squash composition orders them. A missing or failed member reports through
-// loading or failed, and the message comes back empty — the caller must not
-// use it.
-func interactiveRebaseDefaultMessage(rows []*interactiveRebaseRow, chain interactiveRebaseFoldChain, originals map[string]string, failed map[string]bool) (message string, loading, failure bool) {
-	var parts []string
-	for _, hash := range interactiveRebaseMessageHashes(rows, chain) {
-		if failed[hash] {
-			return "", false, true
-		}
-		text, ok := originals[hash]
-		if !ok {
-			return "", true, false
-		}
-		parts = append(parts, strings.TrimSpace(text))
-	}
-	return strings.Join(parts, "\n\n"), false, false
-}
-
-// interactiveRebaseChainMessage resolves the message one target chain would
-// execute with: the user's draft when one exists, else the default composed
-// from the originals. Chains with a draft neither load nor fail: their text
-// no longer reads the originals at all.
-func interactiveRebaseChainMessage(rows []*interactiveRebaseRow, chain interactiveRebaseFoldChain, ms *interactiveRebaseMessagesState) (message string, loading, failure bool) {
-	parentHash := rows[chain.parent].hash
-	if draft, ok := ms.drafts[parentHash]; ok {
-		return draft, false, false
-	}
-	return interactiveRebaseDefaultMessage(rows, chain, ms.originals, ms.failed)
-}
-
-// interactiveRebaseMessagesBlocker surveys every target chain of the current
-// rows and reports why the rebase cannot start yet: originals still loading,
-// originals whose read failed, or a resolved message that trims to nothing.
-// The empty-message validation is the form's own error text, shown next to
-// the plan the user edits.
-func interactiveRebaseMessagesBlocker(rows []*interactiveRebaseRow, targets map[string]interactiveRebaseFoldChain, ms *interactiveRebaseMessagesState) (loading, failure bool, validation string) {
-	for hash, chain := range targets {
-		message, chainLoading, chainFailed := interactiveRebaseChainMessage(rows, chain, ms)
-		loading = loading || chainLoading
-		failure = failure || chainFailed
-		if chainLoading || chainFailed {
-			continue
-		}
-		if strings.TrimSpace(message) == "" {
-			validation = "Commit " + ops.IrShort(hash) + " needs a commit message."
-		}
-	}
-	return loading, failure, validation
-}
-
-// interactiveRebaseNeededMessages lists the original messages the target
-// chains still need: every member hash of every chain without a custom draft,
-// minus what the cache already holds. Failed hashes stay out — re-reading
-// them on every render would spin on a persistent failure; the Retry Message
-// button forgets the failures first, and its read is this same one, re-run.
-func interactiveRebaseNeededMessages(rows []*interactiveRebaseRow, targets map[string]interactiveRebaseFoldChain, ms *interactiveRebaseMessagesState) []string {
-	seen := map[string]bool{}
-	var needed []string
-	for hash, chain := range targets {
-		if _, drafted := ms.drafts[hash]; drafted {
-			continue
-		}
-		for _, member := range interactiveRebaseMessageHashes(rows, chain) {
-			if seen[member] {
-				continue
-			}
-			seen[member] = true
-			if _, ok := ms.originals[member]; ok {
-				continue
-			}
-			if ms.failed[member] {
-				continue
-			}
-			needed = append(needed, member)
-		}
-	}
-	return needed
 }
 
 // ensureInteractiveRebaseMessages starts the asynchronous read of the full
@@ -403,24 +255,24 @@ func (a *app) retryInteractiveRebaseMessages(st *interactiveRebaseUIState) {
 // message the panel edits, and the rest do not. The label carries the short
 // hash so several open editors never collide, and the button text gains a
 // marker once the chain holds a custom draft.
-func (a *app) interactiveRebaseRowMessageButton(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*interactiveRebaseRow, pos int) {
+func (a *app) interactiveRebaseRowMessageButton(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*rebaseplan.Row, pos int) {
 	row := display[pos]
 	ms := interactiveRebaseMessages(a)
 	// A row owns an editable message exactly when its hash keys a target
 	// chain: every Reword parent, and every squash-carrying chain parent but
 	// an Edit one — the very rows the derived cache's targets name.
-	if _, eligible := st.irDerived(ms).targets[row.hash]; !eligible {
+	if _, eligible := st.irDerived(ms).targets[row.Hash]; !eligible {
 		return
 	}
 	text := "Edit Message"
-	if _, drafted := ms.drafts[row.hash]; drafted {
+	if _, drafted := ms.drafts[row.Hash]; drafted {
 		text += " •"
 	}
-	if ui.Button(c.Key("ir-msg-btn-"+row.hash), text).Label("Edit Message "+ops.IrShort(row.hash)).FontSize(11).Padding(2, 6).Shrink(0).Clicked() {
-		if ms.editingHash == row.hash {
+	if ui.Button(c.Key("ir-msg-btn-"+row.Hash), text).Label("Edit Message "+ops.IrShort(row.Hash)).FontSize(11).Padding(2, 6).Shrink(0).Clicked() {
+		if ms.editingHash == row.Hash {
 			a.closeInteractiveRebaseMessageEditor()
 		} else {
-			a.openInteractiveRebaseMessageEditor(st, row.hash)
+			a.openInteractiveRebaseMessageEditor(st, row.Hash)
 		}
 	}
 }
@@ -444,10 +296,10 @@ func (a *app) openInteractiveRebaseMessageEditor(st *interactiveRebaseUIState, h
 		return
 	}
 	prefill := ""
-	chains := interactiveRebaseFoldChains(st.rows)
+	chains := rebaseplan.FoldChains(st.rows)
 	for _, chain := range chains {
-		if st.rows[chain.parent].hash == hash {
-			message, loading, failure := interactiveRebaseChainMessage(st.rows, chain, ms)
+		if st.rows[chain.Parent].Hash == hash {
+			message, loading, failure := rebaseplan.ChainMessage(st.rows, chain, ms.drafts, ms.originals, ms.failed)
 			if !loading && !failure {
 				prefill = message
 			}
@@ -519,14 +371,14 @@ func (a *app) interactiveRebaseMessagePanel(c *ui.Context, p palette, st *intera
 	}
 	short := ops.IrShort(ms.editingHash)
 	title := "Message for " + short
-	if len(chain.squash) > 0 {
+	if len(chain.Squash) > 0 {
 		title = "Squash message for " + short
 	}
 
 	// The editor mirrors the composition of the original messages, never the
 	// draft: feeding the draft back as the default would make every custom
 	// text indistinguishable from it.
-	defaultText, chainLoading, chainFailed := interactiveRebaseDefaultMessage(rows, chain, ms.originals, ms.failed)
+	defaultText, chainLoading, chainFailed := rebaseplan.DefaultMessage(rows, chain, ms.originals, ms.failed)
 	if _, drafted := ms.drafts[ms.editingHash]; drafted {
 		chainLoading, chainFailed = false, false
 	}
@@ -640,23 +492,23 @@ func (a *app) buildInteractiveRebasePlan(st *interactiveRebaseUIState) ([]git.Re
 	plan := make([]git.RebaseTodo, len(rows))
 	for i, row := range rows {
 		plan[i] = git.RebaseTodo{
-			Action:  irActionBackend(row.action),
-			Hash:    row.hash,
-			Subject: row.subject,
+			Action:  irActionBackend(row.Action),
+			Hash:    row.Hash,
+			Subject: row.Subject,
 		}
-		if row.action == "Squash" {
+		if row.Action == "Squash" {
 			plan[i].Subject = ""
 		}
 	}
-	for _, chain := range interactiveRebaseFoldChains(rows) {
-		parent := rows[chain.parent]
-		if parent.action == "Edit" {
+	for _, chain := range rebaseplan.FoldChains(rows) {
+		parent := rows[chain.Parent]
+		if parent.Action == "Edit" {
 			continue
 		}
-		if parent.action != "Reword" && len(chain.squash) == 0 {
+		if parent.Action != "Reword" && len(chain.Squash) == 0 {
 			continue
 		}
-		message, loading, failure := interactiveRebaseChainMessage(rows, chain, ms)
+		message, loading, failure := rebaseplan.ChainMessage(rows, chain, ms.drafts, ms.originals, ms.failed)
 		if failure {
 			return nil, fmt.Errorf("cannot rebase: reading the commit messages failed; use Retry Message")
 		}
@@ -664,11 +516,11 @@ func (a *app) buildInteractiveRebasePlan(st *interactiveRebaseUIState) ([]git.Re
 			return nil, fmt.Errorf("cannot rebase: the commit messages are still loading")
 		}
 		if strings.TrimSpace(message) == "" {
-			return nil, fmt.Errorf("cannot rebase: commit %s needs a commit message", ops.IrShort(parent.hash))
+			return nil, fmt.Errorf("cannot rebase: commit %s needs a commit message", ops.IrShort(parent.Hash))
 		}
-		plan[chain.tail].PreparedMessage = message
-		if parent.action == "Reword" {
-			plan[chain.parent].Action = "pick"
+		plan[chain.Tail].PreparedMessage = message
+		if parent.Action == "Reword" {
+			plan[chain.Parent].Action = "pick"
 		}
 	}
 	return plan, nil

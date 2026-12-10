@@ -2,13 +2,13 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -30,38 +30,10 @@ func interactiveRebaseListHeight(count int, rowHeight, gap, maxHeight float32) f
 	return min(float32(count)*rowHeight+float32(count-1)*gap, maxHeight)
 }
 
-// irActionNames are the actions one row of the interactive rebase plan can
-// take, in the order the choice list offers them.
-var irActionNames = []string{"Pick", "Reword", "Edit", "Squash", "Fixup", "Drop"}
-
-// irActionDisplay capitalizes the backend's lowercase action for the choice
-// list, or returns it unchanged when it already is one of them.
-func irActionDisplay(action string) string {
-	for _, name := range irActionNames {
-		if strings.EqualFold(name, action) {
-			return name
-		}
-	}
-	return action
-}
-
 // irActionBackend converts the displayed action back to the lowercase verb
 // the rebase todo language uses.
 func irActionBackend(action string) string {
 	return strings.ToLower(action)
-}
-
-// interactiveRebaseRow is one commit of the plan as the form edits it. It is
-// a heap object the choice control binds to directly, so changing an action
-// or moving rows around can never write the plan of another commit: the row
-// travels with its hash wherever the order puts it, and every mutation —
-// action, move up, move down — resolves its target by the full hash in the
-// current order, never by a slice index or a captured position.
-type interactiveRebaseRow struct {
-	hash    string
-	subject string
-	author  string
-	action  string
 }
 
 // interactiveRebaseUIState is the per-app state of the interactive rebase:
@@ -78,7 +50,7 @@ type interactiveRebaseUIState struct {
 	expectedHead  string
 	loading       bool
 	readErr       error
-	rows          []*interactiveRebaseRow
+	rows          []*rebaseplan.Row
 	submitClicked bool
 
 	// list is the place of the plan rows list, kept by item key across the
@@ -235,13 +207,13 @@ func (a *app) startInteractiveRebasePlanRead(st *interactiveRebaseUIState) {
 			return
 		}
 		st.readErr = nil
-		rows := make([]*interactiveRebaseRow, len(plan))
+		rows := make([]*rebaseplan.Row, len(plan))
 		for i, step := range plan {
-			rows[i] = &interactiveRebaseRow{
-				hash:    step.Hash,
-				subject: step.Subject,
-				author:  step.Author,
-				action:  irActionDisplay(step.Action),
+			rows[i] = &rebaseplan.Row{
+				Hash:    step.Hash,
+				Subject: step.Subject,
+				Author:  step.Author,
+				Action:  rebaseplan.ActionDisplay(step.Action),
 			}
 		}
 		st.rows = rows
@@ -249,94 +221,6 @@ func (a *app) startInteractiveRebasePlanRead(st *interactiveRebaseUIState) {
 		st.moves = nil
 		st.derived = irDerivedCache{}
 	})
-}
-
-// moveInteractiveRebaseRow moves the row of hash one step in direction dir —
-// +1 toward the top of the form, which is later in the execution order, -1
-// toward the bottom, which is earlier — and reports whether rows really
-// changed places: a move off either end of the plan swaps nothing, so it
-// invalidates nothing either. The row is found by its full hash in the
-// current order: a move and a second move of the same frame both act on where
-// the commit actually is, never on a captured position.
-func moveInteractiveRebaseRow(rows []*interactiveRebaseRow, hash string, dir int) bool {
-	idx := -1
-	for i, row := range rows {
-		if row.hash == hash {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return false
-	}
-	to := idx + dir
-	if to < 0 || to >= len(rows) {
-		return false
-	}
-	rows[idx], rows[to] = rows[to], rows[idx]
-	return true
-}
-
-// moveInteractiveRebaseRowAfter applies one drag drop to the execution
-// order: the row of hash moves so it executes right after the row of after —
-// the display row below the insertion line — and the empty after, the line
-// past the bottom row, makes it the oldest commit of the replay. It reports
-// whether rows really changed places: a drop right after where the row
-// already executes, or onto the empty target of a row already oldest, swaps
-// nothing, so it invalidates nothing either. Both rows are found by their
-// full hash in the current order; a hash that is missing — or the dragged
-// row's own — is no position at all.
-func moveInteractiveRebaseRowAfter(rows []*interactiveRebaseRow, hash, after string) bool {
-	from := -1
-	for i, row := range rows {
-		if row.hash == hash {
-			from = i
-			break
-		}
-	}
-	if from < 0 {
-		return false
-	}
-	if after == "" {
-		if from == 0 {
-			return false
-		}
-		moved := rows[from]
-		copy(rows[1:from+1], rows[:from])
-		rows[0] = moved
-		return true
-	}
-	if after == hash {
-		return false
-	}
-	j := -1
-	for i, row := range rows {
-		if row.hash == after {
-			j = i
-			break
-		}
-	}
-	if j < 0 {
-		return false
-	}
-	// Compute the landing position before mutating: removing the dragged row
-	// first, its target shifts one toward the front when the row came from
-	// before it.
-	moved := rows[from]
-	rest := make([]*interactiveRebaseRow, 0, len(rows)-1)
-	rest = append(rest, rows[:from]...)
-	rest = append(rest, rows[from+1:]...)
-	jj := j
-	if from < j {
-		jj--
-	}
-	if jj+1 == from {
-		// The row already executes right after its target.
-		return false
-	}
-	out := slices.Insert(rest, jj+1, moved)
-	copy(rows, out)
-	return true
 }
 
 // applyInteractiveRebaseMoves executes every move the rows queued while the
@@ -348,42 +232,15 @@ func applyInteractiveRebaseMoves(st *interactiveRebaseUIState) {
 	for _, m := range st.moves {
 		changed := false
 		if m.dir != 0 {
-			changed = moveInteractiveRebaseRow(st.rows, m.hash, m.dir)
+			changed = rebaseplan.MoveRow(st.rows, m.hash, m.dir)
 		} else {
-			changed = moveInteractiveRebaseRowAfter(st.rows, m.hash, m.after)
+			changed = rebaseplan.MoveRowAfter(st.rows, m.hash, m.after)
 		}
 		if changed {
 			st.planVersion++
 		}
 	}
 	st.moves = st.moves[:0]
-}
-
-// interactiveRebasePlanProblem reports the one plan defect the form refuses
-// to start with: a squash or fixup on the oldest kept commit, which has no
-// previous commit to fold into. The backend refuses the same plan, but the
-// form catches it before any write starts so the user fixes the draft
-// instead of reading a backend error; the fold choice is a property of the
-// whole plan — reordering moves the boundary — so it is a validation error
-// with the start button disabled, not a disabled option.
-func interactiveRebasePlanProblem(rows []*interactiveRebaseRow) string {
-	kept := false
-	for _, row := range rows {
-		switch row.action {
-		case "Squash":
-			if !kept {
-				return "The oldest kept commit cannot be squashed: it has no previous commit to fold into."
-			}
-		case "Fixup":
-			if !kept {
-				return "The oldest kept commit cannot be a fixup: it has no previous commit to fold into."
-			}
-		}
-		if row.action != "Drop" {
-			kept = true
-		}
-	}
-	return ""
 }
 
 // interactiveRebaseModal is the Interactive Rebase form: it lists the
@@ -463,7 +320,7 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 			// list's height the list is exactly as tall as its content;
 			// past MaxHeight it scrolls.
 			st.list.KeepOffset = true
-			st.list.Key = func(row int) any { return st.rows[len(st.rows)-1-row].hash }
+			st.list.Key = func(row int) any { return st.rows[len(st.rows)-1-row].Hash }
 			st.list.Reorder = func(rows []int, to int) {
 				// rows and to are display positions of the order before the
 				// drag: to is the row the insertion line sits before, len the
@@ -479,9 +336,9 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 				}
 				after := ""
 				if to < len(st.rows) {
-					after = st.rows[len(st.rows)-1-to].hash
+					after = st.rows[len(st.rows)-1-to].Hash
 				}
-				st.moves = append(st.moves, interactiveRebaseMove{hash: st.rows[len(st.rows)-1-rows[0]].hash, after: after})
+				st.moves = append(st.moves, interactiveRebaseMove{hash: st.rows[len(st.rows)-1-rows[0]].Hash, after: after})
 			}
 			ui.List(c.Key("ir-rows-scroll"), &st.list, len(st.rows)).
 				Height(interactiveRebaseListHeight(len(st.rows), irRowHeight, irRowGap, irRowsMaxHeight)).
@@ -527,38 +384,38 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 // moving down. The order display holds never changes while the rows build:
 // move buttons record their clicks, and the swaps apply once the whole list
 // is built.
-func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*interactiveRebaseRow, pos int) {
+func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*rebaseplan.Row, pos int) {
 	row := display[pos]
-	short := ops.IrShort(row.hash)
-	ui.Row(c.Key("ir-row-" + row.hash)).Height(irRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
+	short := ops.IrShort(row.Hash)
+	ui.Row(c.Key("ir-row-" + row.Hash)).Height(irRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
 		// The subject and its message button share one flexible stretch: the
 		// subject keeps growing into whatever the button leaves of it, so the
 		// button's presence never narrows the row's fixed columns and every
 		// row's author text starts at the same x.
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, row.subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, row.Subject).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Grow(1).Shrink(1).MinWidth(0)
 			a.interactiveRebaseRowMessageButton(c, p, st, display, pos)
 		})
-		ui.Text(c, row.author).FontSize(11.5).TextColor(p.muted).SingleLine().Ellipsis("…").Width(96).Shrink(0)
+		ui.Text(c, row.Author).FontSize(11.5).TextColor(p.muted).SingleLine().Ellipsis("…").Width(96).Shrink(0)
 
 		upDisabled := pos == len(display)-1
 		a.interactiveRebaseMoveButton(c, p, st, row, "up", upDisabled)
 		downDisabled := pos == 0
 		a.interactiveRebaseMoveButton(c, p, st, row, "down", downDisabled)
 
-		action := ui.Select(c.Key("ir-action-"+row.hash), &row.action, irActionNames).Label("Action " + short).Width(104).Shrink(0)
+		action := ui.Select(c.Key("ir-action-"+row.Hash), &row.Action, rebaseplan.ActionNames).Label("Action " + short).Width(104).Shrink(0)
 		if action.Changed() {
 			// The choice wrote the row in place through the binding: the plan's
 			// backing array is unchanged, so the plan version carries the
 			// mutation to the derived cache.
 			st.planVersion++
-			if row.action == "Reword" {
+			if row.Action == "Reword" {
 				// Choosing Reword is the user's request to edit the message:
 				// the editor opens on the row at once, and the read of the
 				// original messages starts in the same frame instead of one
 				// later.
-				a.openInteractiveRebaseMessageEditor(st, row.hash)
+				a.openInteractiveRebaseMessageEditor(st, row.Hash)
 			}
 			ensureInteractiveRebaseMessages(a, st)
 		}
@@ -568,7 +425,7 @@ func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactive
 // interactiveRebaseMoveButton is one move control of a plan row. Screen up
 // is later in the execution order (+1), screen down is earlier (-1): the
 // list is the reverse projection of the order the rebase applies.
-func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interactiveRebaseUIState, row *interactiveRebaseRow, direction string, disabled bool) {
+func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interactiveRebaseUIState, row *rebaseplan.Row, direction string, disabled bool) {
 	sf := "chevron.up"
 	fallback := fallbackUpArr
 	dir := 1
@@ -577,15 +434,15 @@ func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interact
 		fallback = fallbackDownArr
 		dir = -1
 	}
-	label := "Move Up " + ops.IrShort(row.hash)
+	label := "Move Up " + ops.IrShort(row.Hash)
 	if direction == "down" {
-		label = "Move Down " + ops.IrShort(row.hash)
+		label = "Move Down " + ops.IrShort(row.Hash)
 	}
 	color := p.muted
 	if disabled {
 		color = p.faint
 	}
-	b := ui.ButtonBase(c.Key("ir-move-"+direction+"-"+row.hash)).
+	b := ui.ButtonBase(c.Key("ir-move-"+direction+"-"+row.Hash)).
 		Size(22, 22).
 		Radius(5).
 		Center().
@@ -602,7 +459,7 @@ func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interact
 	if b.Clicked() {
 		// The swap applies once the whole list is built: a row not yet built
 		// must never shift underneath the pass and draw its commit twice.
-		st.moves = append(st.moves, interactiveRebaseMove{hash: row.hash, dir: dir})
+		st.moves = append(st.moves, interactiveRebaseMove{hash: row.Hash, dir: dir})
 	}
 }
 
@@ -633,7 +490,7 @@ func (a *app) submitInteractiveRebase() {
 	if st.loading || st.readErr != nil || len(st.rows) == 0 {
 		return
 	}
-	if interactiveRebasePlanProblem(st.rows) != "" {
+	if rebaseplan.Problem(st.rows) != "" {
 		return
 	}
 	plan, err := a.buildInteractiveRebasePlan(st)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 )
 
 // --- squash helpers ---
@@ -91,7 +92,7 @@ func assertNoBackupRef(t *testing.T, repo *gitRepoFixture) {
 // pre-rewrite HEAD: refs/backup/<branch>-<short head> resolving to it.
 func assertBackupRef(t *testing.T, repo *gitRepoFixture, branch, head string) {
 	t.Helper()
-	ref := irBackupRefPreview(branch, head)
+	ref := rebaseplan.BackupRefPreview(branch, head)
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", ref); got != head {
 		t.Fatalf("backup ref %s = %q, want the pre-rewrite HEAD %q", ref, got, head)
 	}
@@ -110,7 +111,7 @@ func multiCommitMsg(t *testing.T, repo *gitRepoFixture, rel, content, subject, b
 // multiBackupSentence is the toast fragment of a finished multi-commit
 // squash or drop.
 func multiBackupSentence(branch, head string) string {
-	return "backup at " + irBackupRefPreview(branch, head)
+	return "backup at " + rebaseplan.BackupRefPreview(branch, head)
 }
 
 // --- squash dialog and execution ---
@@ -170,7 +171,7 @@ func TestHistoryMultiSquashMiddleCommits(t *testing.T) {
 	if !h.ui.HasText("folded into " + short7(q2)) {
 		t.Fatalf("fold-target explanation missing; texts=%q", h.ui.Texts())
 	}
-	if !h.ui.HasText(irBackupRefPreview("main", headBefore)) {
+	if !h.ui.HasText(rebaseplan.BackupRefPreview("main", headBefore)) {
 		t.Fatalf("backup ref preview missing; texts=%q", h.ui.Texts())
 	}
 	if !hasExactText(h.ui, "Loading messages…") {

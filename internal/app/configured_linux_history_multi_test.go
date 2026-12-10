@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 )
 
 // The multi-commit squash and drop on a configured Linux SSH container
@@ -64,7 +65,7 @@ func TestConfiguredLinuxHistoryMultiSquashDrop(t *testing.T) {
 			t.Fatalf("server %s at the folded commit = %q, want %q", rel, got, content)
 		}
 	}
-	backupRef := irBackupRefPreview("main", headBefore)
+	backupRef := rebaseplan.BackupRefPreview("main", headBefore)
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", backupRef)); got != headBefore {
 		t.Fatalf("server backup ref %s = %q, want the pre-rewrite HEAD %q", backupRef, got, headBefore)
 	}
@@ -97,7 +98,7 @@ func TestConfiguredLinuxHistoryMultiSquashDrop(t *testing.T) {
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "main")); got != folded {
 		t.Fatalf("server main after dropping the top pair = %q, want the folded commit %q", got, folded)
 	}
-	backupRefDrop := irBackupRefPreview("main", headBeforeDrop)
+	backupRefDrop := rebaseplan.BackupRefPreview("main", headBeforeDrop)
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", backupRefDrop)); got != headBeforeDrop {
 		t.Fatalf("server backup ref %s = %q, want the pre-drop HEAD %q", backupRefDrop, got, headBeforeDrop)
 	}

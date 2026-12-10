@@ -10,6 +10,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -219,7 +220,7 @@ func (a *app) multiRebaseSquashModal(c *ui.Context) {
 			})
 		})
 		foldTarget := ops.IrShort(st.hashes[0])
-		ui.Text(c, "The commits are folded into "+foldTarget+". Later commits are replayed. The branch is backed up first to "+irBackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(444)
+		ui.Text(c, "The commits are folded into "+foldTarget+". Later commits are replayed. The branch is backed up first to "+rebaseplan.BackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(444)
 		switch {
 		case st.loading:
 			ui.Text(c, "Loading messages…").FontSize(12.5).TextColor(p.muted)
@@ -277,7 +278,7 @@ func (a *app) multiRebaseDropModal(c *ui.Context) {
 				}
 			})
 		})
-		ui.Text(c, "The commits are removed from the current branch. Later commits are replayed. The branch is backed up first to "+irBackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(394)
+		ui.Text(c, "The commits are removed from the current branch. Later commits are replayed. The branch is backed up first to "+rebaseplan.BackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(394)
 		if err := a.session.ActionErr(); st.submitClicked && err != nil {
 			ui.Text(c, err.Error()).FontSize(12).TextColor(p.danger).MaxWidth(394)
 		}
@@ -343,7 +344,7 @@ func (a *app) submitMultiRebase() {
 			return
 		}
 		a.closeMultiRebaseModal()
-		backup := irBackupRefPreview(expectedBranch, expectedHead)
+		backup := rebaseplan.BackupRefPreview(expectedBranch, expectedHead)
 		if stopped {
 			a.toast = fmt.Sprintf("Stopped on a conflict; backup at %s", backup)
 			return

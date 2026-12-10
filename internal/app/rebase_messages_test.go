@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -38,7 +39,7 @@ func chooseIRActionUp(t *testing.T, h *testHarness, hash, from, action string) {
 	if err := h.ui.Click(label); err != nil {
 		t.Fatalf("click %q: %v\ntexts=%q", label, err, h.ui.Texts())
 	}
-	steps := slices.Index(irActionNames, from) - slices.Index(irActionNames, action)
+	steps := slices.Index(rebaseplan.ActionNames, from) - slices.Index(rebaseplan.ActionNames, action)
 	if steps < 0 {
 		t.Fatalf("chooseIRActionUp only moves up the list: %q to %q", from, action)
 	}
@@ -48,8 +49,8 @@ func chooseIRActionUp(t *testing.T, h *testHarness, hash, from, action string) {
 	h.ui.Key(0, ui.KeyEnter)
 	h.ui.Frame()
 	row := irRowOf(t, h, hash)
-	if row.action != action {
-		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.action, action)
+	if row.Action != action {
+		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.Action, action)
 	}
 }
 
@@ -555,8 +556,8 @@ func TestRebaseInteractiveMessagesStaleDraftNotCompiled(t *testing.T) {
 	rows := interactiveRebaseUI(h.app).rows
 	var oneHash string
 	for _, row := range rows {
-		if row.subject == "ir one" {
-			oneHash = row.hash
+		if row.Subject == "ir one" {
+			oneHash = row.Hash
 		}
 	}
 	if oneHash == "" {
@@ -802,7 +803,7 @@ func TestRebaseInteractiveMessagesDiscardedOnRepoSwitch(t *testing.T) {
 	// even start: its result can only land after the test releases it.
 	h.queue.PauseWorkers()
 	rows := interactiveRebaseUI(h.app).rows
-	chooseIRAction(t, h, rows[0].hash, "Pick", "Reword")
+	chooseIRAction(t, h, rows[0].Hash, "Pick", "Reword")
 	readWorker := h.queue.WaitWorker(t)
 
 	// Switch the repository while the read is in flight: resume first so the
@@ -853,11 +854,11 @@ func TestRebaseInteractiveMessagesConflictContinuePreservesMessage(t *testing.T)
 	rows := interactiveRebaseUI(h.app).rows
 	var oneHash, twoHash string
 	for _, row := range rows {
-		switch row.subject {
+		switch row.Subject {
 		case "ir one":
-			oneHash = row.hash
+			oneHash = row.Hash
 		case "ir two":
-			twoHash = row.hash
+			twoHash = row.Hash
 		}
 	}
 	if oneHash == "" || twoHash == "" {
@@ -1061,11 +1062,11 @@ func TestRebaseInteractiveMessagesConflictContinueLoopbackSSH(t *testing.T) {
 	rows := interactiveRebaseUI(h.app).rows
 	var oneHash, twoHash string
 	for _, row := range rows {
-		switch row.subject {
+		switch row.Subject {
 		case "ir one":
-			oneHash = row.hash
+			oneHash = row.Hash
 		case "ir two":
-			twoHash = row.hash
+			twoHash = row.Hash
 		}
 	}
 	if oneHash == "" || twoHash == "" {

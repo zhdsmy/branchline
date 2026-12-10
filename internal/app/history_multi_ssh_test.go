@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 )
 
 // Over a real SSH connection the multi-commit squash folds the pair on the
@@ -65,7 +66,7 @@ func TestHistoryMultiSquashDropLoopbackSSH(t *testing.T) {
 		}
 	}
 	// The backup ref of the squash points at the pre-rewrite HEAD on the server.
-	backupRef := irBackupRefPreview("main", headBefore)
+	backupRef := rebaseplan.BackupRefPreview("main", headBefore)
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", backupRef)); got != headBefore {
 		t.Fatalf("remote backup ref %s = %q, want the pre-rewrite HEAD %q", backupRef, got, headBefore)
 	}
@@ -108,7 +109,7 @@ func TestHistoryMultiSquashDropLoopbackSSH(t *testing.T) {
 		t.Fatalf("q5.txt of the dropped commit survived on the server: %q", out)
 	}
 	// Both rewrites left their backup refs on the server.
-	backupRefDrop := irBackupRefPreview("main", headBeforeDrop)
+	backupRefDrop := rebaseplan.BackupRefPreview("main", headBeforeDrop)
 	if got := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", backupRefDrop)); got != headBeforeDrop {
 		t.Fatalf("remote backup ref %s = %q, want the pre-drop HEAD %q", backupRefDrop, got, headBeforeDrop)
 	}

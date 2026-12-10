@@ -12,6 +12,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 )
 
 // openMultiDrop selects the commits through real clicks, right-clicks one of
@@ -49,7 +50,7 @@ func TestHistoryMultiDropDestructiveConfirm(t *testing.T) {
 	if !hasExactText(h.ui, "Drop 2 Commits?") {
 		t.Fatalf("drop dialog title missing; texts=%q", h.ui.Texts())
 	}
-	if !h.ui.HasText("The commits are removed from the current branch. Later commits are replayed. The branch is backed up first to " + irBackupRefPreview("main", head) + ".") {
+	if !h.ui.HasText("The commits are removed from the current branch. Later commits are replayed. The branch is backed up first to " + rebaseplan.BackupRefPreview("main", head) + ".") {
 		t.Fatalf("drop explanation missing; texts=%q", h.ui.Texts())
 	}
 	assertDialogLayout(t, h, "Cancel", "Drop 2 Commits")

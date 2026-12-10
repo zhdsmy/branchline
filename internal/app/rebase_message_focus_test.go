@@ -61,8 +61,8 @@ func TestRebaseMessageFocusRewordChoiceFocusesTextArea(t *testing.T) {
 	if ms.editingHash != hashes[0] {
 		t.Fatalf("editor target after Enter = %q, want still %q", ms.editingHash, hashes[0])
 	}
-	if row := irRowOf(t, h, hashes[0]); row.action != "Reword" {
-		t.Fatalf("action after Enter = %q, want still Reword", row.action)
+	if row := irRowOf(t, h, hashes[0]); row.Action != "Reword" {
+		t.Fatalf("action after Enter = %q, want still Reword", row.Action)
 	}
 	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok || sel.Expanded {
 		t.Fatalf("action choice after Enter = %+v found=%v, want present and closed", sel, ok)

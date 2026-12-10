@@ -1,12 +1,10 @@
 package app
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/rebaseplan"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -164,19 +162,6 @@ func (a *app) probeInteractiveRebaseOptions(st *interactiveRebaseOptionsUIState,
 	}
 }
 
-// irBackupRefPreview names the backup ref the rebase would write, exactly as
-// the backend composes it: refs/backup/<branch>-<short head> with the slashes
-// of the branch name turned to dashes, so the preview the user confirms is
-// the ref they can look up afterwards.
-func irBackupRefPreview(branch, head string) string {
-	name := strings.TrimSpace(branch)
-	name = strings.ReplaceAll(name, "/", "-")
-	if name == "" {
-		name = "HEAD"
-	}
-	return "refs/backup/" + name + "-" + ops.IrShort(head)
-}
-
 // interactiveRebaseOptions captures the checkbox drafts of the form by value,
 // on the UI thread, for the guarded write. Update dependent branches counts
 // only when dependent branches exist: the choice is hidden without them, so
@@ -206,7 +191,7 @@ func (a *app) interactiveRebaseOptionsSection(c *ui.Context, p palette) {
 
 	ui.Checkbox(c.Key("ir-opt-backup"), &st.backup, "Create backup branch").Label("Create backup branch")
 	if st.backup {
-		ui.Text(c, irBackupRefPreview(st.branch, st.expectedHead)).Font("monospace").FontSize(11.5).TextColor(p.muted).MaxWidth(604)
+		ui.Text(c, rebaseplan.BackupRefPreview(st.branch, st.expectedHead)).Font("monospace").FontSize(11.5).TextColor(p.muted).MaxWidth(604)
 	}
 	if len(st.dependents) > 0 {
 		ui.Checkbox(c.Key("ir-opt-update-refs"), &st.updateRefs, "Update dependent branches").Label("Update dependent branches").Disabled(!canUpdateRefs)

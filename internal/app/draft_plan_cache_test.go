@@ -63,7 +63,7 @@ func TestDraftPlanCacheRebaseInPlaceEditKeepsCachedResults(t *testing.T) {
 	// The in-place edit bypasses every mutation counter: the action is Squash
 	// for any reader of the row itself, but the cached fold chains still
 	// answer for the all-Pick plan, frame after frame — nothing rescans.
-	irRowOf(t, h, hashes[3]).action = "Squash"
+	irRowOf(t, h, hashes[3]).Action = "Squash"
 	for i := 0; i < 4; i++ {
 		h.ui.Frame()
 	}
@@ -271,7 +271,7 @@ func TestDraftPlanCacheRebaseEditorOpenKeepsCachedResults(t *testing.T) {
 	// Idle frames with the default message open must not advance ms.version
 	// or recompute the derived cache.
 	verBefore := ms.version
-	irRowOf(t, h, hashes[3]).action = "Drop"
+	irRowOf(t, h, hashes[3]).Action = "Drop"
 	for i := 0; i < 4; i++ {
 		h.ui.Frame()
 	}
@@ -289,7 +289,7 @@ func TestDraftPlanCacheRebaseEditorOpenKeepsCachedResults(t *testing.T) {
 	if verAfterDraft == verBefore {
 		t.Fatal("saving a custom draft did not advance message version")
 	}
-	irRowOf(t, h, hashes[3]).action = "Pick"
+	irRowOf(t, h, hashes[3]).Action = "Pick"
 	for i := 0; i < 4; i++ {
 		h.ui.Frame()
 	}
