@@ -34,17 +34,8 @@ type remoteWebUIState struct {
 	pushOpen       bool
 	pushBranch     string
 	pushExpectHash string
-	pushRemotes    []pushPRRemote
+	pushRemotes    []hosted.Remote
 	pushSelText    string
-}
-
-// pushPRRemote is one remote the Push and Create Pull Request dialog can
-// target: its name, the service hosting it and the verified URL the snapshot
-// read, captured so the write worker can refuse a remote changed since.
-type pushPRRemote struct {
-	name    string
-	service string
-	url     string
 }
 
 // remoteWebUI returns the app's hosted web state, creating it on first use
@@ -128,24 +119,8 @@ func clearPushPRDraft(st *remoteWebUIState) {
 
 // pushPRRemoteDisplay is how the dialog names a target remote: its name and
 // the service hosting it.
-func pushPRRemoteDisplay(r pushPRRemote) string {
-	return r.name + " (" + r.service + ")"
-}
-
-// hostedRemotes are the remotes of the snapshot whose verified URL a known
-// hosting service answers, in the snapshot's order.
-func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
-	var out []pushPRRemote
-	for _, remote := range refs.Remotes {
-		rawurl, known := urls[remote]
-		if !known {
-			continue
-		}
-		if repo, ok := hosted.Parse(rawurl); ok {
-			out = append(out, pushPRRemote{name: remote, service: repo.Service, url: rawurl})
-		}
-	}
-	return out
+func pushPRRemoteDisplay(r hosted.Remote) string {
+	return r.Name + " (" + r.Service + ")"
 }
 
 // commitWebMenuItem appends the commit row's hosted web entry to the
@@ -157,32 +132,17 @@ func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
 // so neither a write in flight nor an operation in progress greys it.
 func (a *app) commitWebMenuItem(m *ui.Menu, cm git.Commit) {
 	snap := a.session.Snapshot()
-	remote, ok := preferredHostedRemote(hostedRemotes(snap.Refs, snap.RemoteURLs))
+	remote, ok := hosted.PreferredRemote(hosted.Remotes(snap.Refs, snap.RemoteURLs))
 	if !ok {
 		return
 	}
-	// hostedRemotes lists only remotes whose URL parses, so the re-parse
+	// hosted.Remotes lists only remotes whose URL parses, so the re-parse
 	// of the same verified URL cannot fail.
-	repo, _ := hosted.Parse(remote.url)
+	repo, _ := hosted.Parse(remote.URL)
 	m.Separator()
 	if m.Item("View on '" + repo.Service + "'").Chosen() {
 		a.openRemoteWebURL(repo.CommitPage(cm.Hash))
 	}
-}
-
-// preferredHostedRemote is the hosted remote a web entry targets by
-// default: origin when origin itself is hosted, the first hosted remote of
-// the snapshot's order otherwise, and false when no remote is hosted.
-func preferredHostedRemote(remotes []pushPRRemote) (pushPRRemote, bool) {
-	if len(remotes) == 0 {
-		return pushPRRemote{}, false
-	}
-	for _, r := range remotes {
-		if r.name == "origin" {
-			return r, true
-		}
-	}
-	return remotes[0], true
 }
 
 // upstreamRemote splits the branch's upstream into its remote and the branch
@@ -265,7 +225,7 @@ func (a *app) branchWebMenuItems(m *ui.Menu, br git.Branch) {
 	if br.Upstream != "" && !br.Gone {
 		return
 	}
-	if len(hostedRemotes(refs, a.session.Snapshot().RemoteURLs)) == 0 {
+	if len(hosted.Remotes(refs, a.session.Snapshot().RemoteURLs)) == 0 {
 		return
 	}
 	m.Separator()
@@ -281,7 +241,7 @@ func (a *app) branchWebMenuItems(m *ui.Menu, br git.Branch) {
 // otherwise.
 func (a *app) openPushPRDialog(br git.Branch) {
 	refs := a.session.Snapshot().Refs
-	remotes := hostedRemotes(refs, a.session.Snapshot().RemoteURLs)
+	remotes := hosted.Remotes(refs, a.session.Snapshot().RemoteURLs)
 	if len(remotes) == 0 {
 		return
 	}
@@ -290,20 +250,20 @@ func (a *app) openPushPRDialog(br git.Branch) {
 	st.pushBranch = br.Name
 	st.pushExpectHash = br.Hash
 	st.pushRemotes = remotes
-	preferred, _ := preferredHostedRemote(remotes)
+	preferred, _ := hosted.PreferredRemote(remotes)
 	st.pushSelText = pushPRRemoteDisplay(preferred)
 }
 
 // pushPRSelected is the remote the dialog's choice currently names, false
 // when nothing matches — impossible while the dialog enforces its options,
 // so the caller refuses rather than pushing anywhere.
-func pushPRSelected(st *remoteWebUIState) (pushPRRemote, bool) {
+func pushPRSelected(st *remoteWebUIState) (hosted.Remote, bool) {
 	for _, r := range st.pushRemotes {
 		if pushPRRemoteDisplay(r) == st.pushSelText {
 			return r, true
 		}
 	}
-	return pushPRRemote{}, false
+	return hosted.Remote{}, false
 }
 
 // pushPRDialog is the confirmation dialog of Push and Create Pull Request:
@@ -338,7 +298,7 @@ func (a *app) pushPRDialog(c *ui.Context) {
 		})
 		service := ""
 		if r, ok := pushPRSelected(st); ok {
-			service = r.service
+			service = r.Service
 		}
 		ui.Text(c, "This pushes the branch to the remote, sets it as the branch's upstream, and opens the new pull request page on "+service+" when the push succeeds.").FontSize(12).TextColor(p.muted).Wrap()
 	},
@@ -372,7 +332,7 @@ func (a *app) submitPushPR() {
 	}
 	branch := st.pushBranch
 	expectHash := st.pushExpectHash
-	remoteName, expectURL := remote.name, remote.url
+	remoteName, expectURL := remote.Name, remote.URL
 	clearPushPRDraft(st)
 
 	syncSt := syncStateFor(a)

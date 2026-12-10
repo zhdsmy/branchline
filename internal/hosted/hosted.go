@@ -2,8 +2,9 @@
 // GitLab, Bitbucket or Gitea parses into the host and repository path its
 // web pages are built from. Credentials and ports never survive parsing, so
 // a web URL is always plain https on the host itself and nothing the user
-// typed as a secret can leak into the browser or an error message. It is
-// pure logic — no git commands run here.
+// typed as a secret can leak into the browser or an error message. It also
+// picks the remotes of a snapshot a known service hosts, and the one web
+// entries target by default. It is pure logic — no git commands run here.
 package hosted
 
 import (

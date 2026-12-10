@@ -143,7 +143,7 @@ func TestRemoteWebCommitMenuOriginPreferred(t *testing.T) {
 		t.Fatalf("opened = %q, want %q — origin's service, not the first listed remote's", *opened, want)
 	}
 
-	// Push and Create Pull Request shares preferredHostedRemote: with aaaa
+	// Push and Create Pull Request shares hosted.PreferredRemote: with aaaa
 	// sorted before origin, the dialog must still default to origin (GitHub).
 	openPushPRDialog(t, h, "feature")
 	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Push PR Remote")
