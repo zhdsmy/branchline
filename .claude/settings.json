@@ -3,9 +3,6 @@
     "deny": [
       "Bash(sudo:*)",
       "Bash(git push:*)",
-      "Bash(git branch -d:*)",
-      "Bash(git branch -D:*)",
-      "Bash(git branch --delete:*)",
       "Bash(git update-ref:*)",
       "Bash(git reflog expire:*)",
       "Bash(git filter-branch:*)",
