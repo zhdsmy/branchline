@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -832,15 +833,15 @@ func TestDiffLinePatchEligibilityMatrix(t *testing.T) {
 	// A mode change beside content.
 	mode := parseOnePatch(t, "diff --git a/f.txt b/f.txt\nold mode 100644\nnew mode 100755\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1 @@\n-old\n+new\n")
 
-	unstaged := func(status byte) diffRequest {
-		return diffRequest{Kind: diffUnstaged, File: git.FileChange{Path: "f.txt", Status: status}}
+	unstaged := func(status byte) diffview.Request {
+		return diffview.Request{Kind: diffview.KindUnstaged, File: git.FileChange{Path: "f.txt", Status: status}}
 	}
-	staged := func(status byte) diffRequest {
-		return diffRequest{Kind: diffStaged, File: git.FileChange{Path: "f.txt", Status: status, Staged: true}}
+	staged := func(status byte) diffview.Request {
+		return diffview.Request{Kind: diffview.KindStaged, File: git.FileChange{Path: "f.txt", Status: status, Staged: true}}
 	}
 	cases := []struct {
 		name  string
-		req   diffRequest
+		req   diffview.Request
 		patch editor.FilePatch
 		want  bool
 	}{
@@ -851,14 +852,14 @@ func TestDiffLinePatchEligibilityMatrix(t *testing.T) {
 		{"deleted unstaged", unstaged('D'), del, true},
 		{"added staged", staged('A'), add, true},
 		{"deleted staged", staged('D'), del, true},
-		{"rename staged", diffRequest{Kind: diffStaged, File: git.FileChange{Path: "g.txt", OrigPath: "f.txt", Status: 'R', Staged: true}}, ren, false},
+		{"rename staged", diffview.Request{Kind: diffview.KindStaged, File: git.FileChange{Path: "g.txt", OrigPath: "f.txt", Status: 'R', Staged: true}}, ren, false},
 		{"symlink modified", unstaged('M'), link, false},
 		{"submodule modified", unstaged('M'), sub, false},
 		{"mode change", unstaged('M'), mode, false},
 		{"untracked symlink", unstaged('?'), parseOnePatch(t, "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n@@ -0,0 +1 @@\n+base\n\\ No newline at end of file\n"), false},
 		{"conflicted", unstaged('U'), mod, false},
-		{"ignore whitespace", diffRequest{Kind: diffUnstaged, File: git.FileChange{Path: "f.txt", Status: 'M'}, IgnoreSpace: true}, mod, false},
-		{"history kind", diffRequest{Kind: diffCommitFile, File: git.FileChange{Path: "f.txt", Status: 'M'}}, mod, false},
+		{"ignore whitespace", diffview.Request{Kind: diffview.KindUnstaged, File: git.FileChange{Path: "f.txt", Status: 'M'}, IgnoreSpace: true}, mod, false},
+		{"history kind", diffview.Request{Kind: diffview.KindCommitFile, File: git.FileChange{Path: "f.txt", Status: 'M'}}, mod, false},
 		{"status disagrees with patch shape", unstaged('M'), add, false},
 		{"last line without newline at zero context", unstaged('M'), parseOnePatch(t, "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -5 +5 @@ four\n-five\n\\ No newline at end of file\n+FIVE\n\\ No newline at end of file\n"), true},
 		{"last line without newline with context", unstaged('M'), parseOnePatch(t, "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -2,3 +2,3 @@\n three\n four\n-five\n\\ No newline at end of file\n+FIVE\n\\ No newline at end of file\n"), true},

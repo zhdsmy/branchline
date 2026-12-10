@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -159,8 +160,8 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 		t.Fatalf("click File alpha.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if hv.diff.req.Kind != diffRangeFile {
-		t.Fatalf("SSH diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindRangeFile {
+		t.Fatalf("SSH diff kind = %v, want diffview.KindRangeFile", hv.diff.req.Kind)
 	}
 	if hv.diff.err != nil {
 		t.Fatalf("SSH diff error: %v", hv.diff.err)
@@ -182,8 +183,8 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 		t.Fatalf("click File delta.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if hv.diff.req.Kind != diffRangeFile {
-		t.Fatalf("SSH pure-rename diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindRangeFile {
+		t.Fatalf("SSH pure-rename diff kind = %v, want diffview.KindRangeFile", hv.diff.req.Kind)
 	}
 	if hv.diff.err != nil {
 		t.Fatalf("SSH pure-rename diff error: %v", hv.diff.err)
@@ -258,8 +259,8 @@ func TestConfiguredLinuxCompare(t *testing.T) {
 		t.Fatalf("click File a.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if hv.diff.req.Kind != diffWorktreeFile {
-		t.Fatalf("SSH compare-local diff kind = %v, want diffWorktreeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindWorktreeFile {
+		t.Fatalf("SSH compare-local diff kind = %v, want diffview.KindWorktreeFile", hv.diff.req.Kind)
 	}
 	clcpAssertServerDiff(t, h, srv, repo.Path, "diff", root, "--", "a.txt")
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "worktree line") {

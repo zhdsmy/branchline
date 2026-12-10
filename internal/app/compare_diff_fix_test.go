@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -273,7 +274,7 @@ func TestCompareDiffFixTypechangeCompareFileToSymlink(t *testing.T) {
 	// its hunks take the old file's content out and put the symlink's
 	// target in, in the order git printed the sections.
 	repo2 := session.DefaultOpenGitRepo(repo.StoreRepo())
-	res, err := readDiffPatch(repo2, rangeFileDiffRequest(git.Commit{Hash: f.c1}, git.Commit{Hash: f.c2}, git.FileChange{Path: "alpha.txt", Status: 'T'}), defaultMaxDiffBytes)
+	res, err := readDiffPatch(repo2, diffview.RangeFileRequest(git.Commit{Hash: f.c1}, git.Commit{Hash: f.c2}, git.FileChange{Path: "alpha.txt", Status: 'T'}), defaultMaxDiffBytes)
 	if err != nil {
 		t.Fatalf("readDiffPatch: %v", err)
 	}

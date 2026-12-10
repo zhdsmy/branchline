@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/diffview"
 )
 
 // lineHistoryDiffCommits are the hashes of the shared fixture's commits.
@@ -517,7 +519,7 @@ func TestDiffLineHistoryEntryFromInspectorFileHistory(t *testing.T) {
 	h.drain()
 
 	st := h.app.fileInspectorUI()
-	if st.mode != inspectorModeHistory || st.diff.req.Kind != diffCommitFile {
+	if st.mode != inspectorModeHistory || st.diff.req.Kind != diffview.KindCommitFile {
 		t.Fatalf("fixture: inspector mode=%d diff kind=%d, want File History's commit diff", st.mode, st.diff.req.Kind)
 	}
 	// The newest commit of the file's list is auto-selected: the rename
@@ -652,7 +654,7 @@ func TestDiffLineHistoryEntryAbsentElsewhere(t *testing.T) {
 		h.app.openLineHistoryAt(pageHistory, "demo.txt", fx.c2, 5, 6)
 		h.drain()
 		st := h.app.fileInspectorUI()
-		if st.diff.req.Kind != diffLineHistory {
+		if st.diff.req.Kind != diffview.KindLineHistory {
 			t.Fatalf("fixture: diff kind = %d, want the line history's own patch", st.diff.req.Kind)
 		}
 		if ins := diffAccessLines(h.ui, ui.RoleInsertion); len(ins) == 0 {

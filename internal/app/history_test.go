@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -783,7 +784,7 @@ func TestHistoryAmendSelectedCommitClearsDetail(t *testing.T) {
 	if len(hv.files) != 0 {
 		t.Fatalf("files not cleared after amend: %+v", hv.files)
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff not cleared after amend: %+v", hv.diff.req)
 	}
 	if !h.ui.HasText("No commit selected") {
@@ -941,7 +942,7 @@ func TestHistorySwitchRepoResetsSelection(t *testing.T) {
 	if len(hv.files) != 0 {
 		t.Fatalf("files not reset after repo switch: %+v", hv.files)
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff not reset after repo switch: %+v", hv.diff.req)
 	}
 	if h.ui.HasText("only-a.txt") {
@@ -1137,8 +1138,8 @@ func TestHistoryLoopbackSSHFirstPageLoadMoreDetailAndDiff(t *testing.T) {
 			ins, wantIns, d.loading, d.err, d.empty, d.binary, d.tooLarge, d.req.Kind, d.req.File.Path,
 			h.app.historyView.sel, h.app.historyView.detailLoading)
 	}
-	if h.app.historyView.diff.req.Kind != diffCommitFile {
-		t.Fatalf("SSH diff kind = %v, want diffCommitFile", h.app.historyView.diff.req.Kind)
+	if h.app.historyView.diff.req.Kind != diffview.KindCommitFile {
+		t.Fatalf("SSH diff kind = %v, want diffview.KindCommitFile", h.app.historyView.diff.req.Kind)
 	}
 }
 

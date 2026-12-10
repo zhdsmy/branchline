@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/diffview"
 )
 
 // enterCompareLocal opens the commit-to-working-tree comparison of the commit
@@ -162,8 +164,8 @@ func TestHistoryCompareLocalEntryAndFileList(t *testing.T) {
 	if row, ok := h.ui.AccessByRole(ui.RoleListItem, "File "+first.Path); !ok || !row.Selected {
 		t.Fatalf("first file row access = %+v (found=%v), want Selected=true", row, ok)
 	}
-	if hv.diff.req.Kind != diffWorktreeFile {
-		t.Fatalf("diff kind = %v, want diffWorktreeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindWorktreeFile {
+		t.Fatalf("diff kind = %v, want diffview.KindWorktreeFile", hv.diff.req.Kind)
 	}
 	assertDiffMatchesWorktree(t, h, repo, f.c3, first.Path)
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "worktree line") {
@@ -189,7 +191,7 @@ func TestHistoryCompareLocalUntrackedFileDiff(t *testing.T) {
 	h.drain()
 
 	hv := &h.app.historyView
-	if hv.diff.req.Kind != diffWorktreeFile || hv.diff.req.File.Path != "fresh.txt" {
+	if hv.diff.req.Kind != diffview.KindWorktreeFile || hv.diff.req.File.Path != "fresh.txt" {
 		t.Fatalf("diff request = %+v, want the untracked file's worktree diff", hv.diff.req)
 	}
 	if hv.diff.err != nil {
@@ -288,8 +290,8 @@ func TestHistoryCompareLocalStaysAndLeaves(t *testing.T) {
 	if !strings.HasPrefix(hv.detail.Message, "third shrink") {
 		t.Fatalf("detail = %q after Show Commit, want the commit's detail", hv.detail.Message)
 	}
-	if hv.diff.req.Kind != diffCommitFile {
-		t.Fatalf("diff kind = %v after Show Commit, want diffCommitFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindCommitFile {
+		t.Fatalf("diff kind = %v after Show Commit, want diffview.KindCommitFile", hv.diff.req.Kind)
 	}
 
 	// Re-enter and click another commit: the comparison is left behind.
@@ -483,8 +485,8 @@ func TestHistoryCompareLocalRapidSwitchDiscardsStaleResult(t *testing.T) {
 	if len(hv.compareLocal.files) != 0 {
 		t.Fatalf("stale compare-local files surfaced under the single selection: %+v", hv.compareLocal.files)
 	}
-	if hv.diff.req.Kind != diffCommitFile {
-		t.Fatalf("diff kind = %v after the stale read finished, want diffCommitFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindCommitFile {
+		t.Fatalf("diff kind = %v after the stale read finished, want diffview.KindCommitFile", hv.diff.req.Kind)
 	}
 	if len(hv.files) == 0 {
 		t.Fatal("single-commit file list missing after the stale read finished")
@@ -707,8 +709,8 @@ func TestHistoryCompareLocalLoopbackSSH(t *testing.T) {
 		t.Fatalf("click File untracked.txt: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.drain()
-	if hv.diff.req.Kind != diffWorktreeFile {
-		t.Fatalf("SSH diff kind = %v, want diffWorktreeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindWorktreeFile {
+		t.Fatalf("SSH diff kind = %v, want diffview.KindWorktreeFile", hv.diff.req.Kind)
 	}
 	if hv.diff.err != nil {
 		t.Fatalf("SSH diff error: %v", hv.diff.err)

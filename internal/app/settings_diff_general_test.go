@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -786,7 +787,7 @@ func TestSettingsDiffGeneralSessionlessPanelKeepsDefaults(t *testing.T) {
 	repo.WriteFile("code.go", "package main\n\nvar version = 2\n")
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "sdg-standalone-diff")
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "code.go", Status: 'M'}, "rev-1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "code.go", Status: 'M'}, "rev-1"))
 	h.drain()
 	if h.panel.state == nil {
 		t.Fatal("no diff state in the standalone panel")

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -98,7 +99,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 
 	// 1. Commit file against parent.
 	commitWithParent := git.Commit{Hash: secondHash, Parents: []string{rootHash}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(commitWithParent, git.FileChange{Path: "root.go", Status: 'M'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(commitWithParent, git.FileChange{Path: "root.go", Status: 'M'})) {
 		t.Fatal("expected commit diff load to start")
 	}
 	h.drain()
@@ -111,7 +112,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 
 	// 1b. Root commit file (no parent -> compared against empty tree).
 	rootCommit := git.Commit{Hash: rootHash}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(rootCommit, git.FileChange{Path: "root.go", Status: 'A'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(rootCommit, git.FileChange{Path: "root.go", Status: 'A'})) {
 		t.Fatal("expected root commit diff load to start")
 	}
 	h.drain()
@@ -120,7 +121,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 	}
 
 	// 2. Unstaged tracked modification.
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "root.go", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "root.go", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected unstaged tracked diff load to start")
 	}
 	h.drain()
@@ -132,7 +133,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 	}
 
 	// 2b. Unstaged untracked file.
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "untracked.txt", Status: '?'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "untracked.txt", Status: '?'}, "rev-1")) {
 		t.Fatal("expected untracked diff load to start")
 	}
 	h.drain()
@@ -141,7 +142,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 	}
 
 	// 3. Staged index file.
-	if !h.panel.Load(h.session, h.scope, stagedDiffRequest(git.FileChange{Path: "staged.go", Status: 'A', Staged: true}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.StagedRequest(git.FileChange{Path: "staged.go", Status: 'A', Staged: true}, "rev-1")) {
 		t.Fatal("expected staged diff load to start")
 	}
 	h.drain()
@@ -157,7 +158,7 @@ func TestDiffPanelLoadsCommitUnstagedAndStagedFromRealRepo(t *testing.T) {
 	if err := os.Remove(filepath.Join(repo.Path(), "obsolete.txt")); err != nil {
 		t.Fatalf("remove obsolete.txt: %v", err)
 	}
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "obsolete.txt", Status: 'D'}, "rev-2")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "obsolete.txt", Status: 'D'}, "rev-2")) {
 		t.Fatal("expected deleted file diff load to start")
 	}
 	h.drain()
@@ -183,13 +184,13 @@ func TestDiffPanelRapidSelectionDiscardsStaleResult(t *testing.T) {
 
 	// Hold the first request's worker so the second request completes strictly earlier.
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "slow.txt", Status: 'M'}, "1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "slow.txt", Status: 'M'}, "1")) {
 		t.Fatal("expected first diff request to start")
 	}
 	slowWorker := h.queue.WaitWorker(t)
 	h.queue.ResumeWorkers()
 
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "fast.txt", Status: 'M'}, "1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "fast.txt", Status: 'M'}, "1")) {
 		t.Fatal("expected second diff request to start")
 	}
 	h.queue.RunNext(t)
@@ -212,7 +213,7 @@ func TestDiffPanelRapidSelectionDiscardsStaleResult(t *testing.T) {
 
 	// Clearing selection while a new diff is in flight also discards its completion.
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "slow.txt", Status: 'M'}, "2")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "slow.txt", Status: 'M'}, "2")) {
 		t.Fatal("expected third diff request to start")
 	}
 	clearedWorker := h.queue.WaitWorker(t)
@@ -239,7 +240,7 @@ func TestDiffPanelSwitchesSplitAndUnifiedLayout(t *testing.T) {
 		t.Fatalf("default layout = %v, want DiffSplit", h.panel.Layout())
 	}
 
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "app.go", Status: 'M'}, "1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "app.go", Status: 'M'}, "1"))
 	h.drain()
 
 	// Default Split shows the divider splitter between Old and New panes.
@@ -306,14 +307,14 @@ func TestDiffPanelPlaceholdersBinaryTooLargeAndError(t *testing.T) {
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "changes-diff")
 
 	// 1. Binary placeholder.
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "logo.bin", Status: 'M'}, "1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "logo.bin", Status: 'M'}, "1"))
 	h.drain()
 	if !h.ui.HasText("Binary file") {
 		t.Fatalf("expected Binary file placeholder; texts=%q", h.ui.Texts())
 	}
 
 	// 2. Oversized diff placeholder.
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "huge.txt", Status: 'M'}, "1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "huge.txt", Status: 'M'}, "1"))
 	h.drain()
 	if !h.ui.HasText("Diff too large to display") {
 		t.Fatalf("expected oversized diff placeholder; texts=%q", h.ui.Texts())
@@ -321,7 +322,7 @@ func TestDiffPanelPlaceholdersBinaryTooLargeAndError(t *testing.T) {
 
 	// 3. Git read error placeholder with Retry action.
 	badCommit := git.Commit{Hash: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}
-	h.panel.Load(h.session, h.scope, commitFileDiffRequest(badCommit, git.FileChange{Path: "missing.go", Status: 'M'}))
+	h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(badCommit, git.FileChange{Path: "missing.go", Status: 'M'}))
 	h.drain()
 	if !h.ui.HasText("Failed to load diff") {
 		t.Fatalf("expected error placeholder; texts=%q", h.ui.Texts())

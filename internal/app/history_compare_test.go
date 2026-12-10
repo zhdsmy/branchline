@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -210,8 +211,8 @@ func TestHistoryCompareSelectionAndDirection(t *testing.T) {
 	if row, ok := h.ui.AccessByRole(ui.RoleListItem, "File "+first.Path); !ok || !row.Selected {
 		t.Fatalf("first compare file row access = %+v (found=%v), want Selected=true", row, ok)
 	}
-	if hv.diff.req.Kind != diffRangeFile {
-		t.Fatalf("diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindRangeFile {
+		t.Fatalf("diff kind = %v, want diffview.KindRangeFile", hv.diff.req.Kind)
 	}
 	assertDiffMatchesRange(t, h, repo, f.c1, f.c2, first.Path)
 }
@@ -391,8 +392,8 @@ func TestHistoryComparePlainClickReturnsToSingle(t *testing.T) {
 	if len(hv.files) == 0 {
 		t.Fatal("single-commit file list empty after leaving compare mode")
 	}
-	if hv.diff.req.Kind != diffCommitFile {
-		t.Fatalf("diff kind = %v after leaving compare, want diffCommitFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindCommitFile {
+		t.Fatalf("diff kind = %v after leaving compare, want diffview.KindCommitFile", hv.diff.req.Kind)
 	}
 	if h.ui.HasText("Comparing") {
 		t.Fatalf("compare header still rendered in single-commit mode; texts=%q", h.ui.Texts())
@@ -432,7 +433,7 @@ func TestHistoryCompareThreeSelectedShowsPlaceholder(t *testing.T) {
 	if !h.ui.HasText("3 commits selected") {
 		t.Fatalf("missing the 3-commits-selected placeholder; texts=%q", h.ui.Texts())
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff loaded with three rows chosen: %+v", hv.diff.req)
 	}
 	if len(hv.compare.files) != 0 {
@@ -510,7 +511,7 @@ func TestHistoryCompareSelectAllShowsPlaceholder(t *testing.T) {
 	if !h.ui.HasText("3 commits selected") {
 		t.Fatalf("missing the count placeholder after Cmd+A; texts=%q", h.ui.Texts())
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff loaded with all rows chosen: %+v", hv.diff.req)
 	}
 }
@@ -537,7 +538,7 @@ func TestHistoryCompareNoDifferences(t *testing.T) {
 	if !h.ui.HasText("No differences") {
 		t.Fatalf("missing the No differences hint; texts=%q", h.ui.Texts())
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff loaded for identical trees: %+v", hv.diff.req)
 	}
 }
@@ -633,8 +634,8 @@ func TestHistoryCompareAmendedCommitFallsBackToSingle(t *testing.T) {
 	if h.ui.HasText("Comparing") {
 		t.Fatalf("compare header survived the amend; texts=%q", h.ui.Texts())
 	}
-	if hv.diff.req.Kind != diffCommitFile {
-		t.Fatalf("diff kind = %v after falling back, want diffCommitFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindCommitFile {
+		t.Fatalf("diff kind = %v after falling back, want diffview.KindCommitFile", hv.diff.req.Kind)
 	}
 }
 
@@ -667,7 +668,7 @@ func TestHistoryCompareBothCommitsVanishClearsPane(t *testing.T) {
 	if hv.sel != "" {
 		t.Fatalf("sel = %q, want empty", hv.sel)
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff not cleared after both commits vanished: %+v", hv.diff.req)
 	}
 	if !h.ui.HasText("No commit selected") {
@@ -938,8 +939,8 @@ func TestHistoryCompareLoopbackSSH(t *testing.T) {
 		t.Fatalf("click File extra.txt: %v", err)
 	}
 	h.drain()
-	if hv.diff.req.Kind != diffRangeFile {
-		t.Fatalf("SSH diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindRangeFile {
+		t.Fatalf("SSH diff kind = %v, want diffview.KindRangeFile", hv.diff.req.Kind)
 	}
 	if hv.diff.err != nil {
 		t.Fatalf("SSH diff error: %v", hv.diff.err)

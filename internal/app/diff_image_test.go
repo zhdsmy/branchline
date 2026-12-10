@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -167,7 +168,7 @@ func diffImageNames(tt *ui.Tester) []string {
 }
 
 func imageAccessName(word string, w, h int, size int) string {
-	return fmt.Sprintf("%s image, %d × %d, %s", word, w, h, formatDiffBytes(size))
+	return fmt.Sprintf("%s image, %d × %d, %s", word, w, h, diffview.FormatBytes(size))
 }
 
 // assertImagePair checks the two-column rendering of an image diff: the Old
@@ -188,8 +189,8 @@ func assertImagePair(t *testing.T, tt *ui.Tester, oldW, oldH, oldSize, newW, new
 		t.Fatalf("image accessibility names = %q, want exactly the two sides", names)
 	}
 	for _, want := range []string{
-		fmt.Sprintf("%d × %d px · %s", oldW, oldH, formatDiffBytes(oldSize)),
-		fmt.Sprintf("%d × %d px · %s", newW, newH, formatDiffBytes(newSize)),
+		fmt.Sprintf("%d × %d px · %s", oldW, oldH, diffview.FormatBytes(oldSize)),
+		fmt.Sprintf("%d × %d px · %s", newW, newH, diffview.FormatBytes(newSize)),
 	} {
 		if !tt.HasText(want) {
 			t.Fatalf("dimension line %q missing; texts=%q", want, tt.Texts())
@@ -230,7 +231,7 @@ func TestDiffImageCommitFileModifiedAndRenamed(t *testing.T) {
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
 
 	modified := git.Commit{Hash: second, Parents: []string{first}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(modified, git.FileChange{Path: "pic.png", Status: 'M'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(modified, git.FileChange{Path: "pic.png", Status: 'M'})) {
 		t.Fatal("expected commit image diff load to start")
 	}
 	h.drain()
@@ -247,7 +248,7 @@ func TestDiffImageCommitFileModifiedAndRenamed(t *testing.T) {
 	third := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
 
 	renamed := git.Commit{Hash: third, Parents: []string{second}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(renamed, git.FileChange{Path: "renamed.png", OrigPath: "pic.png", Status: 'R'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(renamed, git.FileChange{Path: "renamed.png", OrigPath: "pic.png", Status: 'R'})) {
 		t.Fatal("expected rename image diff load to start")
 	}
 	h.drain()
@@ -275,7 +276,7 @@ func TestDiffImageCommitFileAddedDeletedAndRoot(t *testing.T) {
 
 	// Root commit: no parent, the file is all new.
 	rootCommit := git.Commit{Hash: root}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(rootCommit, git.FileChange{Path: "root.png", Status: 'A'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(rootCommit, git.FileChange{Path: "root.png", Status: 'A'})) {
 		t.Fatal("expected root image diff load to start")
 	}
 	h.drain()
@@ -283,7 +284,7 @@ func TestDiffImageCommitFileAddedDeletedAndRoot(t *testing.T) {
 
 	// Added in a later commit: no old side in the parent.
 	addCommit := git.Commit{Hash: added, Parents: []string{root}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(addCommit, git.FileChange{Path: "added.png", Status: 'A'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(addCommit, git.FileChange{Path: "added.png", Status: 'A'})) {
 		t.Fatal("expected added image diff load to start")
 	}
 	h.drain()
@@ -291,7 +292,7 @@ func TestDiffImageCommitFileAddedDeletedAndRoot(t *testing.T) {
 
 	// Deleted: no new side in the commit.
 	delCommit := git.Commit{Hash: deleted, Parents: []string{added}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(delCommit, git.FileChange{Path: "added.png", Status: 'D'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(delCommit, git.FileChange{Path: "added.png", Status: 'D'})) {
 		t.Fatal("expected deleted image diff load to start")
 	}
 	h.drain()
@@ -308,7 +309,7 @@ func TestDiffImageRangeCompare(t *testing.T) {
 	target := commitImageFile(t, repo, "pic.png", v2, "target pic")
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	req := rangeFileDiffRequest(git.Commit{Hash: base}, git.Commit{Hash: target}, git.FileChange{Path: "pic.png", Status: 'M'})
+	req := diffview.RangeFileRequest(git.Commit{Hash: base}, git.Commit{Hash: target}, git.FileChange{Path: "pic.png", Status: 'M'})
 	if !h.panel.Load(h.session, h.scope, req) {
 		t.Fatal("expected range image diff load to start")
 	}
@@ -326,7 +327,7 @@ func TestDiffImageWorktreeCompare(t *testing.T) {
 	writeImageFile(t, repo, "pic.png", v2)
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	req := worktreeFileDiffRequest(git.Commit{Hash: commit, Parents: []string{}}, git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")
+	req := diffview.WorktreeFileRequest(git.Commit{Hash: commit, Parents: []string{}}, git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")
 	if !h.panel.Load(h.session, h.scope, req) {
 		t.Fatal("expected worktree image diff load to start")
 	}
@@ -344,7 +345,7 @@ func TestDiffImageStaged(t *testing.T) {
 	repo.Git("add", "--", "pic.png")
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	if !h.panel.Load(h.session, h.scope, stagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M', Staged: true}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.StagedRequest(git.FileChange{Path: "pic.png", Status: 'M', Staged: true}, "rev-1")) {
 		t.Fatal("expected staged image diff load to start")
 	}
 	h.drain()
@@ -363,13 +364,13 @@ func TestDiffImageUnstaged(t *testing.T) {
 	writeImageFile(t, repo, "fresh.png", v3)
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected unstaged image diff load to start")
 	}
 	h.drain()
 	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
 
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "fresh.png", Status: '?'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "fresh.png", Status: '?'}, "rev-1")) {
 		t.Fatal("expected untracked image diff load to start")
 	}
 	h.drain()
@@ -403,7 +404,7 @@ func TestDiffImageFormatsAndExtensions(t *testing.T) {
 	load := func(hash, parent, path string) {
 		t.Helper()
 		c := git.Commit{Hash: hash, Parents: []string{parent}}
-		if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(c, git.FileChange{Path: path, Status: 'M'})) {
+		if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(c, git.FileChange{Path: path, Status: 'M'})) {
 			t.Fatalf("expected %s diff load to start", path)
 		}
 		h.drain()
@@ -436,7 +437,7 @@ func TestDiffImageNonImageBinaryKeepsPlaceholder(t *testing.T) {
 	writeImageFile(t, repo, "logo.bin", []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xee})
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "logo.bin", Status: 'M'}, "rev-1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "logo.bin", Status: 'M'}, "rev-1"))
 	h.drain()
 	if !h.ui.HasText("Binary file") || !h.ui.HasText("Diff preview is unavailable for binary files.") {
 		t.Fatalf("non-image binary placeholder missing; texts=%q", h.ui.Texts())
@@ -457,7 +458,7 @@ func TestDiffImageSVGStaysTextual(t *testing.T) {
 	writeImageFile(t, repo, "icon.svg", []byte("<svg width=\"20\">\n<rect/>\n<circle/>\n</svg>\n"))
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "icon.svg", Status: 'M'}, "rev-1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "icon.svg", Status: 'M'}, "rev-1"))
 	h.drain()
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); !slices.Contains(ins, "<circle/>") {
 		t.Fatalf("svg diff insertions = %q, missing the added element", ins)
@@ -483,13 +484,13 @@ func TestDiffImageOversized(t *testing.T) {
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
 	c := git.Commit{Hash: second, Parents: []string{first}}
-	h.panel.Load(h.session, h.scope, commitFileDiffRequest(c, git.FileChange{Path: "huge.bmp", Status: 'M'}))
+	h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(c, git.FileChange{Path: "huge.bmp", Status: 'M'}))
 	h.drain()
 
 	if !h.ui.HasText("Image too large to preview") {
 		t.Fatalf("oversized image placeholder missing; texts=%q", h.ui.Texts())
 	}
-	for _, size := range []string{formatDiffBytes(len(bigV1)), formatDiffBytes(len(bigV2))} {
+	for _, size := range []string{diffview.FormatBytes(len(bigV1)), diffview.FormatBytes(len(bigV2))} {
 		if !h.ui.HasText(size) {
 			t.Fatalf("oversized placeholder missing size %q; texts=%q", size, h.ui.Texts())
 		}
@@ -516,7 +517,7 @@ func TestDiffImageDecodeFailure(t *testing.T) {
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
 	c := git.Commit{Hash: second, Parents: []string{first}}
-	h.panel.Load(h.session, h.scope, commitFileDiffRequest(c, git.FileChange{Path: "broken.png", Status: 'M'}))
+	h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(c, git.FileChange{Path: "broken.png", Status: 'M'}))
 	h.drain()
 	if !h.ui.HasText("Binary file") || !h.ui.HasText("The image could not be decoded.") {
 		t.Fatalf("decode failure placeholder missing; texts=%q", h.ui.Texts())
@@ -542,7 +543,7 @@ func TestDiffImageStaleResultDiscarded(t *testing.T) {
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
 
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "a.png", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "a.png", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected a.png diff load to start")
 	}
 	patchWorker := h.queue.WaitWorker(t)
@@ -555,7 +556,7 @@ func TestDiffImageStaleResultDiscarded(t *testing.T) {
 	h.queue.ResumeWorkers()
 
 	// Switch files while the first image pair is unread.
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "b.png", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "b.png", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected b.png diff load to start")
 	}
 	h.queue.ReleaseWorker(imageWorker)
@@ -590,7 +591,7 @@ func TestDiffImagePassiveRefresh(t *testing.T) {
 	writeImageFile(t, repo, "pic.png", v2)
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1"))
 	h.drain()
 	assertImagePair(t, h.ui, 24, 16, len(v1), 32, 20, len(v2))
 	loaded := h.panel.images
@@ -601,7 +602,7 @@ func TestDiffImagePassiveRefresh(t *testing.T) {
 
 	// Passive refresh of an unchanged file: the patch re-reads identical,
 	// nothing applies, and the image path never runs again.
-	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
+	if !h.panel.Refresh(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
 		t.Fatal("expected passive refresh to start")
 	}
 	h.drain()
@@ -616,7 +617,7 @@ func TestDiffImagePassiveRefresh(t *testing.T) {
 	// The file really changes: the next passive refresh applies the new
 	// patch and reads the new pair.
 	writeImageFile(t, repo, "pic.png", v3)
-	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
+	if !h.panel.Refresh(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
 		t.Fatal("expected second passive refresh to start")
 	}
 	h.drain()
@@ -705,7 +706,7 @@ func TestDiffImageBlobContentReadErrorSurfacesRetry(t *testing.T) {
 
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "img-diff")
 	c := git.Commit{Hash: second, Parents: []string{first}}
-	if !h.panel.Load(h.session, h.scope, commitFileDiffRequest(c, git.FileChange{Path: "pic.png", Status: 'M'})) {
+	if !h.panel.Load(h.session, h.scope, diffview.CommitFileRequest(c, git.FileChange{Path: "pic.png", Status: 'M'})) {
 		t.Fatal("expected image diff load to start")
 	}
 	h.drain()
@@ -743,7 +744,7 @@ func TestDiffImagePassiveRefreshDuringInFlightLoad(t *testing.T) {
 
 	// 1. Unchanged passive refresh while the first image load is paused.
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected initial image diff load to start")
 	}
 	patch1 := h.queue.WaitWorker(t)
@@ -752,7 +753,7 @@ func TestDiffImagePassiveRefreshDuringInFlightLoad(t *testing.T) {
 	img1 := h.queue.WaitWorker(t)
 	h.queue.ResumeWorkers()
 
-	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
+	if !h.panel.Refresh(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
 		t.Fatal("expected unchanged passive refresh to start")
 	}
 	// Let the unchanged patch refresh settle before the in-flight image returns.
@@ -764,7 +765,7 @@ func TestDiffImagePassiveRefreshDuringInFlightLoad(t *testing.T) {
 	// 2. Changed passive refresh while an image load for v2 is paused.
 	h.panel.Clear(h.session, h.scope)
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
 		t.Fatal("expected reload of v2 to start")
 	}
 	patch2 := h.queue.WaitWorker(t)
@@ -774,7 +775,7 @@ func TestDiffImagePassiveRefreshDuringInFlightLoad(t *testing.T) {
 	h.queue.ResumeWorkers()
 
 	writeImageFile(t, repo, "pic.png", v3)
-	if !h.panel.Refresh(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-4")) {
+	if !h.panel.Refresh(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-4")) {
 		t.Fatal("expected changed passive refresh to start")
 	}
 	// Let the changed patch apply while img2 is still paused, then release img2.
@@ -800,7 +801,7 @@ func TestDiffImageRefreshIfChangedRepoSwitchAndUnified(t *testing.T) {
 	writeImageFile(t, repo1, "pic.png", v2)
 
 	h := newDiffPanelHarness(t, repo1.StoreRepo(), "img-diff")
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-1")) {
 		t.Fatal("expected initial image diff load to start")
 	}
 	h.drain()
@@ -824,7 +825,7 @@ func TestDiffImageRefreshIfChangedRepoSwitchAndUnified(t *testing.T) {
 	// Switching repositories while an image read is paused drops the stale pair.
 	h.panel.Clear(h.session, h.scope)
 	h.queue.PauseWorkers()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-2")) {
 		t.Fatal("expected reload before repo switch to start")
 	}
 	patchW := h.queue.WaitWorker(t)
@@ -846,7 +847,7 @@ func TestDiffImageRefreshIfChangedRepoSwitchAndUnified(t *testing.T) {
 	// Replacing a binary image diff with a textual diff via RefreshIfChanged clears images.
 	h.session.Open(repo1.StoreRepo())
 	h.drain()
-	if !h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
+	if !h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "pic.png", Status: 'M'}, "rev-3")) {
 		t.Fatal("expected reload after returning to repo1")
 	}
 	h.drain()

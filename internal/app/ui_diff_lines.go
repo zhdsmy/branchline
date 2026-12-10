@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -22,18 +23,18 @@ import (
 // copy carries the old path, a conflicted file is not a plain diff, and a
 // symlink or gitlink is one indivisible line even though git renders it as
 // a text change.
-func diffLineActionsEligible(req diffRequest, patch editor.FilePatch) bool {
+func diffLineActionsEligible(req diffview.Request, patch editor.FilePatch) bool {
 	if req.IgnoreSpace {
 		return false
 	}
 	switch req.Kind {
-	case diffUnstaged:
+	case diffview.KindUnstaged:
 		switch req.File.Status {
 		case 'M', '?', 'D':
 		default:
 			return false
 		}
-	case diffStaged:
+	case diffview.KindStaged:
 		switch req.File.Status {
 		case 'M', 'A', 'D':
 		default:
@@ -168,7 +169,7 @@ func diffLineHistoryEntryEligible(d *diffPanel) bool {
 		return false
 	}
 	switch d.req.Kind {
-	case diffCommitFile, diffRangeFile:
+	case diffview.KindCommitFile, diffview.KindRangeFile:
 	default:
 		return false
 	}
@@ -231,7 +232,7 @@ func (d *diffPanel) diffHistoryTarget(hk editor.DiffHunk) diffHistoryTarget {
 	}
 	if side == editor.DiffOld {
 		t.rev = ""
-		if req.Kind == diffRangeFile {
+		if req.Kind == diffview.KindRangeFile {
 			t.rev = req.Base
 		} else if len(req.Commit.Parents) > 0 {
 			t.rev = req.Commit.Parents[0]
@@ -296,7 +297,7 @@ func (d *diffPanel) renderHistoryLineActions() func(c *ui.Context, bar ui.Elemen
 func (d *diffPanel) renderLineActions(s *session.Session, scope string, p palette) func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 	return func(c *ui.Context, bar ui.Element, a *editor.DiffHunkActions) {
 		stageVerb := "Stage"
-		if d.req.Kind == diffStaged {
+		if d.req.Kind == diffview.KindStaged {
 			stageVerb = "Unstage"
 		}
 		hk := a.Hunk
@@ -318,7 +319,7 @@ func (d *diffPanel) renderLineActions(s *session.Session, scope string, p palett
 			d.lineActionButton(c, s, p, unit, stageVerb, func() {
 				d.applyDiffLines(s, scope, a.Hunk, overlaps)
 			})
-			if d.req.Kind == diffUnstaged && d.req.File.Status == 'M' {
+			if d.req.Kind == diffview.KindUnstaged && d.req.File.Status == 'M' {
 				d.lineActionButton(c, s, p, unit, "Discard", func() {
 					d.askDiscardDiffLines(s, a.Hunk, overlaps)
 				})
@@ -362,7 +363,7 @@ type diffDiscardState struct {
 	key     string
 	fileID  string
 	repoGen uint64
-	req     diffRequest
+	req     diffview.Request
 	patch   editor.FilePatch
 	text    string
 	limit   int
@@ -398,7 +399,7 @@ func (d *diffPanel) askDiscardDiffLines(s *session.Session, hk editor.DiffHunk, 
 	req.Commit.Parents = append([]string(nil), req.Commit.Parents...)
 	st := &diffDiscardState{
 		open:    true,
-		key:     req.key(),
+		key:     req.Key(),
 		fileID:  diffFileIdentity(req),
 		repoGen: d.repoGen,
 		req:     req,
@@ -419,7 +420,7 @@ func (d *diffPanel) askDiscardDiffLines(s *session.Session, hk editor.DiffHunk, 
 // diffFileIdentity is the file a diff request shows: what switching the
 // selection changes, without the revision and display choices a plain
 // reload of the same file carries.
-func diffFileIdentity(req diffRequest) string {
+func diffFileIdentity(req diffview.Request) string {
 	return strings.Join([]string{
 		string([]byte{byte(req.Kind)}),
 		req.File.Path,
@@ -454,7 +455,7 @@ func (d *diffPanel) confirmDiscardDiffLines(s *session.Session, scope string) {
 		// Whatever the outcome — applied, refused, or failed — the working
 		// tree the diff compares against may have moved, so the panel reads
 		// it again when it still shows the diff this write acted on.
-		if d.req.key() == key {
+		if d.req.Key() == key {
 			d.Reload(s, scope)
 		}
 	})
@@ -496,12 +497,12 @@ func (d *diffPanel) applyDiffLines(s *session.Session, scope string, hk editor.D
 	if s == nil || s.Busy() {
 		return
 	}
-	staged := d.req.Kind == diffStaged
+	staged := d.req.Kind == diffview.KindStaged
 	req := d.req
 	req.Commit.Parents = append([]string(nil), req.Commit.Parents...)
 	patch := d.patch
 	limit := d.limit()
-	key := d.req.key()
+	key := d.req.Key()
 
 	var chosen [][]bool
 	if lines {
@@ -532,7 +533,7 @@ func (d *diffPanel) applyDiffLines(s *session.Session, scope string, hk editor.D
 		// diff compares against may have moved, so the panel reads it again
 		// when it still shows the diff this write acted on. The reload also
 		// clears the selection, which a fresh diff state never carries.
-		if d.req.key() == key {
+		if d.req.Key() == key {
 			d.Reload(s, scope)
 		}
 	})
@@ -552,7 +553,7 @@ var errDiffChanged = errors.New(strings.Join([]string{
 // discard — after re-reading the diff req asks for and proving it is still
 // the patch the user acted on. When it is not, nothing is touched; a stale
 // read or a diff gone empty counts as changed.
-func applyDiffLinesGuarded(repo *git.Repo, req diffRequest, want editor.FilePatch, limit int, text string, cached, reverse bool) error {
+func applyDiffLinesGuarded(repo *git.Repo, req diffview.Request, want editor.FilePatch, limit int, text string, cached, reverse bool) error {
 	fresh, err := readDiffPatch(repo, req, limit)
 	if err != nil {
 		return err

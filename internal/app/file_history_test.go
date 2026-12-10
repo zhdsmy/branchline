@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -866,7 +867,7 @@ func TestFileHistoryModeSwitchDiscardsStaleReads(t *testing.T) {
 	if st.histCommits != nil {
 		t.Fatalf("stale log read applied in blame mode: %+v", st.histCommits)
 	}
-	if st.diff.req.Kind != diffNone {
+	if st.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("stale log read chained a diff load: %+v", st.diff.req)
 	}
 

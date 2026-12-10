@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/changesview"
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -104,7 +105,7 @@ func closeLargeFilesDialog(st *largeFilesUIState) {
 // largeFileWarnSizeText renders the threshold of the body sentence without
 // a fractional part a round number never needs: 50 MB, not 50.0 MB.
 func largeFileWarnSizeText() string {
-	return strings.Replace(formatDiffBytes(int(largeFileWarnBytes)), ".0 ", " ", 1)
+	return strings.Replace(diffview.FormatBytes(int(largeFileWarnBytes)), ".0 ", " ", 1)
 }
 
 // largeFilesDialog renders the warning the commit scan raised: the files
@@ -155,7 +156,7 @@ func (a *app) largeFilesDialog(c *ui.Context) {
 			for i, f := range shown {
 				ui.Row(c.Key("largefiles-row-" + strconv.Itoa(i))).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, f.Path).FontSize(11.5).Font("monospace").TextColor(p.text).SingleLine().TruncateMiddle().Shrink(1).MinWidth(0)
-					ui.Text(c, formatDiffBytes(int(f.Size))).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(0)
+					ui.Text(c, diffview.FormatBytes(int(f.Size))).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(0)
 				})
 			}
 		})

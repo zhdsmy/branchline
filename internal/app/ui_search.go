@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/repository"
@@ -468,7 +469,7 @@ func (a *app) startSearchDetailLoad(cm git.Commit) {
 		}
 		st.fileSel = 0
 		st.fileList = ui.ListState{}
-		st.diff.Load(a.session, "search-diff", commitFileDiffRequest(st.commit, res.Files[0]))
+		st.diff.Load(a.session, "search-diff", diffview.CommitFileRequest(st.commit, res.Files[0]))
 	})
 }
 
@@ -770,7 +771,7 @@ func (a *app) searchFileList(c *ui.Context, p palette, st *searchUIState) {
 				nil,
 				func(i int, f git.FileChange) {
 					if st.selHash != "" {
-						st.diff.Load(a.session, "search-diff", commitFileDiffRequest(st.commit, f))
+						st.diff.Load(a.session, "search-diff", diffview.CommitFileRequest(st.commit, f))
 					}
 				},
 				nil)

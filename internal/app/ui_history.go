@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
@@ -728,7 +729,7 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 		}
 		hv.fileSel = 0
 		hv.fileList = ui.ListState{}
-		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(0), res.Files[0]))
+		hv.diff.Load(a.session, "history-diff", diffview.CommitFileRequest(a.historyDetailDiffCommit(0), res.Files[0]))
 	})
 }
 
@@ -912,7 +913,7 @@ func (a *app) historyFileList(c *ui.Context, p palette) {
 				},
 				func(i int, f git.FileChange) {
 					if hv.sel != "" {
-						hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(i), f))
+						hv.diff.Load(a.session, "history-diff", diffview.CommitFileRequest(a.historyDetailDiffCommit(i), f))
 					}
 				},
 				historyFileOpenTarget)

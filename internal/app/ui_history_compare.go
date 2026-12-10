@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/repository"
@@ -375,7 +376,7 @@ func (a *app) startHistoryCompareLoad() {
 		}
 		hv.compare.fileSel = 0
 		hv.compare.fileList = ui.ListState{}
-		hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(hv.compare.base, hv.compare.target, files[0]))
+		hv.diff.Load(a.session, "history-diff", diffview.RangeFileRequest(hv.compare.base, hv.compare.target, files[0]))
 	})
 	if !started {
 		hv.compare.loading = false
@@ -504,7 +505,7 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 				},
 				func(f git.FileChange) {
 					if cmp.base.Hash != "" {
-						hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(cmp.base, cmp.target, f))
+						hv.diff.Load(a.session, "history-diff", diffview.RangeFileRequest(cmp.base, cmp.target, f))
 					}
 				},
 				compareFileOpenTarget)
@@ -515,7 +516,7 @@ func (a *app) historyCompareFileList(c *ui.Context, p palette) {
 				},
 				func(i int, f git.FileChange) {
 					if cmp.base.Hash != "" {
-						hv.diff.Load(a.session, "history-diff", rangeFileDiffRequest(cmp.base, cmp.target, f))
+						hv.diff.Load(a.session, "history-diff", diffview.RangeFileRequest(cmp.base, cmp.target, f))
 					}
 				},
 				compareFileOpenTarget)

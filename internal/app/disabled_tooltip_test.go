@@ -12,47 +12,9 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/diffview"
 )
-
-// The Decrease Context Lines tooltip says what the button does while it
-// can be clicked, and why it cannot once the entire file shows or the
-// count already is none.
-func TestDisabledTooltipContextLessStates(t *testing.T) {
-	if got := diffContextLessTooltip(false, true); got != "Show fewer unchanged lines around changes" {
-		t.Errorf("enabled = %q, want the action", got)
-	}
-	if got := diffContextLessTooltip(true, false); got != "Turn off Show Entire File to change the context lines" {
-		t.Errorf("entire file on = %q, want the Show Entire File reason", got)
-	}
-	if got := diffContextLessTooltip(false, false); got != "Already showing no unchanged lines around changes" {
-		t.Errorf("at zero lines = %q, want the minimum reason", got)
-	}
-	// The entire-file reason wins when both apply: turning it off is what
-	// unblocks the button either way.
-	if got := diffContextLessTooltip(true, true); got != "Turn off Show Entire File to change the context lines" {
-		t.Errorf("entire file on away from zero = %q, want the Show Entire File reason", got)
-	}
-}
-
-// The Increase Context Lines tooltip says what the button does while it
-// can be clicked, and why it cannot once the entire file shows or the
-// count already is the widest tier, whose number comes from the tiers.
-func TestDisabledTooltipContextMoreStates(t *testing.T) {
-	if got := diffContextMoreTooltip(false, true); got != "Show more unchanged lines around changes" {
-		t.Errorf("enabled = %q, want the action", got)
-	}
-	if got := diffContextMoreTooltip(true, false); got != "Turn off Show Entire File to change the context lines" {
-		t.Errorf("entire file on = %q, want the Show Entire File reason", got)
-	}
-	most := diffContextTiers[len(diffContextTiers)-1]
-	want := fmt.Sprintf("Already showing the most unchanged lines (%d) around changes", most)
-	if got := diffContextMoreTooltip(false, false); got != want {
-		t.Errorf("at the widest tier = %q, want %q", got, want)
-	}
-	if got := diffContextMoreTooltip(true, true); got != "Turn off Show Entire File to change the context lines" {
-		t.Errorf("entire file on away from the widest tier = %q, want the Show Entire File reason", got)
-	}
-}
 
 // The Show in History tooltip says what the button does once a result is
 // chosen, and why it cannot be clicked while none is.
@@ -110,7 +72,7 @@ func TestDisabledTooltipContextButtonHover(t *testing.T) {
 	// Turn off Show Entire File and step down to the minimum tier (0 lines).
 	mustClick(t, h, "Show Entire File")
 	h.drain()
-	for range len(diffContextTiers) {
+	for range len(diffview.ContextTiers) {
 		btn := diffOptionsButton(t, h, "Decrease Context Lines")
 		if btn.Disabled {
 			break
@@ -130,7 +92,7 @@ func TestDisabledTooltipContextButtonHover(t *testing.T) {
 	}
 
 	// Step up to the widest tier and confirm Increase explains the ceiling.
-	for range len(diffContextTiers) {
+	for range len(diffview.ContextTiers) {
 		btn := diffOptionsButton(t, h, "Increase Context Lines")
 		if btn.Disabled {
 			break
@@ -142,7 +104,7 @@ func TestDisabledTooltipContextButtonHover(t *testing.T) {
 		t.Fatal("Increase Context Lines still enabled after stepping up every tier")
 	}
 	hoverButtonCenter(t, h, "Increase Context Lines")
-	most := diffContextTiers[len(diffContextTiers)-1]
+	most := diffview.ContextTiers[len(diffview.ContextTiers)-1]
 	wantMost := fmt.Sprintf("Already showing the most unchanged lines (%d) around changes", most)
 	if !h.ui.HasText(wantMost) {
 		t.Fatalf("maximum-tier tooltip %q missing; texts=%q", wantMost, h.ui.Texts())

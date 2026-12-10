@@ -2,11 +2,11 @@ package app
 
 import (
 	"fmt"
-	"hash/fnv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -50,105 +50,6 @@ type diffImages struct {
 	decodeErr bool
 	old       diffImageSide
 	new       diffImageSide
-}
-
-// diffImageExtensions are the file extensions, lowercased and dotless, whose
-// binary diffs preview as images: the formats ui.DecodeBitmap reads.
-var diffImageExtensions = map[string]bool{
-	"png":  true,
-	"jpg":  true,
-	"jpeg": true,
-	"gif":  true,
-	"webp": true,
-	"bmp":  true,
-}
-
-// diffImagePathExt is the extension deciding whether a binary diff previews
-// as an image. A deleted file has no new path, so its old path decides.
-func diffImagePathExt(req diffRequest) string {
-	path := req.File.Path
-	if req.File.Status == 'D' && req.File.OrigPath != "" {
-		path = req.File.OrigPath
-	}
-	slash := strings.LastIndexByte(path, '/')
-	dot := strings.LastIndexByte(path, '.')
-	if dot <= slash || dot == len(path)-1 {
-		return ""
-	}
-	return strings.ToLower(path[dot+1:])
-}
-
-func diffIsImageFile(req diffRequest) bool {
-	return diffImageExtensions[diffImagePathExt(req)]
-}
-
-// oldDiffPath is the path the old side of a file is at: the original path of
-// a rename, the file's own path otherwise.
-func oldDiffPath(f git.FileChange) string {
-	if f.OrigPath != "" {
-		return f.OrigPath
-	}
-	return f.Path
-}
-
-// diffImageSides computes the two blob sides of an image diff from the
-// request, on the UI thread before the background read starts. An empty Rev
-// is a side the file is not on: additions have no old side, deletions no
-// new one, and untracked files nothing in the index.
-func diffImageSides(req diffRequest) (old, new git.BlobSide) {
-	oldPath := oldDiffPath(req.File)
-	noOld := req.File.Status == 'A' || req.File.Status == '?' || req.File.Status == '!'
-	noNew := req.File.Status == 'D'
-	switch req.Kind {
-	case diffCommitFile:
-		if len(req.Commit.Parents) > 0 && !noOld {
-			old = git.BlobSide{Rev: req.Commit.Parents[0], Path: oldPath}
-		}
-		if !noNew {
-			new = git.BlobSide{Rev: req.Commit.Hash, Path: req.File.Path}
-		}
-	case diffRangeFile:
-		if !noOld {
-			old = git.BlobSide{Rev: req.Base, Path: oldPath}
-		}
-		if !noNew {
-			new = git.BlobSide{Rev: req.Commit.Hash, Path: req.File.Path}
-		}
-	case diffWorktreeFile:
-		if !noOld {
-			old = git.BlobSide{Rev: req.Commit.Hash, Path: oldPath}
-		}
-		if !noNew {
-			new = git.BlobSide{Rev: "worktree", Path: req.File.Path}
-		}
-	case diffStaged:
-		if !noOld {
-			old = git.BlobSide{Rev: "HEAD", Path: oldPath}
-		}
-		if !noNew {
-			new = git.BlobSide{Rev: "index", Path: req.File.Path}
-		}
-	case diffUnstaged:
-		if !noOld {
-			old = git.BlobSide{Rev: "index", Path: oldPath}
-		}
-		if !noNew {
-			new = git.BlobSide{Rev: "worktree", Path: req.File.Path}
-		}
-	}
-	return old, new
-}
-
-// binaryDiffToken identifies the binary diff a patch text shows. The blob
-// hashes inside it change exactly when the compared content does, so the
-// whole text is the identity: two patches sharing a byte length but
-// differing in content must not read as unchanged, which the byte count
-// alone cannot tell apart. The panel keeps the token in rawBytes, where the
-// unchanged comparison of a passive refresh already looks.
-func binaryDiffToken(raw string) int {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(raw))
-	return int(h.Sum64())
 }
 
 // readDiffImages reads and decodes the two sides of an image diff in the
@@ -217,7 +118,7 @@ func readDiffImages(repo *git.Repo, oldSide, newSide git.BlobSide) (*diffImages,
 // or decoded pair is already held for the current token and blob sides, and
 // starting a fresh background read otherwise.
 func (d *diffPanel) maybeLoadDiffImages(s *session.Session, scope string) {
-	if !d.binary || !diffIsImageFile(d.req) {
+	if !d.binary || !diffview.IsImageFile(d.req) {
 		if d.images != nil {
 			d.images = nil
 			if s != nil && scope != "" {
@@ -229,7 +130,7 @@ func (d *diffPanel) maybeLoadDiffImages(s *session.Session, scope string) {
 	if s == nil || d.loading || d.err != nil {
 		return
 	}
-	oldSide, newSide := diffImageSides(d.req)
+	oldSide, newSide := diffview.ImageSides(d.req)
 	if d.images != nil && d.images.token == d.rawBytes && d.images.oldSide == oldSide && d.images.newSide == newSide {
 		return
 	}
@@ -247,7 +148,7 @@ func (d *diffPanel) maybeLoadDiffImages(s *session.Session, scope string) {
 func (d *diffPanel) loadDiffImages(s *session.Session, scope string) {
 	gen := d.repoGen
 	token := d.rawBytes
-	oldSide, newSide := diffImageSides(d.req)
+	oldSide, newSide := diffview.ImageSides(d.req)
 	imgs := &diffImages{token: token, oldSide: oldSide, newSide: newSide, loading: true}
 	d.images = imgs
 	started := session.Read(s, scope+"-img", func(repo *git.Repo) (*diffImages, error) {
@@ -289,7 +190,7 @@ func diffImageSideLabel(imgs *diffImages, isOld bool) string {
 // diffImageAccessName is the accessibility name of one side's image: the
 // side's word, its pixel dimensions and the blob's size.
 func diffImageAccessName(word string, side diffImageSide) string {
-	return fmt.Sprintf("%s image, %d × %d, %s", word, side.width, side.height, formatDiffBytes(int(side.size)))
+	return fmt.Sprintf("%s image, %d × %d, %s", word, side.width, side.height, diffview.FormatBytes(int(side.size)))
 }
 
 // imageDiffBody renders the body of a binary diff: the two images side by
@@ -297,25 +198,25 @@ func diffImageAccessName(word string, side diffImageSide) string {
 // placeholders while they load or cannot show, and the plain binary card
 // for every other binary file.
 func (d *diffPanel) imageDiffBody(c *ui.Context, p palette) {
-	if !diffIsImageFile(d.req) {
-		placeholderCard(c, "Binary file", "Diff preview is unavailable for binary files.", d.req.title(), p)
+	if !diffview.IsImageFile(d.req) {
+		placeholderCard(c, "Binary file", "Diff preview is unavailable for binary files.", d.req.Title(), p)
 		return
 	}
 	imgs := d.images
 	switch {
 	case imgs == nil || imgs.loading:
-		placeholderCard(c, "Loading image preview…", d.req.title(), "", p)
+		placeholderCard(c, "Loading image preview…", d.req.Title(), "", p)
 	case imgs.tooLarge:
 		var parts []string
 		if imgs.old.exists {
-			parts = append(parts, "Old: "+formatDiffBytes(int(imgs.old.size)))
+			parts = append(parts, "Old: "+diffview.FormatBytes(int(imgs.old.size)))
 		}
 		if imgs.new.exists {
-			parts = append(parts, "New: "+formatDiffBytes(int(imgs.new.size)))
+			parts = append(parts, "New: "+diffview.FormatBytes(int(imgs.new.size)))
 		}
-		placeholderCard(c, "Image too large to preview", strings.Join(parts, " · "), d.req.title(), p)
+		placeholderCard(c, "Image too large to preview", strings.Join(parts, " · "), d.req.Title(), p)
 	case imgs.decodeErr:
-		placeholderCard(c, "Binary file", "The image could not be decoded.", d.req.title(), p)
+		placeholderCard(c, "Binary file", "The image could not be decoded.", d.req.Title(), p)
 	default:
 		d.imagePairView(c, imgs, p)
 	}
@@ -347,7 +248,7 @@ func (d *diffPanel) imageColumn(c *ui.Context, imgs *diffImages, side diffImageS
 	ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Padding(4).Children(func() {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.text).SingleLine()
-			ui.Text(c, fmt.Sprintf("%d × %d px · %s", side.width, side.height, formatDiffBytes(int(side.size)))).
+			ui.Text(c, fmt.Sprintf("%d × %d px · %s", side.width, side.height, diffview.FormatBytes(int(side.size)))).
 				FontSize(11).TextColor(p.muted).SingleLine()
 		})
 		if side.bitmap != nil {

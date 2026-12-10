@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
@@ -154,7 +155,7 @@ func (a *app) startHistoryCompareLocalLoad(keepExisting bool) {
 			cl.fileList = ui.ListState{}
 			cl.tree.treeFocus = ""
 		}
-		req := worktreeFileDiffRequest(cl.commit, files[sel], rev)
+		req := diffview.WorktreeFileRequest(cl.commit, files[sel], rev)
 		if keepExisting && kept {
 			hv.diff.Refresh(a.session, "history-diff", req)
 		} else {
@@ -283,7 +284,7 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 				nil,
 				func(f git.FileChange) {
 					if cl.commit.Hash != "" {
-						hv.diff.Load(a.session, "history-diff", worktreeFileDiffRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
+						hv.diff.Load(a.session, "history-diff", diffview.WorktreeFileRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
 					}
 				},
 				nil)
@@ -292,7 +293,7 @@ func (a *app) historyCompareLocalFileList(c *ui.Context, p palette) {
 				nil,
 				func(i int, f git.FileChange) {
 					if cl.commit.Hash != "" {
-						hv.diff.Load(a.session, "history-diff", worktreeFileDiffRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
+						hv.diff.Load(a.session, "history-diff", diffview.WorktreeFileRequest(cl.commit, f, strconv.Itoa(cl.refresh)))
 					}
 				},
 				nil)

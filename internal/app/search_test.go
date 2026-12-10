@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
@@ -967,7 +968,7 @@ func TestCommitSearchSwitchRepoResetsState(t *testing.T) {
 		t.Errorf("selection not reset: %q", st.selHash)
 	case len(st.files) != 0:
 		t.Errorf("files not reset: %+v", st.files)
-	case st.diff.req.Kind != diffNone:
+	case st.diff.req.Kind != diffview.KindNone:
 		t.Errorf("diff not reset: %+v", st.diff.req)
 	case st.pendingRevealHash != "":
 		t.Errorf("pending reveal not reset: %q", st.pendingRevealHash)

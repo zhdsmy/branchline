@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/diffview"
 )
 
 // historySelectionImportRepo builds a fast-import chain of n commits in one
@@ -72,7 +74,7 @@ func TestHistorySelectionCacheAmendClearsDetail(t *testing.T) {
 	if len(hv.files) != 0 {
 		t.Fatalf("files not cleared after amend: %+v", hv.files)
 	}
-	if hv.diff.req.Kind != diffNone {
+	if hv.diff.req.Kind != diffview.KindNone {
 		t.Fatalf("diff not cleared after amend: %+v", hv.diff.req)
 	}
 	if !h.ui.HasText("No commit selected") {

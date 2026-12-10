@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/diffview"
 )
 
 // compareTreeFixture is a three-commit chain made for the comparison tree
@@ -228,8 +230,8 @@ func TestHistoryCompareTreeCollapseClickAndDiff(t *testing.T) {
 	if first.Path != "chain/deep/down/alpha.txt" {
 		t.Fatalf("first compare file = %q, want chain/deep/down/alpha.txt", first.Path)
 	}
-	if hv.diff.req.Kind != diffRangeFile {
-		t.Fatalf("diff kind = %v, want diffRangeFile", hv.diff.req.Kind)
+	if hv.diff.req.Kind != diffview.KindRangeFile {
+		t.Fatalf("diff kind = %v, want diffview.KindRangeFile", hv.diff.req.Kind)
 	}
 	if hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
 		t.Fatalf("diff sides = %s…%s, want base c1 target c3", short7(hv.diff.req.Base), short7(hv.diff.req.Commit.Hash))
@@ -301,7 +303,7 @@ func TestHistoryCompareTreeCollapseClickAndDiff(t *testing.T) {
 	if got := hv.diff.req.File.Path; got != "chain/deep/down/gamma.txt" {
 		t.Fatalf("diff path = %q after clicking gamma, want chain/deep/down/gamma.txt", got)
 	}
-	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
+	if hv.diff.req.Kind != diffview.KindRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
 		t.Fatalf("gamma diff request = %+v, want the range diff of c1…c3", hv.diff.req)
 	}
 	assertDiffMatchesRange(t, h, repo, f.c1, f.c3, "chain/deep/down/gamma.txt")
@@ -396,7 +398,7 @@ func TestHistoryCompareTreeToggleKeepsSelectionAndKeys(t *testing.T) {
 	if got := hv.diff.req.File.Path; got != "chain/deep/down/gamma.txt" {
 		t.Fatalf("diff path = %q after the second Down, want chain/deep/down/gamma.txt", got)
 	}
-	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
+	if hv.diff.req.Kind != diffview.KindRangeFile || hv.diff.req.Base != f.c1 || hv.diff.req.Commit.Hash != f.c3 {
 		t.Fatalf("gamma diff request = %+v, want the range diff of c1…c3", hv.diff.req)
 	}
 	assertDiffMatchesRange(t, h, repo, f.c1, f.c3, "chain/deep/down/gamma.txt")
@@ -471,7 +473,7 @@ func TestHistoryCompareTreeSwapRebuildsAndDropsFocus(t *testing.T) {
 	if _, ok := historyFolderShown(h, "Folder chain/deep/down, 2 files"); !ok {
 		t.Fatalf("folder rows missing after the swap; texts=%q", h.ui.Texts())
 	}
-	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.Base != f.c3 || hv.diff.req.Commit.Hash != f.c1 {
+	if hv.diff.req.Kind != diffview.KindRangeFile || hv.diff.req.Base != f.c3 || hv.diff.req.Commit.Hash != f.c1 {
 		t.Fatalf("diff request after swap = %+v, want the inverted range diff of c3…c1", hv.diff.req)
 	}
 	assertDiffMatchesRange(t, h, repo, f.c3, f.c1, hv.compare.files[0].Path)
@@ -559,7 +561,7 @@ func TestHistoryCompareTreeLocalClickDiffAndRefresh(t *testing.T) {
 
 	mustClick(t, h, fileRowLabel("chain/deep/down/alpha.txt"))
 	h.drain()
-	if hv.diff.req.Kind != diffWorktreeFile || hv.diff.req.File.Path != "chain/deep/down/alpha.txt" {
+	if hv.diff.req.Kind != diffview.KindWorktreeFile || hv.diff.req.File.Path != "chain/deep/down/alpha.txt" {
 		t.Fatalf("diff request = %+v, want the worktree diff of chain/deep/down/alpha.txt", hv.diff.req)
 	}
 	assertDiffMatchesWorktree(t, h, repo, f.c3, "chain/deep/down/alpha.txt")
@@ -681,7 +683,7 @@ func TestHistoryCompareTreeLoopbackSSH(t *testing.T) {
 	}
 	mustClick(t, h, fileRowLabel("tree/inner/alpha.txt"))
 	h.drain()
-	if hv.diff.req.Kind != diffRangeFile || hv.diff.req.File.Path != "tree/inner/alpha.txt" {
+	if hv.diff.req.Kind != diffview.KindRangeFile || hv.diff.req.File.Path != "tree/inner/alpha.txt" {
 		t.Fatalf("SSH diff request = %+v, want the range diff of tree/inner/alpha.txt", hv.diff.req)
 	}
 	if hv.diff.err != nil {

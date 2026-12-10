@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/activity"
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -258,7 +259,7 @@ func TestLargeFileCommitWarningOpensDialog(t *testing.T) {
 	if st.files[0].Path != "big one.bin" || st.files[1].Path != "big two.bin" {
 		t.Errorf("the dialog's leading files = %+v, want big one.bin then big two.bin", st.files[:2])
 	}
-	for _, want := range []string{"big one.bin", "big two.bin", formatDiffBytes(5000), formatDiffBytes(6000), "z-17.bin", "and 3 more"} {
+	for _, want := range []string{"big one.bin", "big two.bin", diffview.FormatBytes(5000), diffview.FormatBytes(6000), "z-17.bin", "and 3 more"} {
 		if countAccessNamed(h.ui, want) == 0 {
 			t.Errorf("the dialog does not show %q; texts=%q", want, h.ui.Texts())
 		}

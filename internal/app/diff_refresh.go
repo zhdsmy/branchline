@@ -21,14 +21,14 @@ import (
 //
 // Nothing happens while a normal load is in flight or no diff is loaded.
 func (d *diffPanel) RefreshIfChanged(s *session.Session, scope string) bool {
-	if s == nil || !s.HasRepo() || !d.req.valid() || d.loading {
+	if s == nil || !s.HasRepo() || !d.req.Valid() || d.loading {
 		return false
 	}
 	req := d.req
 	req.IgnoreSpace = s.IgnoreSpace()
 	req.EntireFile = s.DiffEntireFile()
 	req.ContextLines = s.DiffContextLines()
-	key := req.key()
+	key := req.Key()
 	if key != d.loadedKey {
 		return false
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -145,7 +146,7 @@ func TestDiffIgnoreWhitespaceOnlyDiffShowsEmpty(t *testing.T) {
 	h := newDiffPanelHarness(t, repo.StoreRepo(), "iw-empty-diff")
 
 	repo.WriteFile("notes.txt", "first  line\n")
-	h.panel.Load(h.session, h.scope, unstagedDiffRequest(git.FileChange{Path: "notes.txt", Status: 'M'}, "rev-1"))
+	h.panel.Load(h.session, h.scope, diffview.UnstagedRequest(git.FileChange{Path: "notes.txt", Status: 'M'}, "rev-1"))
 	h.drain()
 	if del := diffAccessLines(h.ui, ui.RoleDeletion); !slices.Contains(del, "first line") {
 		t.Fatalf("diff before toggle missing whitespace-only deletion: deletions=%q", del)

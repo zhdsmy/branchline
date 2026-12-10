@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
@@ -558,7 +559,7 @@ func (a *app) historyFileContentPane(c *ui.Context, p palette) {
 		ui.Row(c.Key("history-file-content-header")).Height(30).FillWidth().PaddingX(12).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
 			ui.Text(c, st.selFile).FontSize(12.5).FontWeight(600).TextColor(p.text).SingleLine().TruncateMiddle().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Spacer(c)
-			ui.Text(c, formatDiffBytes(int(entry.Size))).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
+			ui.Text(c, diffview.FormatBytes(int(entry.Size))).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 		switch {
@@ -584,7 +585,7 @@ func (a *app) historyFileContentBody(c *ui.Context, p palette, entry git.TreeEnt
 	st := &a.historyView.filesView
 	switch st.contentKind {
 	case historyview.ContentSubmodule:
-		placeholderCard(c, "Submodule at "+diffShortHash(entry.Hash), st.selFile, "", p)
+		placeholderCard(c, "Submodule at "+diffview.ShortHash(entry.Hash), st.selFile, "", p)
 	case historyview.ContentTooLarge:
 		placeholderCard(c, "This file is too large to show.", st.selFile, "", p)
 	case historyview.ContentSymlink:

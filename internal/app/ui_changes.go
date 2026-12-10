@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/changesview"
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
@@ -293,12 +294,12 @@ func (a *app) selectChange(f git.FileChange, staged bool) {
 	if staged {
 		ff := f
 		ff.Staged = true
-		s.diff.Load(a.session, changesDiffScope, stagedDiffRequest(ff, rev))
+		s.diff.Load(a.session, changesDiffScope, diffview.StagedRequest(ff, rev))
 		return
 	}
 	ff := f
 	ff.Staged = false
-	s.diff.Load(a.session, changesDiffScope, unstagedDiffRequest(ff, rev))
+	s.diff.Load(a.session, changesDiffScope, diffview.UnstagedRequest(ff, rev))
 }
 
 func (a *app) stageChanges(paths []string, all bool) {
@@ -565,10 +566,10 @@ func (a *app) changesPage(c *ui.Context) {
 					rev := changesRevision(s.statusRev)
 					if s.selectedStaged {
 						f.Staged = true
-						s.diff.Load(a.session, changesDiffScope, stagedDiffRequest(f, rev))
+						s.diff.Load(a.session, changesDiffScope, diffview.StagedRequest(f, rev))
 					} else {
 						f.Staged = false
-						s.diff.Load(a.session, changesDiffScope, unstagedDiffRequest(f, rev))
+						s.diff.Load(a.session, changesDiffScope, diffview.UnstagedRequest(f, rev))
 					}
 				}
 			}

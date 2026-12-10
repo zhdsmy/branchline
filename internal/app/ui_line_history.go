@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -191,8 +192,8 @@ func (a *app) loadLineHistoryDiff(cm git.LineHistoryCommit) {
 	if path == "" {
 		path = st.path
 	}
-	st.diff.Load(a.session, fileHistoryDiffScope, diffRequest{
-		Kind:   diffLineHistory,
+	st.diff.Load(a.session, fileHistoryDiffScope, diffview.Request{
+		Kind:   diffview.KindLineHistory,
 		Commit: cm.Commit,
 		File:   git.FileChange{Path: path},
 		Patch:  cm.Patch,

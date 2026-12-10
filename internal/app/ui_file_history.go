@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/ops"
@@ -226,7 +227,7 @@ func (a *app) fileInspectorModeEntered() {
 		if len(st.histCommits) > 0 && st.histSel >= 0 && st.histSel < len(st.histCommits) {
 			cm := st.histCommits[st.histSel]
 			cm.Parents = append([]string(nil), cm.Parents...)
-			st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
+			st.diff.Load(a.session, fileHistoryDiffScope, diffview.CommitFileRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 		} else {
 			st.diff.Clear(a.session, fileHistoryDiffScope)
 		}
@@ -279,7 +280,7 @@ func (a *app) startFileHistoryLogLoad() {
 		// The diff reads the file at the path it carried in the commit —
 		// before a rename not the name it has now — with the old path beside
 		// it when the commit renamed it, so the rename reads as a rename.
-		st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
+		st.diff.Load(a.session, fileHistoryDiffScope, diffview.CommitFileRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 	})
 	if !started {
 		st.histLoading = false
@@ -794,7 +795,7 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 					// The file's path in the chosen commit, which a rename
 					// changes over the list, with the old path beside it when
 					// the commit renamed it so the diff reads the rename.
-					st.diff.Load(a.session, fileHistoryDiffScope, commitFileDiffRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
+					st.diff.Load(a.session, fileHistoryDiffScope, diffview.CommitFileRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 				}
 			})
 		if len(st.histCommits) >= st.histLimit {

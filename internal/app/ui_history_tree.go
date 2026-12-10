@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/changesview"
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/historyview"
 )
@@ -120,7 +121,7 @@ func (a *app) historyFileTree(c *ui.Context, p palette) {
 		},
 		func(f git.FileChange) {
 			if hv.sel != "" {
-				hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(hv.commit, f))
+				hv.diff.Load(a.session, "history-diff", diffview.CommitFileRequest(hv.commit, f))
 			}
 		},
 		historyFileOpenTarget)

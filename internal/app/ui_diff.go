@@ -3,13 +3,12 @@ package app
 import (
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -19,9 +18,6 @@ import (
 // so multi-megabyte generated or lock files show an explicit placeholder instead
 // of blocking the UI thread.
 const defaultMaxDiffBytes = 2 << 20
-
-// diffKind identifies which Git diff source a diffRequest loads.
-type diffKind uint8
 
 // diffNavEditorBindings unbinds the change navigation's keys on the editors
 // of every diff the panels show. In steady frames where the navigation
@@ -36,190 +32,6 @@ type diffKind uint8
 var diffNavEditorBindings = []editor.Binding{
 	{Mods: ui.Cmd, Key: ui.KeyUp, Command: editor.NoCommand},
 	{Mods: ui.Cmd, Key: ui.KeyDown, Command: editor.NoCommand},
-}
-
-const (
-	diffNone diffKind = iota
-	// diffCommitFile compares one file in a commit against its first parent
-	// (or against the empty tree for a root commit).
-	diffCommitFile
-	// diffUnstaged compares one unstaged working-tree file against the index
-	// (or against /dev/null for untracked and ignored files).
-	diffUnstaged
-	// diffStaged compares one staged file in the index against HEAD.
-	diffStaged
-	// diffRangeFile compares one file between two arbitrary commits: Commit
-	// is the newer side of the range (the target of git diff <base> <target>)
-	// and Base the older one.
-	diffRangeFile
-	// diffWorktreeFile compares one file in Commit against the working tree,
-	// as git diff <commit> -- <file>, with untracked files read as new.
-	diffWorktreeFile
-	// diffLineHistory is no comparison at all: the patch text is already
-	// known — git log -L printed it when the line history was read — and the
-	// load only parses Patch without running git.
-	diffLineHistory
-)
-
-// diffRequest describes one file diff to load asynchronously via session.Read.
-// Callers build it on the UI thread with plain value types so background
-// workers never read live UI state.
-type diffRequest struct {
-	Kind   diffKind
-	Commit git.Commit
-	File   git.FileChange
-	// Base is the hash of the older commit of a range comparison, read only
-	// for diffRangeFile: the patch runs git diff <Base> <Commit.Hash>.
-	Base string
-	// Revision optionally disambiguates reloads (for example, a status or
-	// snapshot version) so Load refreshes even when the same file path remains
-	// selected after a working-tree or index mutation.
-	Revision string
-	// IgnoreSpace asks for a diff that ignores whitespace changes, as git
-	// diff -w. Load copies the session's current choice into every request on
-	// the UI thread so the background worker reads no live state.
-	IgnoreSpace bool
-	// EntireFile asks for a diff covering the whole file rather than only the
-	// changes and their context, copied from the session's choice as
-	// IgnoreSpace is.
-	EntireFile bool
-	// ContextLines is how many unchanged lines show around a change, as git
-	// diff -U; it applies where EntireFile does not cover them all. Load
-	// copies it from the session's choice as IgnoreSpace.
-	ContextLines int
-	// Patch is the patch text of a diffLineHistory request: the patch of
-	// the tracked lines one commit of the line history made, read ahead of
-	// time by git log -L. It is part of the request key: the same commit of
-	// the same file patches differently for another range.
-	Patch string
-}
-
-func commitFileDiffRequest(commit git.Commit, file git.FileChange) diffRequest {
-	return diffRequest{
-		Kind:   diffCommitFile,
-		Commit: commit,
-		File:   file,
-	}
-}
-
-func unstagedDiffRequest(file git.FileChange, revision string) diffRequest {
-	file.Staged = false
-	return diffRequest{
-		Kind:     diffUnstaged,
-		File:     file,
-		Revision: revision,
-	}
-}
-
-func stagedDiffRequest(file git.FileChange, revision string) diffRequest {
-	file.Staged = true
-	return diffRequest{
-		Kind:     diffStaged,
-		File:     file,
-		Revision: revision,
-	}
-}
-
-// rangeFileDiffRequest asks for the diff of one file between the commits
-// base and target, as git diff <base> <target> -- <file>. Only the commits'
-// hashes are carried: range diffs never diff against the parents.
-func rangeFileDiffRequest(base, target git.Commit, file git.FileChange) diffRequest {
-	return diffRequest{
-		Kind:   diffRangeFile,
-		Commit: target,
-		Base:   base.Hash,
-		File:   file,
-	}
-}
-
-// worktreeFileDiffRequest asks for the diff of one file between commit and
-// the working tree, as git diff <commit> -- <file>. revision distinguishes
-// the working-tree reads of successive snapshots, so a refresh reloads even
-// when the same file stays selected.
-func worktreeFileDiffRequest(commit git.Commit, file git.FileChange, revision string) diffRequest {
-	return diffRequest{
-		Kind:     diffWorktreeFile,
-		Commit:   commit,
-		File:     file,
-		Revision: revision,
-	}
-}
-
-func (r diffRequest) valid() bool {
-	if r.Kind == diffNone || r.File.Path == "" {
-		return false
-	}
-	switch r.Kind {
-	case diffCommitFile, diffWorktreeFile:
-		if r.Commit.Hash == "" {
-			return false
-		}
-	case diffRangeFile:
-		if r.Commit.Hash == "" || r.Base == "" {
-			return false
-		}
-	case diffLineHistory:
-		// The patch may be empty: git log -L lists a merge commit whose
-		// resolution touched the tracked lines without printing a patch for
-		// it, and the panel then shows its empty state.
-		if r.Commit.Hash == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func (r diffRequest) key() string {
-	parent := ""
-	if len(r.Commit.Parents) > 0 {
-		parent = r.Commit.Parents[0]
-	}
-	return strconv.Itoa(int(r.Kind)) + "\x00" +
-		r.Commit.Hash + "\x00" +
-		parent + "\x00" +
-		r.Base + "\x00" +
-		r.File.Path + "\x00" +
-		r.File.OrigPath + "\x00" +
-		string([]byte{r.File.Status}) + "\x00" +
-		strconv.FormatBool(r.File.Staged) + "\x00" +
-		r.Revision + "\x00" +
-		strconv.FormatBool(r.IgnoreSpace) + "\x00" +
-		strconv.FormatBool(r.EntireFile) + "\x00" +
-		strconv.Itoa(r.ContextLines) + "\x00" +
-		r.Patch
-}
-
-func (r diffRequest) title() string {
-	if r.File.OrigPath != "" && r.File.OrigPath != r.File.Path {
-		return r.File.OrigPath + " → " + r.File.Path
-	}
-	return r.File.Path
-}
-
-func (r diffRequest) badge() string {
-	switch r.Kind {
-	case diffCommitFile, diffLineHistory:
-		return r.Commit.Short()
-	case diffRangeFile:
-		return diffShortHash(r.Base) + "…" + r.Commit.Short()
-	case diffWorktreeFile:
-		return r.Commit.Short() + "…Local"
-	case diffUnstaged:
-		return "Unstaged"
-	case diffStaged:
-		return "Staged"
-	default:
-		return ""
-	}
-}
-
-// diffShortHash shortens a full hash the way git.Commit.Short does, for the
-// base commit a range request carries as a plain string.
-func diffShortHash(h string) string {
-	if len(h) > 7 {
-		return h[:7]
-	}
-	return h
 }
 
 // diffLoadResult is the pure background-worker payload returned through
@@ -241,7 +53,7 @@ type diffPanel struct {
 	maxBytes int
 
 	repoGen   uint64
-	req       diffRequest
+	req       diffview.Request
 	loadedKey string
 	loading   bool
 	err       error
@@ -319,8 +131,8 @@ func (d *diffPanel) SetLayout(l editor.DiffLayout) {
 // generation is a no-op, so callers can synchronize selection safely without
 // triggering loops. When the selection changes, session.Read discards any
 // superseded in-flight result for scope.
-func (d *diffPanel) Load(s *session.Session, scope string, req diffRequest) bool {
-	if s == nil || !s.HasRepo() || !req.valid() {
+func (d *diffPanel) Load(s *session.Session, scope string, req diffview.Request) bool {
+	if s == nil || !s.HasRepo() || !req.Valid() {
 		d.Clear(s, scope)
 		return false
 	}
@@ -328,7 +140,7 @@ func (d *diffPanel) Load(s *session.Session, scope string, req diffRequest) bool
 	req.EntireFile = s.DiffEntireFile()
 	req.ContextLines = s.DiffContextLines()
 	gen := s.Generation()
-	key := req.key()
+	key := req.Key()
 	if d.repoGen == gen && d.loadedKey == key {
 		return false
 	}
@@ -344,8 +156,8 @@ func (d *diffPanel) Load(s *session.Session, scope string, req diffRequest) bool
 // untouched — and a failed read keeps the content on display instead of
 // replacing it with the error, which only user-triggered reads (Load,
 // Reload) surface. The next passive refresh retries either way.
-func (d *diffPanel) Refresh(s *session.Session, scope string, req diffRequest) bool {
-	if s == nil || !s.HasRepo() || !req.valid() {
+func (d *diffPanel) Refresh(s *session.Session, scope string, req diffview.Request) bool {
+	if s == nil || !s.HasRepo() || !req.Valid() {
 		d.Clear(s, scope)
 		return false
 	}
@@ -353,7 +165,7 @@ func (d *diffPanel) Refresh(s *session.Session, scope string, req diffRequest) b
 	req.EntireFile = s.DiffEntireFile()
 	req.ContextLines = s.DiffContextLines()
 	gen := s.Generation()
-	key := req.key()
+	key := req.Key()
 	if d.repoGen == gen && d.loadedKey == key {
 		return false
 	}
@@ -365,14 +177,14 @@ func (d *diffPanel) Refresh(s *session.Session, scope string, req diffRequest) b
 // when the user clicks Retry after a transient error. The session's current
 // diff choices are applied, as in Load.
 func (d *diffPanel) Reload(s *session.Session, scope string) bool {
-	if s == nil || !s.HasRepo() || !d.req.valid() {
+	if s == nil || !s.HasRepo() || !d.req.Valid() {
 		return false
 	}
 	req := d.req
 	req.IgnoreSpace = s.IgnoreSpace()
 	req.EntireFile = s.DiffEntireFile()
 	req.ContextLines = s.DiffContextLines()
-	return d.startLoad(s, scope, req, req.key(), s.Generation(), false)
+	return d.startLoad(s, scope, req, req.Key(), s.Generation(), false)
 }
 
 // Clear resets the displayed diff and invalidates any in-flight request for
@@ -391,7 +203,7 @@ func (d *diffPanel) Clear(s *session.Session, scope string) {
 }
 
 func (d *diffPanel) resetContent() {
-	d.req = diffRequest{}
+	d.req = diffview.Request{}
 	d.loadedKey = ""
 	d.loading = false
 	d.err = nil
@@ -413,7 +225,7 @@ func (d *diffPanel) resetContent() {
 // failure keeps the whole diff, errors being for the user-triggered reads
 // alone. Every other load resets the panel up front and shows whatever the
 // read returns.
-func (d *diffPanel) startLoad(s *session.Session, scope string, req diffRequest, key string, gen uint64, keepExisting bool) bool {
+func (d *diffPanel) startLoad(s *session.Session, scope string, req diffview.Request, key string, gen uint64, keepExisting bool) bool {
 	captured := req
 	captured.Commit.Parents = slices.Clone(req.Commit.Parents)
 	limit := d.limit()
@@ -464,30 +276,30 @@ func (d *diffPanel) startLoad(s *session.Session, scope string, req diffRequest,
 	return started
 }
 
-func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, error) {
+func readDiffPatch(repo *git.Repo, req diffview.Request, limit int) (diffLoadResult, error) {
 	var (
 		raw string
 		err error
 	)
-	opts := git.DiffOptions{IgnoreSpace: req.IgnoreSpace, Context: diffGitContext(req)}
+	opts := git.DiffOptions{IgnoreSpace: req.IgnoreSpace, Context: diffview.GitContext(req)}
 	switch req.Kind {
-	case diffCommitFile:
+	case diffview.KindCommitFile:
 		raw, err = repo.CommitFileDiffOpts(req.Commit, req.File, opts)
-	case diffUnstaged:
+	case diffview.KindUnstaged:
 		f := req.File
 		f.Staged = false
 		raw, err = repo.FileDiffOpts(f, opts)
-	case diffStaged:
+	case diffview.KindStaged:
 		paths := []string{req.File.Path}
 		if req.File.OrigPath != "" && req.File.OrigPath != req.File.Path {
 			paths = append(paths, req.File.OrigPath)
 		}
 		raw, err = repo.StagedDiffOpts(paths, opts)
-	case diffRangeFile:
+	case diffview.KindRangeFile:
 		raw, err = repo.RangeFileDiffOpts(req.Base, req.Commit.Hash, req.File, opts)
-	case diffWorktreeFile:
+	case diffview.KindWorktreeFile:
 		raw, err = repo.WorktreeFileDiffOpts(req.Commit.Hash, req.File, opts)
-	case diffLineHistory:
+	case diffview.KindLineHistory:
 		// The patch was read with the line history: nothing runs here.
 		raw = req.Patch
 	default:
@@ -507,8 +319,8 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 		return diffLoadResult{}, fmt.Errorf("parse diff: %w", err)
 	}
 	if len(files) == 0 {
-		if hasBinaryDiffMarker(raw) {
-			return diffLoadResult{binary: true, rawBytes: binaryDiffToken(raw)}, nil
+		if diffview.HasBinaryMarker(raw) {
+			return diffLoadResult{binary: true, rawBytes: diffview.BinaryToken(raw)}, nil
 		}
 		return diffLoadResult{rawBytes: len(raw)}, nil
 	}
@@ -522,8 +334,8 @@ func readDiffPatch(repo *git.Repo, req diffRequest, limit int) (diffLoadResult, 
 	if len(matches) > 0 {
 		fp = mergePatchSections(matches)
 	}
-	if fp.Binary || hasBinaryDiffMarker(raw) {
-		return diffLoadResult{patch: fp, hasPatch: true, binary: true, rawBytes: binaryDiffToken(raw)}, nil
+	if fp.Binary || diffview.HasBinaryMarker(raw) {
+		return diffLoadResult{patch: fp, hasPatch: true, binary: true, rawBytes: diffview.BinaryToken(raw)}, nil
 	}
 	return diffLoadResult{patch: fp, hasPatch: true, rawBytes: len(raw)}, nil
 }
@@ -554,16 +366,6 @@ func mergePatchSections(sections []editor.FilePatch) editor.FilePatch {
 		merged.Binary = merged.Binary || s.Binary
 	}
 	return merged
-}
-
-func hasBinaryDiffMarker(raw string) bool {
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if strings.HasPrefix(line, "Binary files ") || line == "GIT binary patch" {
-			return true
-		}
-	}
-	return false
 }
 
 // applyDiffDisplayPrefs applies the display preferences to a diff state: the
@@ -602,7 +404,7 @@ func (d *diffPanel) View(c *ui.Context, s *session.Session, scope string, p pale
 	// The session's diff choices are part of the request key, so a change of
 	// one — from the header's own controls or the Settings window — reloads
 	// the active diff on the frame the panel renders in.
-	if s != nil && d.req.valid() && !d.loading &&
+	if s != nil && d.req.Valid() && !d.loading &&
 		(d.req.IgnoreSpace != s.IgnoreSpace() ||
 			d.req.EntireFile != s.DiffEntireFile() ||
 			d.req.ContextLines != s.DiffContextLines()) {
@@ -618,36 +420,6 @@ func (d *diffPanel) View(c *ui.Context, s *session.Session, scope string, p pale
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline)
 		d.body(c, s, scope, p)
 	})
-}
-
-// The diff header's compactness levels, richest first: the change
-// statistics hide before the single row gives way to two, where the toolbar
-// choices move under the title so every control keeps its room. The title
-// shrinks and ellipsizes on its own at every level.
-const (
-	diffHeaderFull = iota
-	diffHeaderNoStats
-	diffHeaderCompact
-)
-
-// diffHeaderLevelFor picks the richest level whose fixed content fits
-// avail DIPs of header content width. controls is the width the controls
-// always take in one row; statsExtra and badgeExtra are the width the
-// statistics and the badge add when they render, each including the row
-// gap they bring. The level depends only on avail and the content, so a
-// width that stays put keeps the same layout frame after frame.
-func diffHeaderLevelFor(avail, controls, statsExtra, badgeExtra float32) int {
-	if avail <= 0 {
-		return diffHeaderFull
-	}
-	const slack = 2
-	if avail >= controls+statsExtra+badgeExtra+slack {
-		return diffHeaderFull
-	}
-	if avail >= controls+badgeExtra+slack {
-		return diffHeaderNoStats
-	}
-	return diffHeaderCompact
 }
 
 // diffHeaderLevel measures the header's fixed content in the fonts it
@@ -692,7 +464,7 @@ func diffHeaderLevel(c *ui.Context, avail float32, badge string, statsShown bool
 	if badge != "" {
 		badgeExtra = measure(badge, 11, 500) + 12 + 8
 	}
-	return diffHeaderLevelFor(avail, controls, statsExtra, badgeExtra)
+	return diffview.HeaderLevelFor(avail, controls, statsExtra, badgeExtra)
 }
 
 func (d *diffPanel) header(c *ui.Context, s *session.Session, scope string, p palette) {
@@ -709,12 +481,12 @@ func (d *diffPanel) header(c *ui.Context, s *session.Session, scope string, p pa
 	if b := box.Bounds(); b.W > 0 {
 		avail = b.W - 24 // PaddingX(12) on both sides
 	}
-	badge := d.req.badge()
+	badge := d.req.Badge()
 	statsShown := d.state != nil && (d.added > 0 || d.deleted > 0)
 	// The toolbar choices edit what a diff shows, so they render only while
 	// a diff is selected: the empty header stays the quiet placeholder the
 	// pages without a selection have always shown.
-	tools := d.req.valid()
+	tools := d.req.Valid()
 	// The change navigation joins the controls once the diff on display is
 	// a textual one with changes: it walks hunks, and there are none to
 	// walk while the diff reads, after it failed, or for an image, a
@@ -727,7 +499,7 @@ func (d *diffPanel) header(c *ui.Context, s *session.Session, scope string, p pa
 	}
 	level := diffHeaderLevel(c, avail, badge, statsShown, d.added, d.deleted, tools, navPos.total)
 
-	if level == diffHeaderCompact && tools {
+	if level == diffview.HeaderCompact && tools {
 		// Two rows: the title, badge and layout choice keep the first, and
 		// the content choices — the change navigation, the toolbar buttons
 		// and -w — move to the second. At the minimum window width one row
@@ -790,7 +562,7 @@ func (d *diffPanel) header(c *ui.Context, s *session.Session, scope string, p pa
 // title, which shrinks and ellipsizes, the change badge, and the change
 // statistics while the level has room for them.
 func (d *diffPanel) headerLeading(c *ui.Context, level int, badge string, statsShown bool, p palette) {
-	title := d.req.title()
+	title := d.req.Title()
 	if title == "" {
 		title = "Diff"
 	}
@@ -814,7 +586,7 @@ func (d *diffPanel) headerLeading(c *ui.Context, level int, badge string, statsS
 			})
 	}
 
-	if statsShown && level == diffHeaderFull {
+	if statsShown && level == diffview.HeaderFull {
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Shrink(0).Children(func() {
 			if d.added > 0 {
 				ui.Text(c, fmt.Sprintf("+%d", d.added)).FontSize(11.5).FontWeight(600).TextColor(c.Theme().Success).SingleLine()
@@ -926,10 +698,10 @@ func (d *diffPanel) layoutBtn(c *ui.Context, label string, target editor.DiffLay
 
 func (d *diffPanel) body(c *ui.Context, s *session.Session, scope string, p palette) {
 	switch {
-	case d.req.Kind == diffNone:
+	case d.req.Kind == diffview.KindNone:
 		placeholderCard(c, "No File Selected", "Select a file to view its diff.", "", p)
 	case d.loading:
-		placeholderCard(c, "Loading diff…", d.req.title(), "", p)
+		placeholderCard(c, "Loading diff…", d.req.Title(), "", p)
 	case d.err != nil:
 		ui.Column(c.Key("diff-error")).Grow(1).FillWidth().Center().Padding(24).Gap(8).Children(func() {
 			ui.Text(c, "Failed to load diff").FontSize(16).FontWeight(600).TextColor(p.danger).TextAlign(ui.Center)
@@ -944,8 +716,8 @@ func (d *diffPanel) body(c *ui.Context, s *session.Session, scope string, p pale
 		placeholderCard(
 			c,
 			"Diff too large to display",
-			fmt.Sprintf("%s exceeds the %s inline diff limit.", formatDiffBytes(d.rawBytes), formatDiffBytes(d.limit())),
-			d.req.title(),
+			fmt.Sprintf("%s exceeds the %s inline diff limit.", diffview.FormatBytes(d.rawBytes), diffview.FormatBytes(d.limit())),
+			d.req.Title(),
 			p,
 		)
 	case d.binary:
@@ -969,7 +741,7 @@ func (d *diffPanel) body(c *ui.Context, s *session.Session, scope string, p pale
 		d.syncLineActions(s, scope, p)
 		editor.DiffView(c.Key("diff-view"), d.state).Grow(1).FillWidth().MinHeight(0)
 	default:
-		placeholderCard(c, "No diff to display", "This file has no textual changes.", d.req.title(), p)
+		placeholderCard(c, "No diff to display", "This file has no textual changes.", d.req.Title(), p)
 	}
 	d.discardDiffLinesModal(c, s, scope, p)
 }
@@ -979,19 +751,8 @@ func (d *diffPanel) emptyPlaceholder(c *ui.Context, p palette) {
 	case d.patch.OldName != "" && d.patch.NewName != "" && d.patch.OldName != d.patch.NewName:
 		placeholderCard(c, "File renamed", d.patch.OldName+" → "+d.patch.NewName, "No content changes.", p)
 	case d.patch.OldMode != "" && d.patch.NewMode != "" && d.patch.OldMode != d.patch.NewMode:
-		placeholderCard(c, "File mode changed", d.patch.OldMode+" → "+d.patch.NewMode, d.req.title(), p)
+		placeholderCard(c, "File mode changed", d.patch.OldMode+" → "+d.patch.NewMode, d.req.Title(), p)
 	default:
-		placeholderCard(c, "No diff to display", "This file has no textual changes.", d.req.title(), p)
-	}
-}
-
-func formatDiffBytes(n int) string {
-	switch {
-	case n >= 1<<20:
-		return fmt.Sprintf("%.1f MB", float64(n)/(1<<20))
-	case n >= 1<<10:
-		return fmt.Sprintf("%.1f KB", float64(n)/(1<<10))
-	default:
-		return fmt.Sprintf("%d B", n)
+		placeholderCard(c, "No diff to display", "This file has no textual changes.", d.req.Title(), p)
 	}
 }

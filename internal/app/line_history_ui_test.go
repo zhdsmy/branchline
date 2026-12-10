@@ -15,6 +15,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -618,8 +619,8 @@ func TestLineHistoryModeSwitchDoesNotReRead(t *testing.T) {
 	}
 	// The diff panel shows the chosen commit's patch again, not the file
 	// history's or nothing.
-	if st.diff.req.Kind != diffLineHistory {
-		t.Fatalf("diff kind after switching back = %d, want diffLineHistory", st.diff.req.Kind)
+	if st.diff.req.Kind != diffview.KindLineHistory {
+		t.Fatalf("diff kind after switching back = %d, want diffview.KindLineHistory", st.diff.req.Kind)
 	}
 	if ins := diffAccessLines(h.ui, ui.RoleInsertion); len(ins) == 0 {
 		t.Fatal("diff panel empty after switching back to Line History")
@@ -1041,8 +1042,8 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 		chooseFileMenuItem(t, h, "Unstaged code.txt", "File History…")
 		h.drain()
 		st := h.app.fileInspectorUI()
-		if st.diff.req.Kind != diffCommitFile {
-			t.Fatalf("setup: File History diff kind = %d, want diffCommitFile", st.diff.req.Kind)
+		if st.diff.req.Kind != diffview.KindCommitFile {
+			t.Fatalf("setup: File History diff kind = %d, want diffview.KindCommitFile", st.diff.req.Kind)
 		}
 		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 7 tweaked") {
 			t.Fatalf("setup: File History diff insertions = %q, want line 7 tweaked", ins)
@@ -1055,15 +1056,15 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 		h.drain()
 		openBlameLinesHarness(t, h, 3, 5)
 		h.drain()
-		if st.diff.req.Kind != diffLineHistory {
-			t.Fatalf("Line History diff kind = %d, want diffLineHistory", st.diff.req.Kind)
+		if st.diff.req.Kind != diffview.KindLineHistory {
+			t.Fatalf("Line History diff kind = %d, want diffview.KindLineHistory", st.diff.req.Kind)
 		}
 		if st.diff.state == nil || st.diff.state.HunkActions {
-			t.Fatalf("diffLineHistory must not enable HunkActions; state=%+v", st.diff.state)
+			t.Fatalf("diffview.KindLineHistory must not enable HunkActions; state=%+v", st.diff.state)
 		}
 		for _, forbidden := range []string{"Stage Hunk", "Stage Lines", "Unstage Hunk", "Unstage Lines", "Discard Hunk", "Discard Lines"} {
 			if h.ui.HasText(forbidden) {
-				t.Fatalf("diffLineHistory showed forbidden action %q; texts=%q", forbidden, h.ui.Texts())
+				t.Fatalf("diffview.KindLineHistory showed forbidden action %q; texts=%q", forbidden, h.ui.Texts())
 			}
 		}
 
@@ -1083,13 +1084,13 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 		}
 
 		// Returning to the already-loaded File History must restore File
-		// History's commit diff instead of leaving diffLineHistory on screen.
+		// History's commit diff instead of leaving diffview.KindLineHistory on screen.
 		if err := h.ui.Click("File History"); err != nil {
 			t.Fatalf("click File History segment: %v", err)
 		}
 		h.drain()
-		if st.diff.req.Kind != diffCommitFile {
-			t.Fatalf("diff kind after returning to File History = %d, want diffCommitFile", st.diff.req.Kind)
+		if st.diff.req.Kind != diffview.KindCommitFile {
+			t.Fatalf("diff kind after returning to File History = %d, want diffview.KindCommitFile", st.diff.req.Kind)
 		}
 		if ins := diffAccessLines(h.ui, ui.RoleInsertion); !containsString(ins, "line 7 tweaked") {
 			t.Fatalf("File History diff insertions after return = %q, want line 7 tweaked", ins)
@@ -1107,8 +1108,8 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 		chooseFileMenuItem(t, h, "Unstaged code.txt", "File History…")
 		h.drain()
 		st := h.app.fileInspectorUI()
-		if st.diff.req.Kind != diffCommitFile {
-			t.Fatalf("setup: File History diff kind = %d, want diffCommitFile", st.diff.req.Kind)
+		if st.diff.req.Kind != diffview.KindCommitFile {
+			t.Fatalf("setup: File History diff kind = %d, want diffview.KindCommitFile", st.diff.req.Kind)
 		}
 		if err := h.ui.Click("Blame"); err != nil {
 			t.Fatalf("click Blame segment: %v", err)
@@ -1117,13 +1118,13 @@ func TestLineHistorySharedDiffSyncAndReadOnly(t *testing.T) {
 		openBlameLinesHarness(t, h, 3, 5)
 		ex.awaitEntered(t)
 		h.ui.Frame()
-		if st.diff.req.Kind != diffNone {
+		if st.diff.req.Kind != diffview.KindNone {
 			t.Fatalf("stale diff remained while Line History was loading: kind=%d", st.diff.req.Kind)
 		}
 		ex.unblock()
 		h.drain()
-		if st.diff.req.Kind != diffLineHistory {
-			t.Fatalf("diff kind after load finished = %d, want diffLineHistory", st.diff.req.Kind)
+		if st.diff.req.Kind != diffview.KindLineHistory {
+			t.Fatalf("diff kind after load finished = %d, want diffview.KindLineHistory", st.diff.req.Kind)
 		}
 	})
 }
