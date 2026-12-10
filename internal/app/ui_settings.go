@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/exttool"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -87,7 +88,7 @@ type settingsState struct {
 	// of the scan in flight, so a late answer a newer scan superseded is
 	// discarded.
 	editorsReady  bool
-	editorApps    []editorApp
+	editorApps    []exttool.Editor
 	editorScanGen int
 
 	// The automatic refresh controls live with the General choices; the
@@ -298,11 +299,11 @@ func (a *app) syncGeneralSettings() {
 	syncSettingsChoice(&s.dateOrder, &s.dateOrderApplied, prefs.DateOrder)
 	syncSettingsChoice(&s.fetchTags, &s.fetchTagsApplied, prefs.FetchTags)
 	syncSettingsChoice(&s.refreshAuto, &s.refreshAutoApplied, !prefs.DisableStatusUpdate)
-	terminalLive, _ := terminalChoice(prefs.Terminal)
+	terminalLive, _ := exttool.TerminalChoice(prefs.Terminal)
 	syncSettingsChoice(&s.terminal, &s.terminalApplied, terminalLive)
 	// The editor sync reads only the cached scan; with none finished yet
 	// the choice resolves to empty, which the hidden control never shows.
-	editorLive := editorChoice(prefs.Editor, s.editorApps).name
+	editorLive := exttool.EditorChoice(prefs.Editor, s.editorApps).Name
 	syncSettingsChoice(&s.editor, &s.editorApplied, editorLive)
 	if s.refreshInterval == s.refreshIntervalApplied {
 		live := refreshIntervalText(prefs)
@@ -497,7 +498,7 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 			ui.Checkbox(c, &s.updateAuto, "Check for updates automatically").Label("Check for updates automatically")
 		}).Error(s.errs["updateAuto"])
 		ui.Field(c, "Terminal", func() {
-			ui.Select(c.Key("terminal"), &s.terminal, terminalOptionValues()).Label("Terminal")
+			ui.Select(c.Key("terminal"), &s.terminal, exttool.TerminalOptionValues()).Label("Terminal")
 		}).Error(s.errs["terminal"])
 		// The Editor pop-up appears once the scan of the visit answered —
 		// until then the page cannot know what it offers — and only when it
@@ -511,7 +512,7 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 				}
 				options := make([]string, len(s.editorApps))
 				for i, ed := range s.editorApps {
-					options[i] = ed.name
+					options[i] = ed.Name
 				}
 				ui.Select(c.Key("editor"), &s.editor, options).Label("Editor")
 			}).Error(s.errs["editor"])

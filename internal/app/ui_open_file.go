@@ -45,7 +45,7 @@ type openFileState struct {
 	// mygo.Shell.PreviewItem.
 	preview func(string) error
 	// openWith runs open -a of one application on a file; nil uses
-	// runTerminalOpen.
+	// exttool.RunOpen.
 	openWith func(appPath, file string) error
 	// pickApp asks the user for the application of Open With…; nil uses
 	// pickOpenWithApp.
@@ -283,7 +283,7 @@ func (a *app) startOpenFile(action openFileAction, repoPath string, produce func
 			}
 			launch := openWith
 			if launch == nil {
-				launch = runTerminalOpen
+				launch = exttool.RunOpen
 			}
 			if err := launch(appPath, file); err != nil {
 				fail(err)

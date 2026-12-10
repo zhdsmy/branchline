@@ -5,7 +5,9 @@
 // read the files itself. The tool runs as one shell command on this Mac and
 // the file paths reach it only through the LOCAL, REMOTE, BASE and MERGED
 // environment variables, so a file name from the repository is never
-// interpreted by the shell.
+// interpreted by the shell. The package also finds the editors installed on
+// this Mac, normalizes the terminal choice, and opens a folder, a file or an
+// SSH login script in the chosen application.
 package exttool
 
 import (

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/exttool"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -65,11 +66,11 @@ func stubEditorScan(t *testing.T, dirs ...string) *editorScanStub {
 	t.Helper()
 	stub := &editorScanStub{dirs: dirs}
 	prev := scanInstalledEditors
-	scanInstalledEditors = func() []editorApp {
+	scanInstalledEditors = func() []exttool.Editor {
 		stub.mu.Lock()
 		defer stub.mu.Unlock()
 		stub.calls++
-		return scanEditorApps(stub.dirs)
+		return exttool.ScanEditors(stub.dirs)
 	}
 	t.Cleanup(func() { scanInstalledEditors = prev })
 	return stub
@@ -132,13 +133,13 @@ func TestOpenInEditorScanFindsOnlyDirectories(t *testing.T) {
 	// Cursor again in the second folder: the first folder's bundle wins.
 	makeAppDir(t, second, "Cursor")
 
-	got := scanEditorApps([]string{first, second})
-	want := []editorApp{
-		{name: "Cursor", path: cursorPath},
-		{name: "Visual Studio Code", path: vscodePath},
+	got := exttool.ScanEditors([]string{first, second})
+	want := []exttool.Editor{
+		{Name: "Cursor", Path: cursorPath},
+		{Name: "Visual Studio Code", Path: vscodePath},
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("scanEditorApps = %+v, want %+v", got, want)
+		t.Fatalf("ScanEditors = %+v, want %+v", got, want)
 	}
 }
 
@@ -399,13 +400,13 @@ func TestOpenInEditorScanOncePerSettingsOpen(t *testing.T) {
 	}
 }
 
-// Adding a candidate to editorCandidates updates the no-editor toast
-// automatically, proving the message is built from editorCandidates rather
+// Adding a candidate to exttool.EditorCandidates updates the no-editor toast
+// automatically, proving the message is built from exttool.EditorCandidates rather
 // than a hardcoded duplicate list.
 func TestOpenInEditorNoneInstalledTracksCandidates(t *testing.T) {
-	prev := editorCandidates
-	editorCandidates = append(append([]string(nil), prev...), "Nova")
-	t.Cleanup(func() { editorCandidates = prev })
+	prev := exttool.EditorCandidates
+	exttool.EditorCandidates = append(append([]string(nil), prev...), "Nova")
+	t.Cleanup(func() { exttool.EditorCandidates = prev })
 
 	empty := t.TempDir()
 	stubEditorScan(t, empty)
@@ -443,8 +444,8 @@ func TestOpenInEditorSettingsLateScanDiscarded(t *testing.T) {
 	h := newTestApp(t)
 	h.queue.PauseWorkers()
 
-	scanInstalledEditors = func() []editorApp {
-		return []editorApp{{name: "Cursor", path: cursorPath}}
+	scanInstalledEditors = func() []exttool.Editor {
+		return []exttool.Editor{{Name: "Cursor", Path: cursorPath}}
 	}
 	tt := openSettingsTester(t, h)
 	w1 := h.queue.WaitWorker(t)
@@ -457,8 +458,8 @@ func TestOpenInEditorSettingsLateScanDiscarded(t *testing.T) {
 	}
 
 	// Reopening Settings starts a second scan whose generation supersedes w1.
-	scanInstalledEditors = func() []editorApp {
-		return []editorApp{{name: "Visual Studio Code", path: vscodePath}}
+	scanInstalledEditors = func() []exttool.Editor {
+		return []exttool.Editor{{Name: "Visual Studio Code", Path: vscodePath}}
 	}
 	h.app.closeSettingsWindow()
 	h.ui.Key(ui.Cmd, ui.KeyComma)
