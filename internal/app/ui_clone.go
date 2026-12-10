@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -549,9 +550,9 @@ func cloneIntoSSH(ctx context.Context, url string, remote store.Repo, name strin
 // does, with credentials redacted either way.
 func explainCloneSSHError(err error) string {
 	if git.ExitCode(err) == 255 ||
-		isSSHAuthFailure(err) ||
-		classifySSHHostKeyFailure(err) != sshHostKeyNone {
-		return explainSSHError(err)
+		repoerr.IsSSHAuthFailure(err) ||
+		repoerr.ClassifySSHHostKey(err) != repoerr.SSHHostKeyNone {
+		return repoerr.ExplainSSH(err)
 	}
 	return git.RedactText(git.ConnectionMessage(err))
 }

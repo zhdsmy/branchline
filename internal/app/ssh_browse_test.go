@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -1299,7 +1300,7 @@ func TestSSHBrowseAddNotRepoSafetyLoopbackSSH(t *testing.T) {
 		closeDialog(t, h)
 	})
 
-	t.Run("isNotRepository classifier matrix", func(t *testing.T) {
+	t.Run("repoerr.IsNotRepository classifier matrix", func(t *testing.T) {
 		cases := []struct {
 			name string
 			err  error
@@ -1316,8 +1317,8 @@ func TestSSHBrowseAddNotRepoSafetyLoopbackSSH(t *testing.T) {
 			{"non git.Error", errors.New("fatal: not a git repository (or any of the parent directories): .git"), false},
 		}
 		for _, tc := range cases {
-			if got := isNotRepository(tc.err); got != tc.want {
-				t.Errorf("%s: isNotRepository = %v, want %v", tc.name, got, tc.want)
+			if got := repoerr.IsNotRepository(tc.err); got != tc.want {
+				t.Errorf("%s: repoerr.IsNotRepository = %v, want %v", tc.name, got, tc.want)
 			}
 		}
 	})

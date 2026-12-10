@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/sshconfig"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -611,7 +612,7 @@ func sshBrowseErrorText(err error) (text string, retry bool) {
 	case errors.Is(err, fs.ErrPermission):
 		return "You don't have permission to open this folder.", false
 	default:
-		return explainSSHError(err), true
+		return repoerr.ExplainSSH(err), true
 	}
 }
 

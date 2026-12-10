@@ -160,7 +160,7 @@ func TestErrorRedactionLoadError(t *testing.T) {
 
 // The missing-repository notice still appears for a deleted directory: the
 // scrubbed error keeps the original *git.Error underneath, so
-// isMissingRepoError classifies it exactly as before.
+// repoerr.IsMissingRepo classifies it exactly as before.
 func TestErrorRedactionMissingRepoPage(t *testing.T) {
 	repo := newGitRepo(t, "redact-missing")
 	repo.CommitFile("a.txt", "one\n", "initial commit")

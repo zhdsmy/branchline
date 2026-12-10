@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 )
 
 // commitActionsUIState is the per-app state of the commit context actions:
@@ -331,7 +332,7 @@ func (a *app) resetHiddenWhy() string {
 	switch {
 	case !a.session.HasRepo():
 		return "no-repo"
-	case !a.session.Loading() && isMissingRepoError(a.session.Meta().Kind, a.session.LoadErr()):
+	case !a.session.Loading() && repoerr.IsMissingRepo(a.session.Meta().Kind, a.session.LoadErr()):
 		return "missing-repo"
 	case a.route.page != pageHistory:
 		return "page"

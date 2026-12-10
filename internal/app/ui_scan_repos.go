@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -309,7 +310,7 @@ func scanReposErrorText(err error, display string, ssh bool) string {
 	case errors.Is(err, fs.ErrPermission):
 		return "Cannot read " + display + ": permission denied."
 	case ssh:
-		return explainSSHError(err)
+		return repoerr.ExplainSSH(err)
 	default:
 		return git.RedactText(err.Error())
 	}
@@ -599,7 +600,7 @@ func (a *app) scanReposAdd(st *scanReposUIState) {
 				idx := items[k].idx
 				reason := git.RedactText(fails[k].Error())
 				if conn.Kind == store.SSH {
-					reason = explainSSHError(fails[k])
+					reason = repoerr.ExplainSSH(fails[k])
 				}
 				lines = append(lines, scanReposRelPath(st.root, st.rows[idx].path)+": "+reason)
 			}
