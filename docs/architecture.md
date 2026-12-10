@@ -8,9 +8,12 @@
 | 应用壳与视图 | `internal/app` | 单窗口布局、路由、调色板、控件与各功能页；只读 UI 状态，不在绘制中执行 Git |
 | 仓库会话 | `internal/app/session.go` | 持有当前仓库 `*git.Repo`（本机或 SSH）、快照、generation 与统一写入口 |
 | 快照编排 | `internal/repository` | 使用捕获的只读选项并发组装 `Snapshot`，不依赖窗口或 UI 状态 |
+| 纯逻辑包 | `internal/hosted`、`internal/deeplink`、`internal/customcmd`、`internal/repoerr`、`internal/issuelink` | 托管仓库网址、深链接解析、自定义命令规则、仓库错误归类、问题链接，不依赖 MyGo，也不碰 `app` |
 | Git 与领域包 | `internal/git`、`internal/store`、`internal/sshtest` 等 | Git 命令与本机/SSH 执行器、持久化、SSH 测试底座等，不依赖 MyGo 界面 |
 
 `internal/app` 内部按模块分文件：`app.go`、`ui_main.go`、`ui_kit.go`、`session.go`、`ui_diff.go` 为共享壳层与协议；`ui_history.go`、`ui_changes.go`、`ui_refs.go`、`ui_repos.go`、`ui_sync.go` 分别承载各核心功能页并各自在文件内扩展其挂载在 `app` 上的页面状态。
+
+不依赖界面、也不碰 `app` 的逻辑放进独立的包，单元测试跟着一起放；`internal/app` 只留界面、仓库会话和把它们接起来的代码。
 
 功能的界面状态用 `featureState` 按类型挂在 `app` 上，不再新建包级的 `map[*app]` 表：条目永不删除会留下整个测试进程的状态，锁也掩盖了访问线程的问题。这些状态与 `app` 的其他字段一样只在 UI 线程读写，worker 不访问；新建功能的状态同样走 `featureState`，不改 `app.go`。
 
