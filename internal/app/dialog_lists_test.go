@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // dialogIRFixture builds the linear chain of total commits on main, commit i
@@ -143,7 +145,7 @@ func irRowsCenter(t *testing.T, h *testHarness) (float32, float32) {
 	t.Helper()
 	st := interactiveRebaseUI(h.app)
 	top := st.rows[len(st.rows)-1]
-	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(top.hash))
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(top.hash))
 	if !ok {
 		t.Fatalf("action choice of the top row missing; texts=%q", lastTexts(h.ui, 30))
 	}
@@ -192,10 +194,10 @@ func TestDialogListRebaseThousandRowsMoveAndSquash(t *testing.T) {
 	// order. Two rapid clicks — the second lands in the frame after the
 	// first, the fastest succession a double-click can come in — move it up
 	// twice, and no pass may draw a commit twice or lose one.
-	if err := h.ui.Click("Move Up " + irShort(hash2)); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hash2)); err != nil {
 		t.Fatalf("first move up: %v\ntexts=%q", err, lastTexts(h.ui, 30))
 	}
-	if err := h.ui.Click("Move Up " + irShort(hash2)); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hash2)); err != nil {
 		t.Fatalf("second move up: %v\ntexts=%q", err, lastTexts(h.ui, 30))
 	}
 	h.ui.Frame()
@@ -205,10 +207,10 @@ func TestDialogListRebaseThousandRowsMoveAndSquash(t *testing.T) {
 	// list builds after its own, the case whose mid-build corruption the
 	// deferred swap exists to prevent.
 	hash7 := dialogIRHash(t, repo, 7)
-	if err := h.ui.Click("Move Down " + irShort(hash7)); err != nil {
+	if err := h.ui.Click("Move Down " + ops.IrShort(hash7)); err != nil {
 		t.Fatalf("first move down: %v\ntexts=%q", err, lastTexts(h.ui, 30))
 	}
-	if err := h.ui.Click("Move Down " + irShort(hash7)); err != nil {
+	if err := h.ui.Click("Move Down " + ops.IrShort(hash7)); err != nil {
 		t.Fatalf("second move down: %v\ntexts=%q", err, lastTexts(h.ui, 30))
 	}
 	h.ui.Frame()
@@ -221,10 +223,10 @@ func TestDialogListRebaseThousandRowsMoveAndSquash(t *testing.T) {
 		t.Fatalf("ir commit 2 at execution position %d after two moves up, want 2", slices.Index(exec, hash2))
 	}
 	if exec[0] != hash3 || exec[1] != hash4 {
-		t.Fatalf("positions 0 and 1 = %s, %s, want ir commit 3, ir commit 4", irShort(exec[0]), irShort(exec[1]))
+		t.Fatalf("positions 0 and 1 = %s, %s, want ir commit 3, ir commit 4", ops.IrShort(exec[0]), ops.IrShort(exec[1]))
 	}
 	if exec[3] != hash7 {
-		t.Fatalf("position 3 = %s after two moves down of ir commit 7, want ir commit 7", irShort(exec[3]))
+		t.Fatalf("position 3 = %s after two moves down of ir commit 7, want ir commit 7", ops.IrShort(exec[3]))
 	}
 	seen := map[string]int{}
 	for _, hash := range exec {
@@ -232,7 +234,7 @@ func TestDialogListRebaseThousandRowsMoveAndSquash(t *testing.T) {
 	}
 	for hash, n := range seen {
 		if n != 1 {
-			t.Fatalf("commit %s in the plan %d times", irShort(hash), n)
+			t.Fatalf("commit %s in the plan %d times", ops.IrShort(hash), n)
 		}
 	}
 	// The rows in view render their commits exactly once each inside the
@@ -500,7 +502,7 @@ func TestDialogListRebaseCloseAndReopenResetsScrollAndOrder(t *testing.T) {
 		t.Fatal("setup: plan list did not scroll away from its top")
 	}
 	hash2 := dialogIRHash(t, repo, 2)
-	if err := h.ui.Click("Move Up " + irShort(hash2)); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hash2)); err != nil {
 		t.Fatalf("move up before cancel: %v", err)
 	}
 	if err := h.ui.Click("Cancel"); err != nil {

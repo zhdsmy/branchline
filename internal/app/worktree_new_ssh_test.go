@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -25,7 +26,7 @@ func openSSHWorktreeDialog(t *testing.T, h *testHarness, rig *menuBarRig) {
 	clickMenuItem(t, rig, menuIDNewWorktree)
 	h.ui.Frame()
 	st := worktreeNewUI(h.app)
-	if !st.open || st.mode != worktreeNewBranch {
+	if !st.open || st.mode != ops.WorktreeNewBranch {
 		t.Fatalf("dialog open=%v mode=%d, want the new-branch mode; texts=%q", st.open, st.mode, h.ui.Texts())
 	}
 }

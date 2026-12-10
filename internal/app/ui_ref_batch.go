@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // refBatchRow is one row of the batch dialogs as it was captured when the
@@ -234,7 +235,7 @@ func batchDeleteRemoteBranches(repo *git.Repo, rows []refBatchRow) error {
 	}
 	var errs []error
 	for _, r := range rows {
-		if err := deleteRemoteBranchWithGuard(repo, r.remote, r.branch, r.hash); err != nil {
+		if err := ops.DeleteRemoteBranchWithGuard(repo, r.remote, r.branch, r.hash); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -31,6 +31,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -42,24 +43,6 @@ const submoduleStateReadLimit = 50
 // fallbackSubmodule is the geometric cube glyph of a submodule used on
 // systems without SF Symbols, stroked like the other fallback icons.
 var fallbackSubmodule = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8L8 1.5z"/><path d="M2 4.8 8 8l6-3.2M8 8v6.5"/></svg>`)
-
-// submoduleUpdateTarget is one submodule an update would move: its path and
-// the state the confirmation dialog showed for it, which the write worker
-// re-verifies before running.
-type submoduleUpdateTarget struct {
-	path  string
-	state git.SubmoduleState
-}
-
-// submoduleUpdatePlan is what one click of Update Submodule or Update
-// Submodules established on the UI thread: the submodules the update covers
-// — all of them when all is set — their states as read just then, and the
-// risky subset the confirmation dialog lists.
-type submoduleUpdatePlan struct {
-	targets []submoduleUpdateTarget
-	all     bool
-	risky   []submoduleUpdateTarget
-}
 
 // submoduleUIState is the per-app state of the Submodules section: the
 // collapsed flag the section header toggles — a view preference surviving
@@ -81,7 +64,7 @@ type submoduleUIState struct {
 	stateRev uint64
 
 	updOpen bool
-	updPlan submoduleUpdatePlan
+	updPlan ops.SubmoduleUpdatePlan
 
 	// deinit is the deinit confirmation's captured answer: the submodule it
 	// asks about, the state read when the dialog opened — which the body
@@ -370,26 +353,26 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 		return
 	}
 	st := submoduleUI(a)
-	session.Read(a.session, "submodule-update-check", func(repo *git.Repo) (submoduleUpdatePlan, error) {
+	session.Read(a.session, "submodule-update-check", func(repo *git.Repo) (ops.SubmoduleUpdatePlan, error) {
 		live, err := repo.Submodules()
 		if err != nil {
-			return submoduleUpdatePlan{}, err
+			return ops.SubmoduleUpdatePlan{}, err
 		}
 		liveSet := make(map[string]bool, len(live))
 		for _, p := range live {
 			liveSet[p] = true
 		}
-		plan := submoduleUpdatePlan{all: all}
+		plan := ops.SubmoduleUpdatePlan{All: all}
 		targetPaths := paths
 		if all {
 			targetPaths = live
 		}
 		if len(targetPaths) == 0 {
-			return submoduleUpdatePlan{}, fmt.Errorf("the repository records no submodules anymore, so nothing was updated; review the repository and open the menu again")
+			return ops.SubmoduleUpdatePlan{}, fmt.Errorf("the repository records no submodules anymore, so nothing was updated; review the repository and open the menu again")
 		}
 		for _, p := range targetPaths {
 			if !liveSet[p] {
-				return submoduleUpdatePlan{}, fmt.Errorf("the submodule %s is no longer recorded in .gitmodules; review the repository and open the menu again", p)
+				return ops.SubmoduleUpdatePlan{}, fmt.Errorf("the submodule %s is no longer recorded in .gitmodules; review the repository and open the menu again", p)
 			}
 		}
 		// SubmoduleStates batches targets by fifty internally: over SSH each
@@ -398,25 +381,25 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 		// same message the single-path loop produced.
 		results, err := repo.SubmoduleStates(targetPaths)
 		if err != nil {
-			return submoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", targetPaths[0], err)
+			return ops.SubmoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", targetPaths[0], err)
 		}
 		for _, res := range results {
 			if res.Err != nil {
-				return submoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", res.State.Path, res.Err)
+				return ops.SubmoduleUpdatePlan{}, fmt.Errorf("cannot read the state of submodule %s, so nothing was updated: %w", res.State.Path, res.Err)
 			}
-			target := submoduleUpdateTarget{path: res.State.Path, state: res.State}
-			plan.targets = append(plan.targets, target)
-			if target.state.Ahead > 0 || target.state.Uncommitted > 0 {
-				plan.risky = append(plan.risky, target)
+			target := ops.SubmoduleUpdateTarget{Path: res.State.Path, State: res.State}
+			plan.Targets = append(plan.Targets, target)
+			if target.State.Ahead > 0 || target.State.Uncommitted > 0 {
+				plan.Risky = append(plan.Risky, target)
 			}
 		}
 		return plan, nil
-	}, func(plan submoduleUpdatePlan, err error) {
+	}, func(plan ops.SubmoduleUpdatePlan, err error) {
 		if err != nil {
 			a.toast = git.RedactText(err.Error())
 			return
 		}
-		if len(plan.risky) > 0 {
+		if len(plan.Risky) > 0 {
 			st.updPlan = plan
 			st.updOpen = true
 			return
@@ -428,17 +411,17 @@ func (a *app) startSubmoduleUpdate(paths []string, all bool) {
 // submoduleRiskText is the line the confirmation dialog shows for one risky
 // submodule: which of its commits are ahead of the recorded one and how
 // many of its files are uncommitted.
-func submoduleRiskText(t submoduleUpdateTarget) string {
+func submoduleRiskText(t ops.SubmoduleUpdateTarget) string {
 	var parts []string
-	if t.state.Ahead == 1 {
+	if t.State.Ahead == 1 {
 		parts = append(parts, "1 commit ahead")
-	} else if t.state.Ahead > 1 {
-		parts = append(parts, fmt.Sprintf("%d commits ahead", t.state.Ahead))
+	} else if t.State.Ahead > 1 {
+		parts = append(parts, fmt.Sprintf("%d commits ahead", t.State.Ahead))
 	}
-	if t.state.Uncommitted == 1 {
+	if t.State.Uncommitted == 1 {
 		parts = append(parts, "1 uncommitted file")
-	} else if t.state.Uncommitted > 1 {
-		parts = append(parts, fmt.Sprintf("%d uncommitted files", t.state.Uncommitted))
+	} else if t.State.Uncommitted > 1 {
+		parts = append(parts, fmt.Sprintf("%d uncommitted files", t.State.Uncommitted))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -474,13 +457,13 @@ func (a *app) submoduleUpdateDialog(c *ui.Context) {
 	}
 	p := a.pal
 	title := "Update Submodule"
-	if st.updPlan.all {
+	if st.updPlan.All {
 		title = "Update Submodules"
 	}
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "submodule-update-modal", &st.updOpen, title, 460, func() {
 		ui.Text(c, "These submodules have commits the update would move away from, or uncommitted files:").FontSize(12.5).TextColor(p.muted).MaxWidth(424)
-		for _, t := range st.updPlan.risky {
-			ui.Text(c, t.path).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(424)
+		for _, t := range st.updPlan.Risky {
+			ui.Text(c, t.Path).Font("monospace").FontSize(12).TextColor(p.text).MaxWidth(424)
 			ui.Text(c, submoduleRiskText(t)).FontSize(12).TextColor(p.muted).MaxWidth(424)
 		}
 		ui.Text(c, "Update moves each of them to the commit this repository records. Commits that are on no branch can then only be found in the reflog.").FontSize(12.5).TextColor(p.muted).MaxWidth(424)
@@ -506,7 +489,7 @@ func (a *app) submoduleUpdateDialog(c *ui.Context) {
 func (a *app) closeSubmoduleUpdateDialog() {
 	st := submoduleUI(a)
 	st.updOpen = false
-	st.updPlan = submoduleUpdatePlan{}
+	st.updPlan = ops.SubmoduleUpdatePlan{}
 }
 
 // submitSubmoduleUpdate captures the plan on the UI thread, closes the
@@ -516,8 +499,8 @@ func (a *app) closeSubmoduleUpdateDialog() {
 // .gitmodules before anything runs — a target no longer recorded is never
 // touched — and, when the user confirmed a dialog, re-reads the states of
 // every target and refuses when one differs from what the dialog showed.
-func (a *app) submitSubmoduleUpdate(plan submoduleUpdatePlan, confirmed bool) {
-	if a.session.Busy() || len(plan.targets) == 0 {
+func (a *app) submitSubmoduleUpdate(plan ops.SubmoduleUpdatePlan, confirmed bool) {
+	if a.session.Busy() || len(plan.Targets) == 0 {
 		return
 	}
 	a.closeSubmoduleUpdateDialog()
@@ -527,70 +510,16 @@ func (a *app) submitSubmoduleUpdate(plan submoduleUpdatePlan, confirmed bool) {
 		return
 	}
 	label := "Update submodules"
-	if !plan.all {
-		label = "Update submodule " + plan.targets[0].path
+	if !plan.All {
+		label = "Update submodule " + plan.Targets[0].Path
 	}
 	st.syncErr = ""
 	st.syncWorkerStarted()
 	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		return updateSubmodulesGuarded(repo, plan, confirmed)
+		return ops.UpdateSubmodulesGuarded(repo, plan, confirmed)
 	}, nil) {
 		st.syncWorkerDone()
 	}
-}
-
-// updateSubmodulesGuarded re-reads the live submodule list before running:
-// the update runs only while every target is still a submodule of the
-// repository. When the user confirmed a dialog, the states of the targets
-// read again as well and must match what the dialog showed exactly — a
-// submodule that moved, gained commits or changed files since the
-// confirmation is never updated by it. Only then does git submodule update
-// run: once for every submodule when the menu item asked for all of them.
-func updateSubmodulesGuarded(repo *git.Repo, plan submoduleUpdatePlan, confirmed bool) error {
-	live, err := repo.Submodules()
-	if err != nil {
-		return fmt.Errorf("cannot update submodules: read .gitmodules: %w", err)
-	}
-	liveSet := make(map[string]bool, len(live))
-	for _, p := range live {
-		liveSet[p] = true
-	}
-	for _, target := range plan.targets {
-		if !liveSet[target.path] {
-			return fmt.Errorf("cannot update submodule %s: it is no longer recorded in .gitmodules, so nothing was updated; review the repository and open the menu again", target.path)
-		}
-	}
-	if plan.all {
-		planned := make(map[string]bool, len(plan.targets))
-		for _, target := range plan.targets {
-			planned[target.path] = true
-		}
-		for _, p := range live {
-			if !planned[p] {
-				return fmt.Errorf("cannot update submodules: %s was added to .gitmodules after the update started, so nothing was updated; review the repository and open the menu again", p)
-			}
-		}
-	}
-	if confirmed {
-		for _, target := range plan.targets {
-			s, err := repo.SubmoduleStateOf(target.path)
-			if err != nil {
-				return fmt.Errorf("cannot update submodule %s: reading its state failed, so nothing was updated; review the repository and open the menu again: %w", target.path, err)
-			}
-			if s != target.state {
-				return fmt.Errorf("cannot update submodule %s: its state changed after the update was confirmed, so nothing was updated; review the submodule and open the menu again", target.path)
-			}
-		}
-	}
-	if plan.all {
-		return repo.SubmoduleUpdatePath("")
-	}
-	for _, target := range plan.targets {
-		if err := repo.SubmoduleUpdatePath(target.path); err != nil {
-			return err
-		}
-	}
-	return nil
 }

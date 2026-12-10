@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -495,7 +496,7 @@ func TestRebaseQuickSquashIntoParent(t *testing.T) {
 		t.Fatalf("squash dialog did not open; texts=%q", h.ui.Texts())
 	}
 	// The parent shows with its short hash.
-	if !hasExactText(h.ui, irShort(parent)+" q one subject") {
+	if !hasExactText(h.ui, ops.IrShort(parent)+" q one subject") {
 		t.Fatalf("parent context line missing; texts=%q", h.ui.Texts())
 	}
 	drainQuickRead(t, h)
@@ -606,7 +607,7 @@ func TestRebaseQuickFixupKeepsParentMessage(t *testing.T) {
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
 	openQuickRebaseItem(t, h, target, "q two subject", "Fixup into Parent…")
-	if !hasExactText(h.ui, "Fixup "+irShort(target)+" into its parent?") {
+	if !hasExactText(h.ui, "Fixup "+ops.IrShort(target)+" into its parent?") {
 		t.Fatalf("fixup confirmation did not open; texts=%q", h.ui.Texts())
 	}
 	assertDialogLayout(t, h, "Cancel", "Fixup")
@@ -650,7 +651,7 @@ func TestRebaseQuickEditStopAndContinue(t *testing.T) {
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
 	openQuickRebaseItem(t, h, hashes[1], "q two", "Edit…")
-	if !hasExactText(h.ui, "Edit "+irShort(hashes[1])+"?") {
+	if !hasExactText(h.ui, "Edit "+ops.IrShort(hashes[1])+"?") {
 		t.Fatalf("edit confirmation did not open; texts=%q", h.ui.Texts())
 	}
 	assertDialogLayout(t, h, "Cancel", "Edit")
@@ -715,7 +716,7 @@ func TestRebaseQuickDropCommits(t *testing.T) {
 
 	// Round 1: drop the middle commit q two.
 	openQuickRebaseItem(t, h, hashes[1], "q two", "Drop…")
-	if !hasExactText(h.ui, "Drop "+irShort(hashes[1])+"?") {
+	if !hasExactText(h.ui, "Drop "+ops.IrShort(hashes[1])+"?") {
 		t.Fatalf("drop confirmation did not open; texts=%q", h.ui.Texts())
 	}
 	assertDialogLayout(t, h, "Cancel", "Drop")
@@ -770,7 +771,7 @@ func TestRebaseQuickDropCommits(t *testing.T) {
 func quickDropDialog(t *testing.T, h *testHarness, hash, subject string) {
 	t.Helper()
 	openQuickRebaseItem(t, h, hash, subject, "Drop…")
-	if !hasExactText(h.ui, "Drop "+irShort(hash)+"?") {
+	if !hasExactText(h.ui, "Drop "+ops.IrShort(hash)+"?") {
 		t.Fatalf("drop confirmation did not open; texts=%q", h.ui.Texts())
 	}
 }

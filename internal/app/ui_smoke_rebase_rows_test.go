@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- plan row author alignment ---
@@ -74,12 +76,12 @@ func TestRebaseInteractiveRowAlignmentAuthorColumn(t *testing.T) {
 	if count := countExactText(h.ui, "Edit Message •"); count != 1 {
 		t.Fatalf("drafted Edit Message buttons = %d, want 1; texts=%q", count, h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[3])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[3])); !ok {
 		t.Fatalf("chain head button missing; texts=%q", h.ui.Texts())
 	}
 	for _, hash := range []string{hashes[0], hashes[4]} {
-		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hash)); ok {
-			t.Fatalf("Edit Message button present on the row of %s, which owns no message", irShort(hash))
+		if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hash)); ok {
+			t.Fatalf("Edit Message button present on the row of %s, which owns no message", ops.IrShort(hash))
 		}
 	}
 
@@ -88,19 +90,19 @@ func TestRebaseInteractiveRowAlignmentAuthorColumn(t *testing.T) {
 	for i, hash := range hashes {
 		xs := irAuthorXsInBand(t, h, irSel(t, h, hash).Bounds.Y)
 		if len(xs) != 1 {
-			t.Fatalf("author texts in the row band of %s = %d, want exactly 1; texts=%q", irShort(hash), len(xs), h.ui.Texts())
+			t.Fatalf("author texts in the row band of %s = %d, want exactly 1; texts=%q", ops.IrShort(hash), len(xs), h.ui.Texts())
 		}
 		if i == 0 {
 			reference = xs[0]
 			continue
 		}
 		if xs[0] != reference {
-			t.Fatalf("author x of %s = %v, want the aligned %v of the first row", irShort(hash), xs[0], reference)
+			t.Fatalf("author x of %s = %v, want the aligned %v of the first row", ops.IrShort(hash), xs[0], reference)
 		}
 	}
 
 	// The button still opens and closes the message editor of its row.
-	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[2])); err != nil {
 		t.Fatalf("click Edit Message of the drafted reword row: %v; texts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
@@ -108,17 +110,17 @@ func TestRebaseInteractiveRowAlignmentAuthorColumn(t *testing.T) {
 	if ms.editingHash != hashes[2] {
 		t.Fatalf("editor target = %q, want the drafted row %q", ms.editingHash, hashes[2])
 	}
-	if !hasExactText(h.ui, "Message for "+irShort(hashes[2])) {
+	if !hasExactText(h.ui, "Message for "+ops.IrShort(hashes[2])) {
 		t.Fatalf("editor title missing; texts=%q", h.ui.Texts())
 	}
-	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[2])); err != nil {
 		t.Fatalf("click Edit Message again to close editor: %v; texts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
 	if ms.editingHash != "" {
 		t.Fatalf("editor target after second Edit Message click = %q, want closed", ms.editingHash)
 	}
-	if hasExactText(h.ui, "Message for "+irShort(hashes[2])) {
+	if hasExactText(h.ui, "Message for "+ops.IrShort(hashes[2])) {
 		t.Fatalf("editor title still shown after second Edit Message click; texts=%q", h.ui.Texts())
 	}
 	if err := h.ui.Click("Cancel"); err != nil {

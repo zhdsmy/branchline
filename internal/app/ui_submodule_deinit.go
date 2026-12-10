@@ -25,6 +25,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -51,38 +52,10 @@ func (a *app) submitSubmoduleInitSync(subPath string, sync bool) {
 	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		return submoduleInitSyncGuarded(repo, subPath, sync)
+		return ops.SubmoduleInitSyncGuarded(repo, subPath, sync)
 	}, nil) {
 		st.syncWorkerDone()
 	}
-}
-
-// submoduleInitSyncGuarded re-reads the live submodule list before running:
-// the write runs only while the path is still a submodule of the
-// repository. Only then does git submodule init — or init plus sync — run.
-func submoduleInitSyncGuarded(repo *git.Repo, subPath string, sync bool) error {
-	live, err := repo.Submodules()
-	if err != nil {
-		return fmt.Errorf("cannot read .gitmodules: %w", err)
-	}
-	recorded := false
-	for _, p := range live {
-		if p == subPath {
-			recorded = true
-			break
-		}
-	}
-	if !recorded {
-		verb := "init"
-		if sync {
-			verb = "sync"
-		}
-		return fmt.Errorf("cannot %s submodule %s: it is no longer recorded in .gitmodules, so nothing ran; review the repository and open the menu again", verb, subPath)
-	}
-	if sync {
-		return repo.SubmoduleSync(subPath)
-	}
-	return repo.SubmoduleInit(subPath)
 }
 
 // startSubmoduleDeinit runs the pre-dialog read of Deinit Submodule…: the
@@ -207,41 +180,8 @@ func (a *app) submitSubmoduleDeinit() {
 	if !a.session.DoThen("Deinit submodule "+path, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		return deinitSubmoduleGuarded(repo, path, state, force)
+		return ops.DeinitSubmoduleGuarded(repo, path, state, force)
 	}, nil) {
 		syncSt.syncWorkerDone()
 	}
-}
-
-// deinitSubmoduleGuarded re-reads the live submodule list and the
-// submodule's state before running: the deinit runs only while the path is
-// still recorded in .gitmodules and the state is exactly what the
-// confirmation dialog showed — a submodule that gained or lost commits or
-// files since the answer was given is never discarded by it. Only then does
-// git submodule deinit run, with force exactly when the user ticked the
-// discard checkbox; without it git's own refusal of a dirty submodule is
-// the answer, and nothing is deleted.
-func deinitSubmoduleGuarded(repo *git.Repo, subPath string, shown git.SubmoduleState, force bool) error {
-	live, err := repo.Submodules()
-	if err != nil {
-		return fmt.Errorf("cannot deinit submodule %s: read .gitmodules: %w", subPath, err)
-	}
-	recorded := false
-	for _, p := range live {
-		if p == subPath {
-			recorded = true
-			break
-		}
-	}
-	if !recorded {
-		return fmt.Errorf("cannot deinit submodule %s: it is no longer recorded in .gitmodules, so nothing ran; review the repository and open the menu again", subPath)
-	}
-	state, err := repo.SubmoduleStateOf(subPath)
-	if err != nil {
-		return fmt.Errorf("cannot deinit submodule %s: reading its state failed, so nothing ran; review the repository and open the menu again: %w", subPath, err)
-	}
-	if state != shown {
-		return fmt.Errorf("cannot deinit submodule %s: its state changed after the dialog was confirmed, so nothing ran; review the submodule and open the menu again", subPath)
-	}
-	return repo.SubmoduleDeinit(subPath, force)
 }

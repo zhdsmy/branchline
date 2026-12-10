@@ -1,14 +1,13 @@
 package app
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/hosted"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // The hosted web entries of the sidebar: View on '<service>' on remote rows
@@ -391,7 +390,7 @@ func (a *app) submitPushPR() {
 	if !a.session.DoThen("Pushing "+branch, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		url, err := pushPRWithGuard(repo, branch, expectHash, remoteName, expectURL)
+		url, err := ops.PushPRWithGuard(repo, branch, expectHash, remoteName, expectURL)
 		if err != nil {
 			return err
 		}
@@ -405,45 +404,4 @@ func (a *app) submitPushPR() {
 	}) {
 		syncSt.syncWorkerDone()
 	}
-}
-
-// pushPRWithGuard is the worker-side verification of Push and Create Pull
-// Request: the branch must still exist at the hash the dialog captured, and
-// the remote must still exist with exactly the verified URL the dialog
-// captured, a URL that still resolves to a pull request page. Any refusal
-// returns before the push runs, so nothing is written and no page opens;
-// the pull request URL is handed back only with a successful push.
-func pushPRWithGuard(repo *git.Repo, branch, expectHash, remote, expectURL string) (string, error) {
-	refs, err := repo.Refs()
-	if err != nil {
-		return "", fmt.Errorf("cannot push and create a pull request: reading the references failed: %w", err)
-	}
-	var found *git.Branch
-	for i := range refs.Branches {
-		if refs.Branches[i].Name == branch {
-			found = &refs.Branches[i]
-			break
-		}
-	}
-	if found == nil {
-		return "", fmt.Errorf("cannot push and create a pull request: the branch %s no longer exists; review the repository and try again", branch)
-	}
-	if found.Hash != expectHash {
-		return "", fmt.Errorf("cannot push and create a pull request: the branch %s moved after the dialog opened; review the repository and try again", branch)
-	}
-	rawurl, err := repo.RemoteURL(remote)
-	if err != nil {
-		return "", fmt.Errorf("cannot push and create a pull request: the remote %s was removed or its URL cannot be read; review the repository and try again", remote)
-	}
-	if rawurl != expectURL {
-		return "", fmt.Errorf("cannot push and create a pull request: the URL of remote %s changed after the dialog opened (was %s); review the repository and try again", remote, git.RedactText(expectURL))
-	}
-	web, ok := hosted.Parse(rawurl)
-	if !ok {
-		return "", fmt.Errorf("cannot push and create a pull request: the URL of remote %s no longer names a hosted repository; review the repository and try again", remote)
-	}
-	if err := repo.Push(remote, branch, true, false, false); err != nil {
-		return "", errors.New(git.RedactText(err.Error()))
-	}
-	return web.PullRequestPage(branch), nil
 }

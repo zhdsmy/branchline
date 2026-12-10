@@ -7,37 +7,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
-// operationIdentity is the cherry-pick, revert, merge, rebase or patch
-// application the user is looking at when they choose Continue, Skip or
-// Abort: its kind, the HEAD it sits on, and the commit it stopped on. The
-// background worker re-reads the repository and refuses to act when any of
-// the three no longer matches, so a recovery never lands on an operation the
-// user did not see. stop records why a rebase paused, empty for the other
-// kinds: it is informational, never part of the match the worker re-verifies.
-type operationIdentity struct {
-	state  string
-	head   string
-	target string
-	stop   string
-}
-
-// valid reports an identity of a real cherry-pick, revert, merge, rebase or
-// stopped mailbox application in progress: the kind must be one of the five
-// and the operation must name the commit or patch it stopped on.
-func (id operationIdentity) valid() bool {
-	switch id.state {
-	case "cherry-pick", "revert", "merge", "rebase", "am":
-	default:
-		return false
-	}
-	return id.target != ""
-}
-
 // captureOperationIdentity snapshots the operation the status is showing.
-func captureOperationIdentity(st git.Status) operationIdentity {
-	return operationIdentity{state: st.State, head: st.Head, target: st.Operation, stop: st.Stopped}
+func captureOperationIdentity(st git.Status) ops.OperationIdentity {
+	return ops.OperationIdentity{State: st.State, Head: st.Head, Target: st.Operation, Stop: st.Stopped}
 }
 
 // commitReplayUIState is the per-app state of the commit replay actions: the
@@ -58,7 +33,7 @@ type commitReplayUIState struct {
 	replayMainline       int
 
 	abortOpen   bool
-	abortTarget operationIdentity
+	abortTarget ops.OperationIdentity
 }
 
 // commitReplayUI returns the app's commit-replay state, creating it on first
@@ -95,7 +70,7 @@ func (st *commitReplayUIState) clearReplayDraft() {
 // so a reopened confirmation captures the operation fresh.
 func (st *commitReplayUIState) clearAbort() {
 	st.abortOpen = false
-	st.abortTarget = operationIdentity{}
+	st.abortTarget = ops.OperationIdentity{}
 }
 
 // commitReplayMenuItems adds the Cherry-pick and Revert items to the commit
@@ -294,88 +269,10 @@ func (a *app) submitReplay() {
 	}
 	a.session.Do(label, func(repo *git.Repo) error {
 		if len(many) > 0 {
-			return replayManyWithGuard(repo, kind, expectedHead, expectedBranch, many, opts)
+			return ops.ReplayManyWithGuard(repo, kind, expectedHead, expectedBranch, many, opts)
 		}
-		return replayWithGuard(repo, kind, expectedHead, expectedBranch, target, opts)
+		return ops.ReplayWithGuard(repo, kind, expectedHead, expectedBranch, target, opts)
 	})
-}
-
-// hasTrackedLocalChanges reports uncommitted changes of tracked files: any
-// staged entry, or an unstaged entry that is neither untracked nor ignored.
-func hasTrackedLocalChanges(st git.Status) bool {
-	if len(st.Staged) > 0 {
-		return true
-	}
-	for _, f := range st.Unstaged {
-		if f.Status != '?' && f.Status != '!' {
-			return true
-		}
-	}
-	return false
-}
-
-// replayPreflight re-validates the repository against what the replay dialog
-// captured, for a single commit and a multi-commit selection alike: the
-// status must still be readable, no merge, rebase, cherry-pick or revert may
-// be in progress, HEAD and the branch must still be exactly where the dialog
-// saw them, and the index and working tree must carry no uncommitted tracked
-// changes. Any check failing returns the error before any commit is probed
-// or replayed — a cherry-pick or revert over local changes would either
-// overwrite them or leave a half-applied state the user never asked for.
-func replayPreflight(repo *git.Repo, kind, expectedHead, expectedBranch string) error {
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot %s: reading the repository state failed: %w", kind, err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot %s: a %s is in progress; finish or abort it first", kind, st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", kind)
-	}
-	if hasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot %s with uncommitted local changes; commit or stash them first", kind)
-	}
-	return nil
-}
-
-// replayTargetExists refuses the replay when the target commit the dialog
-// captured no longer resolves, exactly as the preflight refuses a moved
-// repository: replaying a selection the user never confirmed against would
-// apply commits they never chose.
-func replayTargetExists(repo *git.Repo, kind, targetHash string) error {
-	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
-		return fmt.Errorf("cannot %s: the target commit %s no longer exists: %w", kind, targetHash, err)
-	}
-	return nil
-}
-
-// replayWithGuard re-validates the repository against what the replay dialog
-// captured before it applies a commit: the status must still be readable, no
-// merge, rebase, cherry-pick or revert may be in progress, HEAD and the
-// branch must still be exactly where the dialog saw them, the index and
-// working tree must carry no uncommitted tracked changes, and the target
-// commit must still exist. Only then does the replay run. Any check failing
-// returns the error without touching the working tree, the index or HEAD —
-// a cherry-pick or revert over local changes would either overwrite them or
-// leave a half-applied state the user never asked for.
-func replayWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch, targetHash string, opts git.ReplayOptions) error {
-	if kind != "cherry-pick" && kind != "revert" {
-		return fmt.Errorf("unknown replay kind %q", kind)
-	}
-	if targetHash == "" {
-		return fmt.Errorf("cannot %s: no target commit", kind)
-	}
-	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
-		return err
-	}
-	if err := replayTargetExists(repo, kind, targetHash); err != nil {
-		return err
-	}
-	if kind == "revert" {
-		return repo.RevertWith(targetHash, opts)
-	}
-	return repo.CherryPickWith(targetHash, opts)
 }
 
 // operationBannerColors are the wash and edge of the operation banner: a
@@ -466,7 +363,7 @@ func (a *app) recoverOperation(action string) {
 		return
 	}
 	captured := captureOperationIdentity(a.session.Snapshot().Status)
-	if !captured.valid() {
+	if !captured.Valid() {
 		return
 	}
 	label := "Continuing"
@@ -474,7 +371,7 @@ func (a *app) recoverOperation(action string) {
 		label = "Skipping"
 	}
 	a.session.Do(label, func(repo *git.Repo) error {
-		return recoverOperationWithGuard(repo, action, captured)
+		return ops.RecoverOperationWithGuard(repo, action, captured)
 	})
 }
 
@@ -486,7 +383,7 @@ func (a *app) askAbortOperation() {
 		return
 	}
 	captured := captureOperationIdentity(a.session.Snapshot().Status)
-	if !captured.valid() {
+	if !captured.Valid() {
 		return
 	}
 	st := commitReplayUI(a)
@@ -507,7 +404,7 @@ func (a *app) abortOperationModal(c *ui.Context) {
 	}
 	title := "Abort cherry-pick?"
 	description := "All uncommitted changes from this operation will be discarded."
-	switch st.abortTarget.state {
+	switch st.abortTarget.State {
 	case "revert":
 		title = "Abort revert?"
 	case "merge":
@@ -553,84 +450,10 @@ func (a *app) submitAbortOperation() {
 	}
 	captured := st.abortTarget
 	a.closeAbortModal()
-	if !captured.valid() {
+	if !captured.Valid() {
 		return
 	}
 	a.session.Do("Aborting", func(repo *git.Repo) error {
-		return recoverOperationWithGuard(repo, "abort", captured)
+		return ops.RecoverOperationWithGuard(repo, "abort", captured)
 	})
-}
-
-// recoverOperationWithGuard re-reads the repository before it continues,
-// skips or aborts the captured operation. A failed status read, an operation
-// whose kind, HEAD or target no longer matches what the user saw, or — for
-// Continue — unresolved conflicts each refuse the write before Git runs:
-// aborting or advancing the wrong operation would destroy a conflicted state
-// the user is still working through. A merge can only continue or abort,
-// because git merge has nothing to skip.
-func recoverOperationWithGuard(repo *git.Repo, action string, captured operationIdentity) error {
-	switch action {
-	case "continue", "skip", "abort":
-	default:
-		return fmt.Errorf("unknown recovery action %q", action)
-	}
-	if captured.state == "merge" && action == "skip" {
-		return fmt.Errorf("a merge has nothing to skip")
-	}
-	live, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("%s refused: reading the repository state failed: %w", action, err)
-	}
-	if live.State != captured.state || live.Head != captured.head || live.Operation != captured.target {
-		return fmt.Errorf("%s refused: active operation changed", action)
-	}
-	if action == "continue" && live.Conflicted() {
-		return fmt.Errorf("continue refused: resolve conflicts and stage the files first")
-	}
-	switch action {
-	case "continue":
-		// A rebase interrupted without REBASE_HEAD is in an unknown state:
-		// continuing it automatically could drop or duplicate commits, so the
-		// repair check refuses before Git runs. Aborting it stays safe.
-		if captured.state == "rebase" {
-			if err := repo.RepairInterruptedRebaseTodo(); err != nil {
-				return err
-			}
-		}
-		return repo.Continue(captured.state)
-	case "skip":
-		return repo.Skip(captured.state)
-	}
-	return repo.Abort(captured.state)
-}
-
-// replayManyWithGuard re-validates the repository against what the
-// multi-commit replay dialog captured before it replays the selection, in
-// the same order the single-commit guard checks: the shared preflight of the
-// repository state first, then every target commit — all of them, because a
-// selection missing any one is not the selection the user confirmed, and a
-// partial replay of the ones before it would be a write the user never asked
-// for. Only then does the replay run, in the order the caller captured:
-// oldest first for a cherry-pick, newest first for a revert. Any check
-// failing returns the error without touching the working tree, the index or
-// HEAD.
-func replayManyWithGuard(repo *git.Repo, kind, expectedHead, expectedBranch string, hashes []string, opts git.ReplayOptions) error {
-	if kind != "cherry-pick" && kind != "revert" {
-		return fmt.Errorf("unknown replay kind %q", kind)
-	}
-	if len(hashes) == 0 {
-		return fmt.Errorf("cannot %s: no target commit", kind)
-	}
-	if err := replayPreflight(repo, kind, expectedHead, expectedBranch); err != nil {
-		return err
-	}
-	for _, h := range hashes {
-		if err := replayTargetExists(repo, kind, h); err != nil {
-			return err
-		}
-	}
-	if kind == "revert" {
-		return repo.RevertMany(hashes, opts)
-	}
-	return repo.CherryPickMany(hashes, opts)
 }

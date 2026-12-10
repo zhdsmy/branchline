@@ -1,15 +1,13 @@
 package app
 
 import (
-	"errors"
-	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // remoteBranchPullUIState is the per-app state of the Pull into '<branch>'
@@ -170,7 +168,7 @@ func (a *app) submitRemoteBranchPull() {
 	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		note, err := remoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
+		note, err := ops.RemoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
@@ -186,40 +184,4 @@ func (a *app) submitRemoteBranchPull() {
 	}) {
 		syncSt.syncWorkerDone()
 	}
-}
-
-// remoteBranchPullWithGuard re-validates the repository against what the Pull
-// dialog captured before it pulls anything: no Git operation may be in
-// progress, HEAD and the checked-out branch must still be exactly where the
-// dialog saw them, and the remote must still exist. Any check failing returns
-// the error without touching HEAD, the index, the working tree or any ref.
-// Only then does the pull run, merging or rebasing the remote branch into the
-// current one. Pull errors are redacted before returning so embedded remote
-// URL credentials never reach any error display.
-func remoteBranchPullWithGuard(repo *git.Repo, remote, branch, expectBranch, expectHead string, rebase, stash bool) (string, error) {
-	if remote == "" || branch == "" || expectBranch == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, " \t\r\n\x00") || strings.HasPrefix(branch, "-") || strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, " \t\r\n\x00") {
-		return "", fmt.Errorf("cannot pull: invalid remote branch")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return "", fmt.Errorf("cannot pull %s/%s: reading the repository state failed: %w", remote, branch, err)
-	}
-	if st.State != "" {
-		return "", fmt.Errorf("cannot pull %s/%s: a %s is in progress; finish or abort it first", remote, branch, st.State)
-	}
-	if st.Branch != expectBranch || st.Head != expectHead {
-		return "", fmt.Errorf("cannot pull %s/%s: HEAD or the current branch changed after the dialog opened; review the repository and try again", remote, branch)
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return "", fmt.Errorf("cannot pull %s/%s: reading repository references failed: %w", remote, branch, err)
-	}
-	if !slices.Contains(refs.Remotes, remote) {
-		return "", fmt.Errorf("cannot pull %s/%s: remote %q no longer exists", remote, branch, remote)
-	}
-	note, err := repo.PullNote(git.PullOptions{Remote: remote, Branch: branch, Rebase: rebase, Stash: stash})
-	if err != nil {
-		return "", errors.New(git.RedactText(err.Error()))
-	}
-	return note, nil
 }

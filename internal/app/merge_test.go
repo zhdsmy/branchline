@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -1180,9 +1181,9 @@ func TestMergeGuardRejectsInvalidInputs(t *testing.T) {
 		{"unknown type", st.Head, st.Branch, "feature", "x", git.MergeStyle(42), "unknown merge type"},
 	}
 	for _, tc := range cases {
-		err := mergeWithGuard(r, tc.head, tc.branch, tc.source, tc.expected, tc.style)
+		err := ops.MergeWithGuard(r, tc.head, tc.branch, tc.source, tc.expected, tc.style)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Fatalf("%s: mergeWithGuard error = %v, want it to contain %q", tc.name, err, tc.want)
+			t.Fatalf("%s: ops.MergeWithGuard error = %v, want it to contain %q", tc.name, err, tc.want)
 		}
 	}
 	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != st.Head {

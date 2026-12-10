@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -1044,7 +1045,7 @@ func TestBisectUIBannerOnChangesPage(t *testing.T) {
 	h.ui.Frame()
 	h.drain()
 	st := bisectUI(h.app)
-	if st.endOpen || st.endStarted != "" || st.endTarget != (bisectIdentity{}) {
+	if st.endOpen || st.endStarted != "" || st.endTarget != (ops.BisectIdentity{}) {
 		t.Fatalf("end confirmation draft survived repo switch: %+v", st)
 	}
 	if framedDialogs != 0 || hasExactText(h.ui, "End bisect?") {
@@ -1300,7 +1301,7 @@ func TestBisectUIEndRelaxedGuard(t *testing.T) {
 }
 
 // Choosing a context-menu bisect mark after the bisect already finished in
-// the terminal is refused by markBisectCommitWithGuard without executing
+// the terminal is refused by ops.MarkBisectCommitWithGuard without executing
 // git bisect good/bad.
 func TestBisectUIMenuMarkGuardFinished(t *testing.T) {
 	repo := newGitRepo(t, "bisect-menu-guard-finished")

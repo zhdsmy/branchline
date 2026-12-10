@@ -1,13 +1,12 @@
 package app
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // remoteBranchMenuUIState is the per-app state of the remote branch context
@@ -271,70 +270,8 @@ func (a *app) submitRemoteBranchCheckout() {
 	expectBranch := st.coExpectBranch
 	a.closeRemoteBranchCheckout()
 	a.checkoutOfferingStash("Checkout "+local, local, func(repo *git.Repo, force bool) error {
-		return remoteCheckoutWithGuard(repo, remoteBranch, local, expectOID, expectHead, expectBranch, force)
+		return ops.RemoteCheckoutWithGuard(repo, remoteBranch, local, expectOID, expectHead, expectBranch, force)
 	})
-}
-
-// remoteCheckoutWithGuard re-validates the repository against what the
-// Checkout Remote Branch dialog captured before it creates or switches
-// anything: HEAD and the branch must still be exactly where the dialog saw
-// them, the remote branch must still resolve to the commit the user saw, and
-// a same-named local branch created since — unless it tracks the remote
-// branch itself — refuses the write. Only then does the checkout run: a
-// plain switch when the local branch already tracks the remote branch, or a
-// new tracking branch otherwise. Any check failing returns the error without
-// touching HEAD, the index, the working tree or any ref. The checks run on
-// every attempt, including the retry a blocked checkout offers: force is the
-// retry's choice alone and decides whether git may discard the local changes
-// in the way — without it git itself refuses, nothing forced here.
-func remoteCheckoutWithGuard(repo *git.Repo, remoteBranch, local, expectOID, expectHead, expectBranch string, force bool) error {
-	if remoteBranch == "" || strings.HasPrefix(remoteBranch, "-") || strings.ContainsAny(remoteBranch, "\x00\r\n") {
-		return fmt.Errorf("cannot checkout: invalid remote branch")
-	}
-	if local == "" || strings.HasPrefix(local, "-") || strings.HasSuffix(local, "/") || strings.ContainsAny(local, " \t\r\n\x00") {
-		return fmt.Errorf("cannot checkout: invalid local branch name")
-	}
-	if problem := git.RefNameProblem(local); problem != "" {
-		return fmt.Errorf("cannot checkout: invalid local branch name")
-	}
-	if expectOID == "" {
-		return fmt.Errorf("cannot checkout: missing expected remote branch commit")
-	}
-	fullRef := "refs/remotes/" + remoteBranch
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot checkout: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot checkout: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectHead || st.Branch != expectBranch {
-		return fmt.Errorf("cannot checkout: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	gotOID, err := repo.PathHash(fullRef + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot checkout: the remote branch %s no longer resolves to a commit: %w", remoteBranch, err)
-	}
-	if gotOID != expectOID {
-		return fmt.Errorf("cannot checkout: the remote branch %s changed after the dialog opened; review the repository and try again", remoteBranch)
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return fmt.Errorf("cannot checkout: reading the branches failed: %w", err)
-	}
-	for _, br := range refs.Branches {
-		if br.Name != local {
-			continue
-		}
-		if br.Upstream != remoteBranch {
-			return fmt.Errorf("cannot checkout: a branch named %s already exists and does not track %s", local, remoteBranch)
-		}
-		if force {
-			return repo.CheckoutForce(local)
-		}
-		return repo.Checkout(local)
-	}
-	return repo.CheckoutRemoteAs(remoteBranch, local, force)
 }
 
 // openRemoteBranchDelete opens the Delete Remote Branch confirmation for the
@@ -421,7 +358,7 @@ func (a *app) submitRemoteBranchDelete() {
 	if !a.session.DoThen("Deleting remote branch", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		return deleteRemoteBranchWithGuard(repo, remote, branch, expectOID)
+		return ops.DeleteRemoteBranchWithGuard(repo, remote, branch, expectOID)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
@@ -429,37 +366,4 @@ func (a *app) submitRemoteBranchDelete() {
 	}) {
 		syncSt.syncWorkerDone()
 	}
-}
-
-// deleteRemoteBranchWithGuard re-reads the remote branch's tracking
-// reference before anything is pushed: when it no longer resolves or no
-// longer points at the commit the dialog was opened against, the delete is
-// refused and nothing is sent. When it is unchanged, that same commit is the
-// lease expectation the delete goes out with, so a branch moved on the
-// server after the last fetch is never deleted either — the push fails and
-// the server keeps the branch. Push errors are redacted before returning so
-// embedded remote URL credentials never reach any error display.
-func deleteRemoteBranchWithGuard(repo *git.Repo, remote, branch, expectOID string) error {
-	// The branch name is never an option the push could misread: the
-	// deletion names it only inside the full reference refs/heads/<branch>,
-	// so a name starting with a dash deletes as any other. The remote name
-	// still sits ahead of the refspecs, so a dash-leading one is refused.
-	if remote == "" || branch == "" || strings.HasPrefix(remote, "-") || strings.ContainsAny(remote, " \t\r\n\x00") || strings.HasSuffix(branch, "/") || strings.ContainsAny(branch, " \t\r\n\x00") {
-		return fmt.Errorf("cannot delete the remote branch: invalid branch")
-	}
-	if expectOID == "" {
-		return fmt.Errorf("cannot delete the remote branch: missing expected commit")
-	}
-	fullRef := "refs/remotes/" + remote + "/" + branch
-	gotOID, err := repo.PathHash(fullRef + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot delete the remote branch: its tracking reference %s no longer resolves: %w", remote+"/"+branch, err)
-	}
-	if gotOID != expectOID {
-		return fmt.Errorf("cannot delete the remote branch: %s/%s changed after the dialog opened; review the repository and try again", remote, branch)
-	}
-	if err := repo.DeleteRemoteBranchLease(remote, branch, gotOID); err != nil {
-		return errors.New(git.RedactText(err.Error()))
-	}
-	return nil
 }

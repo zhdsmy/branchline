@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui/editor"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 type failFirstRunExecutor struct {
@@ -235,10 +236,10 @@ func TestChangesStageUnstageSingleAndAllThroughRealUI(t *testing.T) {
 	mustClick(t, h, "Stage tracked.txt")
 	h.drain()
 	st := h.app.session.Snapshot().Status
-	if _, ok := findChange(st.Staged, "tracked.txt"); !ok {
+	if _, ok := ops.FindChange(st.Staged, "tracked.txt"); !ok {
 		t.Fatalf("tracked.txt was not staged: %+v", st)
 	}
-	if _, ok := findChange(st.Unstaged, "untracked.txt"); !ok {
+	if _, ok := ops.FindChange(st.Unstaged, "untracked.txt"); !ok {
 		t.Fatalf("untracked.txt should remain unstaged: %+v", st)
 	}
 	if badge, ok := h.ui.AccessByRole(ui.RoleButton, "Changes"); !ok || !strings.Contains(badge.Name, "Changes") {
@@ -251,7 +252,7 @@ func TestChangesStageUnstageSingleAndAllThroughRealUI(t *testing.T) {
 	mustClick(t, h, "Unstage tracked.txt")
 	h.drain()
 	st = h.app.session.Snapshot().Status
-	if _, ok := findChange(st.Unstaged, "tracked.txt"); !ok {
+	if _, ok := ops.FindChange(st.Unstaged, "tracked.txt"); !ok {
 		t.Fatalf("tracked.txt was not moved back to unstaged: %+v", st)
 	}
 

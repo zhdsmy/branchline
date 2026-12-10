@@ -1,12 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -174,7 +174,7 @@ func irBackupRefPreview(branch, head string) string {
 	if name == "" {
 		name = "HEAD"
 	}
-	return "refs/backup/" + name + "-" + irShort(head)
+	return "refs/backup/" + name + "-" + ops.IrShort(head)
 }
 
 // interactiveRebaseOptions captures the checkbox drafts of the form by value,
@@ -224,61 +224,4 @@ func (a *app) interactiveRebaseOptionsSection(c *ui.Context, p palette) {
 			}
 		}
 	}
-}
-
-// interactiveRebaseWithOptionsGuard re-validates the repository against what
-// the Interactive Rebase form captured before it rewrites the branch: the
-// status must still be readable, no merge, rebase, cherry-pick or revert may
-// be in progress, HEAD and the branch must still be exactly where the form
-// saw them, the index and working tree must carry no uncommitted tracked
-// changes — the backend always autostashes, but this form offers no such
-// choice, so local work is the user's to commit or stash first — a freshly
-// read plan must contain exactly the commits the form captured, and an
-// update-refs write asks the executor's Git itself, live, whether it knows
-// the capability. Only then does the rebase run. Any check failing returns
-// the error without touching the working tree, the index, HEAD or any branch:
-// the form's snapshot of the repository can be stale by the time the write
-// starts, and replaying a plan the user never saw would rewrite commits they
-// never confirmed against. The backup ref is part of that invariant: it is
-// written by the rebase itself, so a refused write creates no ref, moves no
-// branch and leaves no trace — not even the backup the user asked for,
-// because a backup of a rebase that never happened is a lie about what
-// happened.
-func interactiveRebaseWithOptionsGuard(repo *git.Repo, expectedHead, expectedBranch, onto string, plan []git.RebaseTodo, opts git.RebaseOptions) error {
-	if onto == "" || strings.HasPrefix(onto, "-") || strings.ContainsAny(onto, "\x00\r\n") {
-		return fmt.Errorf("cannot rebase: invalid target revision")
-	}
-	if expectedHead == "" || expectedBranch == "" {
-		return fmt.Errorf("cannot rebase: the repository is not on a branch")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot rebase: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot rebase: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot rebase: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if rebaseHasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot rebase with uncommitted local changes; commit or stash them first")
-	}
-	live, err := repo.RebaseRangePlan(onto)
-	if err != nil {
-		return fmt.Errorf("cannot rebase: the plan can no longer be read: %w", err)
-	}
-	if !sameRebaseCommitSet(plan, live) {
-		return fmt.Errorf("cannot rebase: the commits in the rebase range changed after the dialog opened; review the repository and try again")
-	}
-	if opts.UpdateRefs {
-		caps, err := repo.Capabilities()
-		if err != nil {
-			return fmt.Errorf("cannot rebase with --update-refs: the Git version could not be verified: %w", err)
-		}
-		if !caps.RebaseUpdateRefs {
-			return fmt.Errorf("cannot rebase with --update-refs: it requires Git 2.38 or newer")
-		}
-	}
-	return repo.RebaseWithOptions(onto, plan, opts)
 }

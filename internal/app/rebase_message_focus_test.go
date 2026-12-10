@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // Choosing Reword through the row's action choice moves the keyboard focus
@@ -62,7 +64,7 @@ func TestRebaseMessageFocusRewordChoiceFocusesTextArea(t *testing.T) {
 	if row := irRowOf(t, h, hashes[0]); row.action != "Reword" {
 		t.Fatalf("action after Enter = %q, want still Reword", row.action)
 	}
-	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok || sel.Expanded {
+	if sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok || sel.Expanded {
 		t.Fatalf("action choice after Enter = %+v found=%v, want present and closed", sel, ok)
 	}
 	if err := h.ui.Click("Cancel"); err != nil {
@@ -89,7 +91,7 @@ func TestRebaseMessageFocusReopenButtonFocusesTextArea(t *testing.T) {
 	drainIRMessages(t, h)
 
 	// Toggle the editor closed and open again through the row's button.
-	button := "Edit Message " + irShort(hashes[0])
+	button := "Edit Message " + ops.IrShort(hashes[0])
 	if err := h.ui.Click(button); err != nil {
 		t.Fatalf("click %s to close: %v\ntexts=%q", button, err, h.ui.Texts())
 	}
@@ -156,7 +158,7 @@ func TestRebaseMessageFocusSwitchRowsFocusesTextArea(t *testing.T) {
 		t.Fatalf("editor text before the switch = %q, want %q", ms.editText, want)
 	}
 
-	if err := h.ui.Click("Edit Message " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("click Edit Message of the other row: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()

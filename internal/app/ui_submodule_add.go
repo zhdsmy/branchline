@@ -19,13 +19,13 @@ package app
 // path of a URL is one of the server, and the server's git runs the clone.
 
 import (
-	"fmt"
 	"path"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -235,7 +235,7 @@ func (a *app) submitSubmoduleAdd() {
 	if !a.session.DoThen(label, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		return addSubmoduleGuarded(repo, url, folder, recursive)
+		return ops.AddSubmoduleGuarded(repo, url, folder, recursive)
 	}, func(err error) {
 		cur := submoduleAddUI(a)
 		if cur.openSeq != seq {
@@ -251,26 +251,4 @@ func (a *app) submitSubmoduleAdd() {
 		st.submitting = false
 		syncSt.syncWorkerDone()
 	}
-}
-
-// addSubmoduleGuarded re-reads the live submodule list before running: the
-// add runs only while the target folder is still free of .gitmodules. A
-// folder that became a submodule after the dialog's submit is refused
-// without git submodule add ever running; one already on disk or in the
-// index without a .gitmodules entry is git's own error, which the dialog
-// shows. Only then does the add run, with the recursion the checkbox asked
-// for.
-func addSubmoduleGuarded(repo *git.Repo, url, folder string, recursive bool) error {
-	resolved := git.SubmoduleFolder(url, folder)
-	resolvedClean := path.Clean(resolved)
-	live, err := repo.Submodules()
-	if err != nil {
-		return fmt.Errorf("cannot add submodule %s: read .gitmodules: %w", resolved, err)
-	}
-	for _, p := range live {
-		if path.Clean(p) == resolvedClean {
-			return fmt.Errorf("cannot add submodule %s: the folder is already a submodule of this repository, so nothing was added; review the repository and open the menu again", resolved)
-		}
-	}
-	return repo.SubmoduleAddAt(url, folder, recursive)
 }

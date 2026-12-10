@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -1025,7 +1026,7 @@ func TestMultiReplayGuardTargetMissing(t *testing.T) {
 	gone := strings.Repeat("f", len(s1))
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	err := replayManyWithGuard(live, "cherry-pick", tip, "main", []string{s1, gone, s3}, git.ReplayOptions{})
+	err := ops.ReplayManyWithGuard(live, "cherry-pick", tip, "main", []string{s1, gone, s3}, git.ReplayOptions{})
 	if err == nil || !strings.Contains(err.Error(), "the target commit "+gone+" no longer exists") {
 		t.Fatalf("guarded replay with a missing target = %v, want a no-longer-exists refusal", err)
 	}
@@ -1043,7 +1044,7 @@ func TestMultiReplayGuardTargetMissing(t *testing.T) {
 	}
 
 	// Revert answers the same refusal for a missing target.
-	err = replayManyWithGuard(live, "revert", tip, "main", []string{s2, gone}, git.ReplayOptions{})
+	err = ops.ReplayManyWithGuard(live, "revert", tip, "main", []string{s2, gone}, git.ReplayOptions{})
 	if err == nil || !strings.Contains(err.Error(), "the target commit "+gone+" no longer exists") {
 		t.Fatalf("guarded revert with a missing target = %v, want a no-longer-exists refusal", err)
 	}

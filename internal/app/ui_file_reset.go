@@ -2,12 +2,12 @@ package app
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // The two points of a commit a changed file can be reset to: exactly the
@@ -115,36 +115,12 @@ func fileResetPaths(mode int, f git.FileChange) []string {
 // commit, the empty tree read in the write worker.
 func fileResetTarget(mode int, commit git.Commit) (rev string, revIsCommit bool, revDesc string) {
 	if mode == fileResetAt {
-		return commit.Hash, true, shortChangesHash(commit.Hash)
+		return commit.Hash, true, ops.ShortChangesHash(commit.Hash)
 	}
 	if len(commit.Parents) > 0 {
-		return commit.Parents[0], true, shortChangesHash(commit.Parents[0])
+		return commit.Parents[0], true, ops.ShortChangesHash(commit.Parents[0])
 	}
 	return "", false, ""
-}
-
-// fileResetLocalEntries are the local status entries of exactly the paths
-// given, staged entries first in the order the status reports them. A path
-// is matched by its current name and by the original name of a rename, so
-// undoing a rename guards both ends of it. The same function reads the
-// snapshot when the dialog opens and the live status in the write worker,
-// so only a real change of these paths can differ.
-func fileResetLocalEntries(st git.Status, paths []string) []git.FileChange {
-	want := func(path, orig string) bool {
-		return slices.Contains(paths, path) || (orig != "" && slices.Contains(paths, orig))
-	}
-	var out []git.FileChange
-	for _, f := range st.Staged {
-		if want(f.Path, f.OrigPath) {
-			out = append(out, f)
-		}
-	}
-	for _, f := range st.Unstaged {
-		if want(f.Path, f.OrigPath) {
-			out = append(out, f)
-		}
-	}
-	return out
 }
 
 // openFileResetModal opens the confirmation dialog of a file reset. The
@@ -167,7 +143,7 @@ func (a *app) openFileResetModal(mode int, commit git.Commit, f git.FileChange) 
 	st.revIsCommit = revIsCommit
 	st.revDesc = revDesc
 	st.paths = paths
-	st.local = fileResetLocalEntries(a.session.Snapshot().Status, paths)
+	st.local = ops.FileResetLocalEntries(a.session.Snapshot().Status, paths)
 }
 
 func (a *app) closeFileResetModal() {
@@ -190,7 +166,7 @@ func fileResetStateIn(st *fileResetUIState) string {
 	if st.revDesc != "" {
 		return "in " + st.revDesc
 	}
-	return "in the state before " + shortChangesHash(st.commit.Hash)
+	return "in the state before " + ops.ShortChangesHash(st.commit.Hash)
 }
 
 // fileResetBodyLines compose the dialog's result lines from the change the
@@ -305,42 +281,6 @@ func (a *app) submitFileReset() {
 	}
 	a.closeFileResetModal()
 	a.session.Do("Resetting file", func(repo *git.Repo) error {
-		return resetFileWithGuard(repo, rev, revIsCommit, paths, local)
+		return ops.ResetFileWithGuard(repo, rev, revIsCommit, paths, local)
 	})
-}
-
-// resetFileWithGuard re-validates the repository against what the dialog
-// captured before it restores the files: the status must still be readable,
-// the revision must still resolve when it is a commit, and the local entries
-// of exactly the reset paths must be unchanged — nothing the write then
-// discards may have moved since the user confirmed it. Only then does the
-// reset run, reading the empty tree's hash here when the target is the state
-// before a root commit. Any check failing returns the error without touching
-// the working tree or the index.
-func resetFileWithGuard(repo *git.Repo, rev string, revIsCommit bool, paths []string, local []git.FileChange) error {
-	if len(paths) == 0 {
-		return fmt.Errorf("cannot reset file: no paths")
-	}
-	live, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot reset file: reading the repository state failed: %w", err)
-	}
-	if revIsCommit {
-		if rev == "" {
-			return fmt.Errorf("cannot reset file: no target revision")
-		}
-		if _, err := repo.PathHash(rev + "^{commit}"); err != nil {
-			return fmt.Errorf("cannot reset file: the target commit %s no longer exists: %w", shortChangesHash(rev), err)
-		}
-	}
-	if !slices.Equal(fileResetLocalEntries(live, paths), local) {
-		return fmt.Errorf("cannot reset file: the local state of %s changed after the dialog opened; review the repository and try again", paths[0])
-	}
-	if rev == "" {
-		rev, err = repo.EmptyTree()
-		if err != nil {
-			return fmt.Errorf("cannot reset file: reading the empty tree failed: %w", err)
-		}
-	}
-	return repo.ResetFiles(rev, paths...)
 }

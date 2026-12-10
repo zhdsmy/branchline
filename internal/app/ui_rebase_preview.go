@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 const (
@@ -56,7 +58,7 @@ func interactiveRebaseResults(rows []*interactiveRebaseRow, chains []interactive
 		}
 		results = append(results, interactiveRebaseResult{
 			hash:     parent.hash,
-			short:    irShort(parent.hash),
+			short:    ops.IrShort(parent.hash),
 			title:    title,
 			folded:   folded,
 			reworded: parent.action == "Reword",

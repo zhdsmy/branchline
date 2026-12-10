@@ -2,12 +2,12 @@ package app
 
 import (
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -181,47 +181,8 @@ func (a *app) submitTagCheckout() {
 		return
 	}
 	a.checkoutOfferingStash("Checking out tag "+tag, tag, func(repo *git.Repo, force bool) error {
-		return checkoutTagWithGuard(repo, tag, expectedCommit, expectedHead, expectedBranch, force)
+		return ops.CheckoutTagWithGuard(repo, tag, expectedCommit, expectedHead, expectedBranch, force)
 	})
-}
-
-// checkoutTagWithGuard re-validates the repository against what the Checkout
-// Commit confirmation captured before it detaches HEAD:
-//
-//   - the tag must still verify, still exist, and still name the exact commit
-//     the user confirmed — a tag deleted or retargeted since the dialog
-//     opened is a different target and never checked out;
-//   - the status must still be readable, no merge, rebase, cherry-pick or
-//     revert may be in progress, and HEAD and the branch must still be
-//     exactly where the confirmation saw them.
-//
-// Only then does the checkout run — plain, so Git itself refuses when local
-// changes would be overwritten, without touching the working tree, the index
-// or HEAD. The checks run on every attempt, including the retry a blocked
-// checkout offers: force is the retry's choice alone and decides whether git
-// may discard what is in the way.
-func checkoutTagWithGuard(repo *git.Repo, tagName, expectedCommitOID, expectedHead, expectedBranch string, force bool) error {
-	info, err := repo.TagRefInfo(tagName)
-	if err != nil {
-		return fmt.Errorf("cannot check out: verifying tag %s failed: %w", tagName, err)
-	}
-	if info.CommitOID != expectedCommitOID {
-		return fmt.Errorf("cannot check out: tag %s moved to another commit after the dialog opened; review the repository and try again", tagName)
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot check out: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot check out: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot check out: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if force {
-		return repo.CheckoutForce(info.CommitOID)
-	}
-	return repo.Checkout(info.CommitOID)
 }
 
 // openTagDetailsDialog opens the read-only Tag Details panel for the tag and

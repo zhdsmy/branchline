@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -71,7 +72,7 @@ func (a *app) openFetchDialog() {
 	*dlg = fetchDialogState{}
 	dlg.open = true
 	dlg.remotes = slices.Clone(snap.Refs.Remotes)
-	dlg.remote = fetchDialogRemoteDefault(currentBranchOf(snap.Refs), dlg.remotes)
+	dlg.remote = fetchDialogRemoteDefault(ops.CurrentBranchOf(snap.Refs), dlg.remotes)
 	dlg.all = a.store.Sheet(store.FetchAllRemotes, false)
 	dlg.prune = a.store.Sheet(store.FetchPrune, true)
 	dlg.tags = a.store.Sheet(store.FetchAllTags, a.store.Settings().FetchTags)

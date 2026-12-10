@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/zhdsmy/branchline/internal/customcmd"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -406,7 +407,7 @@ func (a *app) menuOpenBranchCreate() {
 	snap := a.session.Snapshot()
 	hash := snap.Status.Head
 	sourceRef, label := "HEAD", "HEAD"
-	if cur := currentBranchOf(snap.Refs); cur != nil && cur.Hash != "" {
+	if cur := ops.CurrentBranchOf(snap.Refs); cur != nil && cur.Hash != "" {
 		sourceRef, label, hash = cur.FullName, cur.Name, cur.Hash
 	}
 	a.openBranchCreateDialog(sourceRef, label, hash)

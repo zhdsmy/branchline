@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // The tests of this file drive the shared-frame migration of the New Tag,
@@ -288,7 +290,7 @@ func TestDialogTagsRebaseIREnterStartsRebase(t *testing.T) {
 
 	// Moving ir two down once makes the execution order two, one, three: a
 	// reordering git's own log reads back unambiguously.
-	if err := h.ui.Click("Move Down " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Move Down " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("move ir two down: %v", err)
 	}
 	h.ui.Frame()

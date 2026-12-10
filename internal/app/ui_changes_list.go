@@ -279,7 +279,7 @@ func appendTreeRows(rows []changesRow, treeRows []changesTreeRow, folderKind, fi
 }
 
 // lookupUnstaged finds path among the unstaged entries, matching Path first
-// and OrigPath second, exactly as findChange does, without a scan.
+// and OrigPath second, exactly as ops.FindChange does, without a scan.
 func (c *changesListCache) lookupUnstaged(path string) (git.FileChange, bool) {
 	if f, ok := c.unstagedByPath[path]; ok {
 		return f, true

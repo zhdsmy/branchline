@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -124,10 +125,10 @@ func (a *app) openQuickRebaseModal(cm git.Commit, action string) {
 		st.parentHash = cm.Parents[0]
 	}
 	if action == "squash-parent" {
-		label := irShort(st.parentHash)
+		label := ops.IrShort(st.parentHash)
 		for _, other := range snap.Commits {
 			if other.Hash == st.parentHash {
-				label = irShort(st.parentHash) + " " + other.Subject
+				label = ops.IrShort(st.parentHash) + " " + other.Subject
 				break
 			}
 		}
@@ -163,7 +164,7 @@ func (a *app) startQuickRebaseMessageRead(st *quickRebaseUIState) {
 				return "", err
 			}
 			if len(parentDetail.Parents) > 1 {
-				return "", fmt.Errorf("the parent commit %s is a merge commit and cannot be squashed into", irShort(parentHash))
+				return "", fmt.Errorf("the parent commit %s is a merge commit and cannot be squashed into", ops.IrShort(parentHash))
 			}
 			parentMessage, err := repo.Message(parentHash)
 			if err != nil {
@@ -369,139 +370,10 @@ func (a *app) submitQuickRebase() {
 	parentHash := st.parentHash
 	message := st.message
 	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
-		return quickRebaseWithGuard(repo, action, expectedHead, expectedBranch, targetHash, parentHash, message)
+		return ops.QuickRebaseWithGuard(repo, action, expectedHead, expectedBranch, targetHash, parentHash, message)
 	}, func(err error) {
 		if err == nil {
 			a.closeQuickRebaseModal()
 		}
 	})
-}
-
-// quickRebaseHasTrackedLocalChanges reports uncommitted changes of tracked
-// files: any staged entry, or an unstaged entry that is neither untracked nor
-// ignored.
-func quickRebaseHasTrackedLocalChanges(st git.Status) bool {
-	if len(st.Staged) > 0 {
-		return true
-	}
-	for _, f := range st.Unstaged {
-		if f.Status != '?' && f.Status != '!' {
-			return true
-		}
-	}
-	return false
-}
-
-// quickRebaseWithGuard re-validates the repository against what the quick
-// rebase dialog captured before it rewrites the branch: the captured values
-// must be complete, the status must still be readable, no merge, rebase,
-// cherry-pick or revert may be in progress, HEAD and the branch must still be
-// exactly where the dialog saw them, and the index and working tree must
-// carry no uncommitted tracked changes — the backend always autostashes, but
-// these actions offer no such choice, so local work is the user's to commit
-// or stash first. Then the target is resolved live: it must not be a merge
-// commit — interactive rebase replays merges as their changes, which is not
-// what a single-commit rewrite means — and, for the fold actions, the parent
-// must still be the target's own first parent and no merge either. The fresh
-// plan read refuses a base that is not an ancestor of HEAD — as when the
-// commit was right-clicked on another forked branch — and a range with a
-// merge inside it, and the captured commits must sit in it adjacent. Only
-// then does the rebase run. Any check failing returns the error without
-// touching the working tree, the index, HEAD or any branch: the dialog's
-// snapshot of the repository can be stale by the time the write starts, and
-// replaying a rewrite the user never confirmed against would destroy commits.
-func quickRebaseWithGuard(repo *git.Repo, action, expectedHead, expectedBranch, targetHash, parentHash, message string) error {
-	switch action {
-	case "reword", "edit", "squash-parent", "fixup-parent", "drop":
-	default:
-		return fmt.Errorf("unknown quick rebase action %q", action)
-	}
-	if expectedHead == "" || expectedBranch == "" {
-		return fmt.Errorf("cannot rebase: the repository is not on a branch")
-	}
-	if targetHash == "" {
-		return fmt.Errorf("cannot rebase: no target commit")
-	}
-	if (action == "reword" || action == "squash-parent") && strings.TrimSpace(message) == "" {
-		return fmt.Errorf("cannot rebase: the commit message is empty")
-	}
-	if (action == "squash-parent" || action == "fixup-parent") && parentHash == "" {
-		return fmt.Errorf("cannot rebase: no parent commit to fold into")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot rebase: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot rebase: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot rebase: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if quickRebaseHasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot rebase with uncommitted local changes; commit or stash them first")
-	}
-	targetDetail, err := repo.Detail(targetHash)
-	if err != nil {
-		return fmt.Errorf("cannot rebase: the target commit %s no longer exists: %w", irShort(targetHash), err)
-	}
-	if len(targetDetail.Parents) > 1 {
-		return fmt.Errorf("cannot rebase: the target commit %s is a merge commit", irShort(targetHash))
-	}
-	var onto string
-	switch action {
-	case "squash-parent", "fixup-parent":
-		parentDetail, err := repo.Detail(parentHash)
-		if err != nil {
-			return fmt.Errorf("cannot rebase: the parent commit %s no longer exists: %w", irShort(parentHash), err)
-		}
-		if len(parentDetail.Parents) > 1 {
-			return fmt.Errorf("cannot rebase: the parent commit %s is a merge commit", irShort(parentHash))
-		}
-		if len(targetDetail.Parents) == 0 || targetDetail.Parents[0] != parentHash {
-			return fmt.Errorf("cannot rebase: the target commit's parent changed after the dialog opened; review the repository and try again")
-		}
-		onto = "--root"
-		if len(parentDetail.Parents) > 0 {
-			onto = parentDetail.Parents[0]
-		}
-	default:
-		onto = "--root"
-		if len(targetDetail.Parents) > 0 {
-			onto = targetDetail.Parents[0]
-		}
-	}
-	live, err := repo.RebaseRangePlan(onto)
-	if err != nil {
-		return fmt.Errorf("cannot rebase: the commit can no longer be rewritten: %w", err)
-	}
-	targetIndex := slices.IndexFunc(live, func(step git.RebaseTodo) bool { return step.Hash == targetHash })
-	if targetIndex < 0 {
-		return fmt.Errorf("cannot rebase: the target commit %s is no longer on the current branch", irShort(targetHash))
-	}
-	if action == "squash-parent" || action == "fixup-parent" {
-		if targetIndex == 0 || live[targetIndex-1].Hash != parentHash {
-			return fmt.Errorf("cannot rebase: the parent commit %s is no longer immediately before the target", irShort(parentHash))
-		}
-	}
-	plan := make([]git.RebaseTodo, len(live))
-	copy(plan, live)
-	switch action {
-	case "reword":
-		plan[targetIndex].Action = "pick"
-		plan[targetIndex].PreparedMessage = message
-	case "edit":
-		plan[targetIndex].Action = "edit"
-	case "squash-parent":
-		plan[targetIndex].Action = "fixup"
-		plan[targetIndex].Subject = ""
-		plan[targetIndex].PreparedMessage = message
-	case "fixup-parent":
-		plan[targetIndex].Action = "fixup"
-		plan[targetIndex].Subject = ""
-		plan[targetIndex].PreparedMessage = ""
-	case "drop":
-		plan[targetIndex].Action = "drop"
-	}
-	return repo.RebaseWithOptions(onto, plan, git.RebaseOptions{})
 }

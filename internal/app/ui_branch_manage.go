@@ -1,12 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // branchManageUIState is the per-app state of the branch management items
@@ -207,62 +207,6 @@ func (a *app) submitRenameBranch() {
 	expectedHash := st.renExpectedHash
 	a.closeRenameBranchDialog()
 	a.session.Do("Renaming branch "+old, func(repo *git.Repo) error {
-		return renameBranchWithGuard(repo, old, expectedHash, name)
+		return ops.RenameBranchWithGuard(repo, old, expectedHash, name)
 	})
-}
-
-// renameBranchWithGuard re-validates the repository against what the Rename
-// Branch dialog captured before it renames: the new name must still be a
-// valid branch name, the old branch must still exist and point at exactly the
-// commit the dialog saw, and the new name must still be free. Only then does
-// the rename run. Any check failing returns the error without touching a
-// single ref — a rename on top of a moved or replaced branch would transplant
-// its commits onto a name the user never chose.
-func renameBranchWithGuard(repo *git.Repo, old, expectedHash, name string) error {
-	if old == "" {
-		return fmt.Errorf("cannot rename: no branch")
-	}
-	if name == "" {
-		return fmt.Errorf("cannot rename %s: no new name", old)
-	}
-	if problem := validateBranchName(name); problem != "" {
-		return fmt.Errorf("cannot rename %s: %s", old, problem)
-	}
-	gotHash, err := repo.PathHash("refs/heads/" + old)
-	if err != nil {
-		return fmt.Errorf("cannot rename %s: the branch no longer exists: %w", old, err)
-	}
-	if gotHash != expectedHash {
-		return fmt.Errorf("cannot rename %s: the branch moved after the dialog opened; review the repository and try again", old)
-	}
-	if _, err := repo.PathHash("refs/heads/" + name); err == nil {
-		return fmt.Errorf("cannot rename %s: a branch named %s already exists", old, name)
-	}
-	return repo.RenameBranch(old, name)
-}
-
-// validateBranchName is the worker-side form of the branch name rules of the
-// New Branch dialog: the characters Git forbids in a ref plus the spellings
-// the command line would misread — a leading dash parsed as options,
-// whitespace splitting into several arguments, a trailing slash meaning a
-// directory, never a ref. Empty is not a problem here: the dialogs and the
-// guard answer for it themselves.
-func validateBranchName(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	if strings.HasPrefix(name, "-") {
-		return "name cannot begin with '-'"
-	}
-	if strings.ContainsAny(name, " \t\r\n") {
-		return "name cannot contain whitespace"
-	}
-	if strings.HasSuffix(name, "/") {
-		return "name cannot end with '/'"
-	}
-	if p := git.RefNameProblem(name); p != "" {
-		return p
-	}
-	return ""
 }

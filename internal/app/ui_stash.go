@@ -1,42 +1,17 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // fallbackStash is the original geometric archive box used on systems
 // without SF Symbols, stroked like the other fallback icons.
 var fallbackStash = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3.4 5.4l1-2.4h7.2l1 2.4"/><rect x="3" y="5.4" width="10" height="7.6" rx="1.4"/><path d="M6.5 8.2h3"/></svg>`)
-
-// Reasons a stash cannot be saved, shared by the dialog's live explanation
-// and the write worker's last-moment verification so the user hears one
-// wording for one cause.
-const (
-	stashErrUnborn    = "Cannot stash before the first commit."
-	stashErrNoChanges = "No local changes to stash."
-	stashErrNoTracked = "No tracked local changes to stash."
-)
-
-// stashTarget is the identity of one stash entry captured on the UI thread
-// when a dialog opens or a direct action starts: its reflog name at that
-// moment, its commit and message, the selection occurrence inside its
-// (hash, message) group, and the size of that group. A write worker
-// re-verifies the group size against the live reflog before touching
-// anything, so an entry added, moved or removed while the dialog waited is
-// never mistaken for the target and a different entry shifted into the
-// target's old reflog position is never applied or deleted in its place.
-type stashTarget struct {
-	name       string
-	hash       string
-	message    string
-	selection  git.StashSelection
-	groupCount int
-}
 
 // stashUIState is the per-app stash sidebar state kept outside the shared
 // app struct: the collapsed section flag, the selected row key, and the
@@ -55,15 +30,15 @@ type stashUIState struct {
 	saveList      ui.ListState
 
 	applyOpen   bool
-	applyTarget stashTarget
+	applyTarget ops.StashTarget
 	applyIndex  bool
 	applyPop    bool
 
 	dropOpen   bool
-	dropTarget stashTarget
+	dropTarget ops.StashTarget
 
 	renOpen    bool
-	renTarget  stashTarget
+	renTarget  ops.StashTarget
 	renMessage string
 	renSelAll  bool
 
@@ -75,7 +50,7 @@ type stashUIState struct {
 // it when it opened: the identity the deletion is verified against and
 // whether the row is checked.
 type stashDropBatchRow struct {
-	target  stashTarget
+	target  ops.StashTarget
 	checked bool
 }
 
@@ -103,20 +78,6 @@ func stashRowKey(s git.Stash) string {
 	return s.Name + "\x00" + s.Hash
 }
 
-// stashGroupCount counts the entries sharing hash and the whitespace-trimmed
-// message, the identity group a selection is verified against.
-func stashGroupCount(stashes []git.Stash, hash, message string) int {
-	hash = strings.TrimSpace(hash)
-	message = strings.TrimSpace(message)
-	count := 0
-	for _, s := range stashes {
-		if s.Hash == hash && strings.TrimSpace(s.Message) == message {
-			count++
-		}
-	}
-	return count
-}
-
 // stashSelectionFor computes the selection of target inside the newest-first
 // list: Occurrence counts same-group entries above it, and the second return
 // value is the total size of its (hash, message) group.
@@ -137,86 +98,15 @@ func stashSelectionFor(stashes []git.Stash, target git.Stash) (git.StashSelectio
 
 // captureStashTarget freezes the identity of s against the stash list of the
 // loaded snapshot on the UI thread.
-func captureStashTarget(stashes []git.Stash, s git.Stash) stashTarget {
+func captureStashTarget(stashes []git.Stash, s git.Stash) ops.StashTarget {
 	selection, groupCount := stashSelectionFor(stashes, s)
-	return stashTarget{
-		name:       s.Name,
-		hash:       s.Hash,
-		message:    s.Message,
-		selection:  selection,
-		groupCount: groupCount,
+	return ops.StashTarget{
+		Name:       s.Name,
+		Hash:       s.Hash,
+		Message:    s.Message,
+		Selection:  selection,
+		GroupCount: groupCount,
 	}
-}
-
-// guardStashSelection is the shared last-moment verification of every stash
-// write: the live reflog must be readable, and the target's (hash, message)
-// group must still hold exactly as many entries as when the user chose the
-// operation. A group that grew or shrank means the reflog moved since the
-// capture, and positional resolution could hit the wrong entry.
-func guardStashSelection(repo *git.Repo, sel git.StashSelection, expectedGroupCount int) error {
-	live, err := repo.Stashes()
-	if err != nil {
-		return fmt.Errorf("read stash list before operation: %w", err)
-	}
-	if got := stashGroupCount(live, sel.Hash, sel.Message); got != expectedGroupCount {
-		return fmt.Errorf("stash list changed before operation (matching entries: was %d, now %d)", expectedGroupCount, got)
-	}
-	return nil
-}
-
-// stashDropWithGuard deletes exactly the captured entry and nothing when the
-// verification fails: no read failure, shift or disappearance deletes any
-// stash.
-func stashDropWithGuard(repo *git.Repo, sel git.StashSelection, expectedGroupCount int) error {
-	if err := guardStashSelection(repo, sel, expectedGroupCount); err != nil {
-		return err
-	}
-	return repo.StashDropEntry(sel)
-}
-
-// stashApplyWithGuard applies or pops exactly the captured entry after the
-// same verification.
-func stashApplyWithGuard(repo *git.Repo, sel git.StashSelection, expectedGroupCount int, opts git.StashApplyOptions) error {
-	if err := guardStashSelection(repo, sel, expectedGroupCount); err != nil {
-		return err
-	}
-	return repo.StashApplyEntryWith(sel, opts)
-}
-
-// stashSaveWithGuard re-reads the live working tree before pushing because
-// the dialog's snapshot answer can be stale by the time the write runs, and
-// git stash push exits successfully without creating anything when there is
-// nothing to save: a silent empty success must become an error instead.
-func stashSaveWithGuard(repo *git.Repo, message string, includeUntracked bool) error {
-	live, err := repo.Status()
-	if err != nil {
-		return err
-	}
-	if live.Head == "" {
-		return fmt.Errorf("%s", stashErrUnborn)
-	}
-	if includeUntracked {
-		if len(live.Staged)+len(live.Unstaged) == 0 {
-			return fmt.Errorf("%s", stashErrNoChanges)
-		}
-	} else if !stashHasTrackedChanges(live) {
-		return fmt.Errorf("%s", stashErrNoTracked)
-	}
-	return repo.StashPushWith(git.StashOptions{Message: message, Untracked: includeUntracked})
-}
-
-// stashHasTrackedChanges reports whether the status holds any change to a
-// tracked file, staged or not. Untracked and ignored entries do not count.
-func stashHasTrackedChanges(st git.Status) bool {
-	if len(st.Staged) > 0 {
-		return true
-	}
-	for _, f := range st.Unstaged {
-		if f.Status != '?' && f.Status != '!' {
-			return true
-		}
-	}
-	return false
 }
 
 // stashSaveProblem explains why the working tree cannot be stashed right
@@ -224,16 +114,16 @@ func stashHasTrackedChanges(st git.Status) bool {
 // worker re-checks the live repository before pushing.
 func stashSaveProblem(st git.Status, includeUntracked bool) string {
 	if st.Head == "" {
-		return stashErrUnborn
+		return ops.StashErrUnborn
 	}
 	if includeUntracked {
 		if len(st.Staged)+len(st.Unstaged) == 0 {
-			return stashErrNoChanges
+			return ops.StashErrNoChanges
 		}
 		return ""
 	}
-	if !stashHasTrackedChanges(st) {
-		return stashErrNoTracked
+	if !ops.StashHasTrackedChanges(st) {
+		return ops.StashErrNoTracked
 	}
 	return ""
 }
@@ -317,7 +207,7 @@ func (a *app) quickStash() {
 		return
 	}
 	a.session.Do("Quick Stash", func(r *git.Repo) error {
-		return stashSaveWithGuard(r, "", true)
+		return ops.StashSaveWithGuard(r, "", true)
 	})
 }
 
@@ -448,7 +338,7 @@ func (a *app) openDropStashDialog(s git.Stash) {
 func (a *app) popStash(s git.Stash) {
 	target := captureStashTarget(a.session.Snapshot().Stashes, s)
 	a.session.Do("Pop "+s.Name, func(r *git.Repo) error {
-		return stashApplyWithGuard(r, target.selection, target.groupCount, git.StashApplyOptions{Pop: true, Index: true})
+		return ops.StashApplyWithGuard(r, target.Selection, target.GroupCount, git.StashApplyOptions{Pop: true, Index: true})
 	})
 }
 
@@ -612,24 +502,24 @@ func (a *app) submitSaveStash() {
 		paths := stashSaveSubmitPaths(files, st.saveChecked)
 		a.closeSaveStashDialog()
 		a.session.Do("Save Stash", func(r *git.Repo) error {
-			return stashSaveSelectedWithGuard(r, message, paths, untracked)
+			return ops.StashSaveSelectedWithGuard(r, message, paths, untracked)
 		})
 		return
 	}
 	a.closeSaveStashDialog()
 	a.session.Do("Save Stash", func(r *git.Repo) error {
-		return stashSaveWithGuard(r, message, untracked)
+		return ops.StashSaveWithGuard(r, message, untracked)
 	})
 }
 
 // stashTargetTitle is the one-line identity of a dialog's target: its reflog
 // name and short commit hash.
-func stashTargetTitle(t stashTarget) string {
-	hash := strings.TrimSpace(t.hash)
+func stashTargetTitle(t ops.StashTarget) string {
+	hash := strings.TrimSpace(t.Hash)
 	if len(hash) > 12 {
 		hash = hash[:12]
 	}
-	return t.name + "  " + hash
+	return t.Name + "  " + hash
 }
 
 // applyStashDialog is the modal applying one stash entry, with the index
@@ -645,7 +535,7 @@ func (a *app) applyStashDialog(c *ui.Context) {
 	tgt := st.applyTarget
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "stash-apply-modal", &st.applyOpen, "Apply Stash", 440, func() {
 		ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
-		if message := strings.TrimSpace(tgt.message); message != "" {
+		if message := strings.TrimSpace(tgt.Message); message != "" {
 			ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
 		}
 		ui.Checkbox(c.Key("stash-apply-index"), &st.applyIndex, "Restore staged changes (--index)")
@@ -678,7 +568,7 @@ func (a *app) applyStashDialog(c *ui.Context) {
 func (a *app) closeApplyStashDialog() {
 	st := a.stashUI()
 	st.applyOpen = false
-	st.applyTarget = stashTarget{}
+	st.applyTarget = ops.StashTarget{}
 	st.applyIndex = true
 	st.applyPop = false
 }
@@ -691,12 +581,12 @@ func (a *app) submitApplyStash() {
 	pop := st.applyPop
 	index := st.applyIndex
 	a.closeApplyStashDialog()
-	label := "Apply " + target.name
+	label := "Apply " + target.Name
 	if pop {
-		label = "Pop " + target.name
+		label = "Pop " + target.Name
 	}
 	a.session.Do(label, func(r *git.Repo) error {
-		return stashApplyWithGuard(r, target.selection, target.groupCount, git.StashApplyOptions{Pop: pop, Index: index})
+		return ops.StashApplyWithGuard(r, target.Selection, target.GroupCount, git.StashApplyOptions{Pop: pop, Index: index})
 	})
 }
 
@@ -713,7 +603,7 @@ func (a *app) dropStashDialog(c *ui.Context) {
 	tgt := st.dropTarget
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "stash-drop-modal", &st.dropOpen, "Drop Stash", 440, func() {
 		ui.Text(c, stashTargetTitle(tgt)).Font("monospace").FontSize(12).TextColor(p.text)
-		if message := strings.TrimSpace(tgt.message); message != "" {
+		if message := strings.TrimSpace(tgt.Message); message != "" {
 			ui.Text(c, message).FontSize(12).TextColor(p.muted).MaxWidth(410)
 		}
 		ui.Text(c, "Dropping permanently deletes this stash. This cannot be undone.").FontSize(12).TextColor(p.danger)
@@ -743,7 +633,7 @@ func (a *app) dropStashDialog(c *ui.Context) {
 func (a *app) closeDropStashDialog() {
 	st := a.stashUI()
 	st.dropOpen = false
-	st.dropTarget = stashTarget{}
+	st.dropTarget = ops.StashTarget{}
 }
 
 // submitDropStash captures the dialog target on the UI thread, closes the
@@ -756,7 +646,7 @@ func (a *app) submitDropStash() {
 	st := a.stashUI()
 	target := st.dropTarget
 	a.closeDropStashDialog()
-	a.session.Do("Drop "+target.name, func(r *git.Repo) error {
-		return stashDropWithGuard(r, target.selection, target.groupCount)
+	a.session.Do("Drop "+target.Name, func(r *git.Repo) error {
+		return ops.StashDropWithGuard(r, target.Selection, target.GroupCount)
 	})
 }

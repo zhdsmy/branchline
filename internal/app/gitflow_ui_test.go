@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -1696,13 +1697,13 @@ func TestGitFlowFinishGuardMissingBranchOrTagDoesNotHalfFinish(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = flowFinishGuarded(logged, git.FlowFinishOptions{
+		err = ops.FlowFinishGuarded(logged, git.FlowFinishOptions{
 			Kind: "release", Branch: "release/1.2.0", Main: "main", Develop: "develop",
 			Tag: "v1.2.0", BackMerge: true, Delete: true,
-		}, cfg, mainBefore, "main", []flowBranchExpectation{
-			{name: "release/1.2.0", oid: relTip},
-			{name: "main", oid: mainBefore},
-			{name: "develop", oid: ""},
+		}, cfg, mainBefore, "main", []ops.FlowBranchExpectation{
+			{Name: "release/1.2.0", Oid: relTip},
+			{Name: "main", Oid: mainBefore},
+			{Name: "develop", Oid: ""},
 		}, nil)
 		if err == nil || !strings.Contains(err.Error(), "develop") || !strings.Contains(err.Error(), "does not exist") {
 			t.Fatalf("worker guard error = %v, want readable refusal naming absent develop", err)

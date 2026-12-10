@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- drag helpers ---
@@ -47,9 +49,9 @@ func irSubjectRectInRow(t *testing.T, h *testHarness, selY float32, subject stri
 // row's draggable face rather than one of its controls.
 func irSubjectPoint(t *testing.T, h *testHarness, hash, subject string) (x, y float32) {
 	t.Helper()
-	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hash))
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hash))
 	if !ok {
-		t.Fatalf("action choice of %s missing; texts=%q", irShort(hash), h.ui.Texts())
+		t.Fatalf("action choice of %s missing; texts=%q", ops.IrShort(hash), h.ui.Texts())
 	}
 	r := irSubjectRectInRow(t, h, sel.Bounds.Y, subject)
 	return r.X + r.W/2, r.Y + r.H/2
@@ -59,9 +61,9 @@ func irSubjectPoint(t *testing.T, h *testHarness, hash, subject string) (x, y fl
 // of hash, the handle every drag target measurement shares.
 func irSel(t *testing.T, h *testHarness, hash string) ui.AccessInfo {
 	t.Helper()
-	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hash))
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hash))
 	if !ok {
-		t.Fatalf("action choice of %s missing; texts=%q", irShort(hash), h.ui.Texts())
+		t.Fatalf("action choice of %s missing; texts=%q", ops.IrShort(hash), h.ui.Texts())
 	}
 	return sel
 }
@@ -165,7 +167,7 @@ func TestRebaseInteractiveDragReorderReplaysFormOrder(t *testing.T) {
 	topY := irRowY(t, h, hashes[0])
 	for _, other := range []string{hashes[1], hashes[2], hashes[3]} {
 		if y := irRowY(t, h, other); y <= topY {
-			t.Fatalf("row of %s at y=%v not below the dragged-to-top row at y=%v", irShort(other), y, topY)
+			t.Fatalf("row of %s at y=%v not below the dragged-to-top row at y=%v", ops.IrShort(other), y, topY)
 		}
 	}
 
@@ -206,7 +208,7 @@ func TestRebaseInteractiveDragReorderReplaysFormOrder(t *testing.T) {
 func shortAll(hashes []string) []string {
 	out := make([]string, 0, len(hashes))
 	for _, hash := range hashes {
-		out = append(out, irShort(hash))
+		out = append(out, ops.IrShort(hash))
 	}
 	return out
 }
@@ -328,7 +330,7 @@ func TestRebaseInteractiveRowControlsWorkWithReorder(t *testing.T) {
 	openIRDialog(t, h, onto, "base commit")
 	drainIRPlan(t, h)
 
-	if err := h.ui.Click("Move Up " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("click Move Up: %v", err)
 	}
 	h.ui.Frame()

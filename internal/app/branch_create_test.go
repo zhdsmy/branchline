@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // branchCreateFixture builds a repository with main checked out at its tip
@@ -740,7 +742,7 @@ func TestBranchInteractiveRebaseFromChangesPage(t *testing.T) {
 	if !h.ui.HasText(short7(featureTip) + " feature") {
 		t.Fatalf("onto label missing; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("plan rows missing; texts=%q", h.ui.Texts())
 	}
 
@@ -837,7 +839,7 @@ func TestBranchInteractiveRebaseDivergedBranchRefused(t *testing.T) {
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
 		t.Fatalf("Rebase with a diverged base = %+v found=%v, want present and disabled", btn, ok)
 	}
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(featureTip)); ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(featureTip)); ok {
 		t.Fatal("plan rows rendered for a diverged base")
 	}
 
@@ -934,7 +936,7 @@ func TestBranchInteractiveRebaseDropLoopbackSSH(t *testing.T) {
 	if !h.ui.HasText(short7(featureTip) + " feature") {
 		t.Fatalf("SSH onto label missing; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("SSH plan rows missing; texts=%q", h.ui.Texts())
 	}
 

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -128,148 +129,10 @@ func changesRevision(rev uint64) string {
 	return "status-" + strconv.FormatUint(rev, 10)
 }
 
-func findChange(files []git.FileChange, path string) (git.FileChange, bool) {
-	for _, f := range files {
-		if f.Path == path {
-			return f, true
-		}
-	}
-	for _, f := range files {
-		if f.OrigPath != "" && f.OrigPath == path {
-			return f, true
-		}
-	}
-	return git.FileChange{}, false
-}
-
 func cloneFileChanges(files []git.FileChange) []git.FileChange {
 	out := make([]git.FileChange, len(files))
 	copy(out, files)
 	return out
-}
-
-func discardValidationError(want, got git.FileChange) error {
-	switch {
-	case got.Status != want.Status:
-		return fmt.Errorf("discard validation failed for %s: status changed from %q to %q", want.Path, want.Status, got.Status)
-	case got.OrigPath != want.OrigPath:
-		return fmt.Errorf("discard validation failed for %s: rename source changed", want.Path)
-	default:
-		return fmt.Errorf("discard validation failed for %s: working-tree entry changed", want.Path)
-	}
-}
-
-// validateDiscardTargets rereads the live working tree in the write worker and
-// proves every captured target still exists with the same tracked/untracked
-// status before repo.Discard may run. Any read or comparison failure returns
-// an error and never discards or overwrites a file.
-func validateDiscardTargets(repo *git.Repo, targets []git.FileChange) error {
-	live, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("discard validation failed to read status: %w", err)
-	}
-	for _, want := range targets {
-		got, ok := findChange(live.Unstaged, want.Path)
-		if !ok {
-			return fmt.Errorf("discard validation failed: %s is no longer unstaged", want.Path)
-		}
-		if got.Status != want.Status || got.OrigPath != want.OrigPath {
-			return discardValidationError(want, got)
-		}
-	}
-	return nil
-}
-
-// discardWithGuard revalidates the captured unstaged targets against a fresh
-// status read, then discards exactly those entries. It never falls back to a
-// broader discard: stale, missing, or unreadable status aborts the operation.
-func discardWithGuard(repo *git.Repo, targets []git.FileChange) error {
-	if len(targets) == 0 {
-		return fmt.Errorf("discard validation failed: no files selected")
-	}
-	if err := validateDiscardTargets(repo, targets); err != nil {
-		return err
-	}
-	return repo.Discard(targets...)
-}
-
-// amendWithGuard verifies an amend is safe and still aimed at the commit the
-// user saw before committing with --amend, then commits through
-// amendWithGuardOptions with the sign-off as the only commit option.
-func amendWithGuard(repo *git.Repo, message, expectedHead string, signedOff bool) error {
-	return amendWithGuardOptions(repo, message, expectedHead, git.CommitOptions{SignedOff: signedOff})
-}
-
-// amendWithGuardOptions verifies an amend is safe and still aimed at the
-// commit the user saw before committing with --amend. Any operation in
-// progress forbids it: at a rebase conflict stop HEAD is the upstream base
-// the replay already reached, not the commit being replayed, so an amend
-// there rewrites the base commit and drops the replayed one from history,
-// and a merge, cherry-pick, revert or am in progress couples the staged
-// resolution into the wrong commit the same way. The one exception is a
-// rebase stopped for editing, which Git marks by writing the commit it
-// paused on into the amend file of the rebase state — only that stop may
-// amend. The commit itself must still be where the dialog captured it: a
-// failed read, missing HEAD, or moved HEAD aborts before Git can overwrite
-// the original commit or the working tree.
-func amendWithGuardOptions(repo *git.Repo, message, expectedHead string, o git.CommitOptions) error {
-	head, err := repo.PathHash("HEAD")
-	if err != nil {
-		return fmt.Errorf("amend validation failed to read HEAD: %w", err)
-	}
-	if head == "" {
-		return fmt.Errorf("amend validation failed: HEAD is empty")
-	}
-	if expectedHead == "" {
-		return fmt.Errorf("amend validation failed: no expected HEAD was recorded")
-	}
-	if head != expectedHead {
-		return fmt.Errorf("amend validation failed: HEAD moved from %s to %s", shortChangesHash(expectedHead), shortChangesHash(head))
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("amend validation failed to read the repository state: %w", err)
-	}
-	if st.State != "" {
-		if st.State != "rebase" {
-			return fmt.Errorf("amend validation failed: a %s is in progress; finish or abort it before amending", st.State)
-		}
-		amendable, err := rebaseAmendStopMatches(repo, head)
-		if err != nil {
-			return fmt.Errorf("amend validation failed to read the rebase state: %w", err)
-		}
-		if !amendable {
-			return fmt.Errorf("amend validation failed: the rebase did not stop to edit this commit; amending would rewrite the wrong commit")
-		}
-	}
-	return repo.CommitWith(message, true, o)
-}
-
-// rebaseAmendStopMatches reports whether the rebase in progress stopped to
-// edit the commit HEAD is. When Git pauses on an edit command it records the
-// commit it just checked out in the amend file of the rebase-merge state
-// directory; every other stop — a conflict, a break, an exec failure — leaves
-// no such file, before and after the user resolves and stages, so the file
-// is the only stop that may ever amend. The commit hash recorded in it must
-// also match the live HEAD: a commit made or an amend completed after the
-// stop moves HEAD past the recorded one, and rewriting further than the one
-// commit the user was shown is not theirs to make silently.
-func rebaseAmendStopMatches(repo *git.Repo, head string) (bool, error) {
-	recorded, exists, err := repo.ReadGitFileExists("rebase-merge/amend")
-	if err != nil {
-		return false, err
-	}
-	if !exists {
-		return false, nil
-	}
-	return strings.TrimSpace(recorded) == head, nil
-}
-
-func shortChangesHash(h string) string {
-	if len(h) > 7 {
-		return h[:7]
-	}
-	return h
 }
 
 func changeDisplayName(f git.FileChange) string {
@@ -503,7 +366,7 @@ func (a *app) confirmDiscardChanges() {
 		return
 	}
 	a.session.Do("Discard", func(repo *git.Repo) error {
-		return discardWithGuard(repo, targets)
+		return ops.DiscardWithGuard(repo, targets)
 	})
 }
 
@@ -651,7 +514,7 @@ func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
 			}
 		}
 		if plan.amend {
-			return amendWithGuardOptions(repo, plan.message, plan.amendHead, plan.options)
+			return ops.AmendWithGuardOptions(repo, plan.message, plan.amendHead, plan.options)
 		}
 		return repo.CommitWith(plan.message, false, plan.options)
 	}, func(err error) {
@@ -1315,7 +1178,7 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 			if head != key {
 				return false, nil
 			}
-			return rebaseAmendStopMatches(repo, head)
+			return ops.RebaseAmendStopMatches(repo, head)
 		}, func(allowedNow bool, err error) {
 			// A read of a superseded HEAD answers nothing for the current
 			// one, and a failed read is cached as a refusal rather than
@@ -1379,7 +1242,7 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 					// fills: the Commit button's width is never negotiable, so
 					// the labels that can afford truncation are the ones that
 					// give room up.
-					ui.Text(c, "HEAD "+shortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+					ui.Text(c, "HEAD "+ops.ShortChangesHash(s.amendHead)).FontSize(11).TextColor(p.faint).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 				}
 				signBox := ui.Checkbox(c.Key("sign-checkbox"), &s.signCommit, "Sign").Label("Sign Commit").Disabled(a.session.Busy())
 				if signBox.Changed() {

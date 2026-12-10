@@ -23,6 +23,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // testMenuIDAddSubmodule is the menu ID the Repository menu's Add
@@ -184,10 +185,10 @@ func TestSubmoduleAddFromMenu(t *testing.T) {
 	// The snapshot's staged list carries both files, and the sidebar's
 	// Submodules section lists the new row.
 	staged := h.app.session.Snapshot().Status.Staged
-	if _, ok := findChange(staged, ".gitmodules"); !ok {
+	if _, ok := ops.FindChange(staged, ".gitmodules"); !ok {
 		t.Fatalf(".gitmodules missing from the staged snapshot: %+v", staged)
 	}
-	if _, ok := findChange(staged, folder); !ok {
+	if _, ok := ops.FindChange(staged, folder); !ok {
 		t.Fatalf("%s missing from the staged snapshot: %+v", folder, staged)
 	}
 	found := false

@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // openMultiDrop selects the commits through real clicks, right-clicks one of
@@ -185,7 +186,7 @@ func TestHistoryMultiDropAllRefused(t *testing.T) {
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	stopped, err := multiRebaseWithGuard(live, "drop", head, "main", []string{c1, c2, c3}, "")
+	stopped, err := ops.MultiRebaseWithGuard(live, "drop", head, "main", []string{c1, c2, c3}, "")
 	if stopped {
 		t.Fatal("refused whole-branch drop reported conflict stop")
 	}

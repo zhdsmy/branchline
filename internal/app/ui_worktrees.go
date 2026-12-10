@@ -23,6 +23,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -264,37 +265,6 @@ func (a *app) submitRemoveWorktree() {
 	force := st.remForce
 	a.closeRemoveWorktreeDialog()
 	a.session.Do("Remove worktree "+path, func(r *git.Repo) error {
-		return removeWorktreeWithGuard(r, path, force)
+		return ops.RemoveWorktreeWithGuard(r, path, force)
 	})
-}
-
-// removeWorktreeWithGuard re-reads the live worktree list before deleting:
-// the removal runs only when the captured path still names a checkout that
-// is neither the main one nor the current one. A checkout removed outside
-// the app while the dialog waited is therefore never touched — git worktree
-// remove does not even run — and neither is a checkout the user moved into
-// or one that became the main one. The force choice is exactly the
-// dialog's: uncommitted changes refuse the removal with git's own error
-// unless the checkbox was ticked.
-func removeWorktreeWithGuard(repo *git.Repo, path string, force bool) error {
-	if path == "" {
-		return fmt.Errorf("cannot remove worktree: no path")
-	}
-	list, err := repo.Worktrees()
-	if err != nil {
-		return fmt.Errorf("cannot remove worktree: read worktree list: %w", err)
-	}
-	for i, wt := range list {
-		if wt.Path != path {
-			continue
-		}
-		if i == 0 {
-			return fmt.Errorf("cannot remove worktree %s: it is the main worktree", path)
-		}
-		if wt.Current {
-			return fmt.Errorf("cannot remove worktree %s: it is the current worktree", path)
-		}
-		return repo.WorktreeRemove(path, force)
-	}
-	return fmt.Errorf("cannot remove worktree %s: it is no longer a worktree of this repository", path)
 }

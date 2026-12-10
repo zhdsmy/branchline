@@ -8,6 +8,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -124,10 +125,10 @@ func (a *app) openPullDialog() {
 	dlg.open = true
 	dlg.remotes = slices.Clone(snap.Refs.Remotes)
 	dlg.remoteRefs = slices.Clone(snap.Refs.Remote)
-	dlg.remote = fetchDialogRemoteDefault(currentBranchOf(snap.Refs), dlg.remotes)
+	dlg.remote = fetchDialogRemoteDefault(ops.CurrentBranchOf(snap.Refs), dlg.remotes)
 	dlg.into = snap.Status.Branch
 	dlg.expectHead = snap.Status.Head
-	if cur := currentBranchOf(snap.Refs); cur != nil && cur.Upstream != "" {
+	if cur := ops.CurrentBranchOf(snap.Refs); cur != nil && cur.Upstream != "" {
 		dlg.upRemote, dlg.upBranch, _ = splitBranchUpstream(cur.Upstream, dlg.remotes)
 	}
 	dlg.rebase = a.store.Sheet(store.PullRebase, false)
@@ -232,7 +233,7 @@ func (a *app) submitPullDialog() {
 	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		note, err := remoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
+		note, err := ops.RemoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {

@@ -1,12 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // branchCreateUIState is the per-app state of the New Branch dialog the
@@ -181,68 +181,8 @@ func (a *app) submitBranchCreate() {
 		return
 	}
 	a.session.Do("Create branch "+name, func(r *git.Repo) error {
-		return createBranchFromGuarded(r, name, sourceRef, expectedOID, expectedHead, expectedCurrent, checkout)
+		return ops.CreateBranchFromGuarded(r, name, sourceRef, expectedOID, expectedHead, expectedCurrent, checkout)
 	})
-}
-
-// refKindName reads the noun and short name a full reference is described
-// with in the errors of the create guard: a local branch, a remote-tracking
-// branch and a tag are all a "branch" or "tag" of the same short name the
-// sidebar rows show, so the message names exactly what the user clicked.
-func refKindName(ref string) (noun, short string) {
-	switch {
-	case strings.HasPrefix(ref, "refs/heads/"):
-		return "branch", strings.TrimPrefix(ref, "refs/heads/")
-	case strings.HasPrefix(ref, "refs/remotes/"):
-		return "branch", strings.TrimPrefix(ref, "refs/remotes/")
-	case strings.HasPrefix(ref, "refs/tags/"):
-		return "tag", strings.TrimPrefix(ref, "refs/tags/")
-	}
-	return "reference", ref
-}
-
-// createBranchFromGuarded re-validates the repository against what the New
-// Branch dialog captured before it creates anything: the name must still be
-// a legal, unused branch name, the source reference — a branch, a
-// remote-tracking branch or a tag — must still exist and point at the exact
-// commit the dialog opened with, and for a checked-out create the status
-// must be readable, no operation in progress, and HEAD and the current
-// branch exactly what the dialog saw. Only then does the branch create run —
-// never forced — so a repository that moved on since the click is never
-// written from a stale snapshot. When the checkout would overwrite
-// uncommitted local work, git itself refuses and the working tree keeps
-// every byte; the error reaches the user verbatim.
-func createBranchFromGuarded(repo *git.Repo, name, sourceRef, expectedOID, expectedHead, expectedCurrent string, checkout bool) error {
-	if name == "" || strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n") || strings.HasSuffix(name, "/") {
-		return fmt.Errorf("cannot create branch: invalid branch name %q", name)
-	}
-	if p := git.RefNameProblem(name); p != "" {
-		return fmt.Errorf("cannot create branch: %s", p)
-	}
-	noun, short := refKindName(sourceRef)
-	sourceOID, err := repo.PathHash(sourceRef + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot create branch: the source %s %s no longer exists; review the repository and try again", noun, short)
-	}
-	if sourceOID != expectedOID {
-		return fmt.Errorf("cannot create branch: the source %s %s moved after the dialog opened; review the repository and try again", noun, short)
-	}
-	if _, err := repo.PathHash("refs/heads/" + name); err == nil {
-		return fmt.Errorf("cannot create branch: a branch named %s already exists", name)
-	}
-	if checkout {
-		st, err := repo.Status()
-		if err != nil {
-			return fmt.Errorf("cannot create branch: reading the repository state failed: %w", err)
-		}
-		if st.State != "" {
-			return fmt.Errorf("cannot create branch: a %s is in progress; finish or abort it first", st.State)
-		}
-		if st.Head != expectedHead || st.Branch != expectedCurrent {
-			return fmt.Errorf("cannot create branch: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-		}
-	}
-	return repo.CreateBranch(name, expectedOID, checkout)
 }
 
 // branchCreateModals mounts the modals of the branch context menu create

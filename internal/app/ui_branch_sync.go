@@ -1,13 +1,11 @@
 package app
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // splitBranchUpstream splits a short upstream name such as "origin/feature/x"
@@ -127,41 +125,8 @@ func (a *app) checkoutLocalBranch(name string) {
 	expectedHead := st.Head
 	expectedBranch := st.Branch
 	a.checkoutOfferingStash("Checkout "+name, name, func(r *git.Repo, force bool) error {
-		return checkoutLocalBranchWithGuard(r, expectedHead, expectedBranch, name, force)
+		return ops.CheckoutLocalBranchWithGuard(r, expectedHead, expectedBranch, name, force)
 	})
-}
-
-// checkoutLocalBranchWithGuard re-validates the repository against what the
-// checkout was asked with before it switches anything: the status must be
-// readable, no merge, rebase, cherry-pick or revert may be in progress, and
-// HEAD and the current branch must still be exactly where the click saw
-// them. Only then does the checkout run — plain, so Git itself refuses when
-// local changes would be overwritten, without touching the working tree,
-// the index or HEAD. The checks run on every attempt, including the retry a
-// blocked checkout offers: force is the retry's choice alone and decides
-// whether git may discard what is in the way. They matter most on that
-// retry: the dialog lists only the files the first attempt named, the user
-// answers it possibly long after the click, and a merge started or a HEAD
-// moved since — or a status that can no longer be read — must stop the
-// forced checkout rather than let it discard what the user never saw.
-func checkoutLocalBranchWithGuard(repo *git.Repo, expectedHead, expectedBranch, name string, force bool) error {
-	if name == "" || strings.ContainsAny(name, " \t\r\n\x00") {
-		return fmt.Errorf("cannot check out: invalid branch name")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot check out: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot check out: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot check out: HEAD or the current branch changed; review the repository and try again")
-	}
-	if force {
-		return repo.CheckoutForce(name)
-	}
-	return repo.Checkout(name)
 }
 
 // branchSyncPull runs a guarded pull of the checked-out branch's upstream
@@ -181,7 +146,7 @@ func (a *app) branchSyncPull(expectedBranch, expectedHead, expectedUpstream stri
 	if !a.session.DoThen("Pulling", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		note, err := branchPullWithGuard(repo, expectedBranch, expectedHead, expectedUpstream)
+		note, err := ops.BranchPullWithGuard(repo, expectedBranch, expectedHead, expectedUpstream)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
@@ -197,49 +162,4 @@ func (a *app) branchSyncPull(expectedBranch, expectedHead, expectedUpstream stri
 	}) {
 		st.syncWorkerDone()
 	}
-}
-
-// branchPullWithGuard re-validates the repository state and live branch refs
-// against what the menu captured before pulling: status and refs must both be
-// readable, no Git operation may be in progress, HEAD must still sit on the
-// same commit of the same checked-out branch, and its upstream must still be
-// live and unchanged.
-func branchPullWithGuard(repo *git.Repo, expectedBranch, expectedHead, expectedUpstream string) (string, error) {
-	if expectedBranch == "" || expectedHead == "" || expectedUpstream == "" {
-		return "", fmt.Errorf("cannot pull: branch target is incomplete")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return "", fmt.Errorf("cannot pull %s: reading the repository state failed: %w", expectedBranch, err)
-	}
-	if st.State != "" {
-		return "", fmt.Errorf("cannot pull %s: a %s is in progress; finish or abort it first", expectedBranch, st.State)
-	}
-	if st.Branch != expectedBranch || st.Head != expectedHead {
-		return "", fmt.Errorf("cannot pull %s: HEAD or the current branch changed after the menu opened; review the repository and try again", expectedBranch)
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return "", fmt.Errorf("cannot pull %s: reading repository references failed: %w", expectedBranch, err)
-	}
-	cur := findLocalBranch(refs, expectedBranch)
-	if cur == nil || !cur.Current {
-		return "", fmt.Errorf("cannot pull %s: the branch is no longer checked out", expectedBranch)
-	}
-	if cur.Hash != expectedHead {
-		return "", fmt.Errorf("cannot pull %s: HEAD or the current branch changed after the menu opened; review the repository and try again", expectedBranch)
-	}
-	if cur.Upstream != expectedUpstream || cur.Gone {
-		return "", fmt.Errorf("cannot pull %s: upstream changed after the menu opened; review the repository and try again", expectedBranch)
-	}
-	return repo.PullNote(git.PullOptions{Rebase: false})
-}
-
-func findLocalBranch(refs git.Refs, name string) *git.Branch {
-	for i := range refs.Branches {
-		if refs.Branches[i].Name == name {
-			return &refs.Branches[i]
-		}
-	}
-	return nil
 }

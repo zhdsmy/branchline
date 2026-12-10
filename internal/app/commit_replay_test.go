@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -1208,7 +1209,7 @@ func TestCommitReplayAbortModalClosesOnRepoSwitch(t *testing.T) {
 	if st.abortOpen {
 		t.Fatal("abort confirmation still open after the repository switch")
 	}
-	if st.abortTarget != (operationIdentity{}) {
+	if st.abortTarget != (ops.OperationIdentity{}) {
 		t.Fatalf("abort target survived the switch: %+v", st.abortTarget)
 	}
 	if err := h.ui.Click("History"); err != nil {

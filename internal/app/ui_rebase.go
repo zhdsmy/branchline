@@ -1,12 +1,10 @@
 package app
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -313,75 +311,6 @@ func (a *app) submitRebase() {
 	expectedBranch := st.branch
 	a.closeRebaseModal()
 	a.session.Do("Rebasing", func(repo *git.Repo) error {
-		return rebaseWithGuard(repo, expectedHead, expectedBranch, ontoRev, expectedOntoOID, opts)
+		return ops.RebaseWithGuard(repo, expectedHead, expectedBranch, ontoRev, expectedOntoOID, opts)
 	})
-}
-
-// rebaseHasTrackedLocalChanges reports uncommitted changes of tracked files:
-// any staged entry, or an unstaged entry that is neither untracked nor
-// ignored.
-func rebaseHasTrackedLocalChanges(st git.Status) bool {
-	if len(st.Staged) > 0 {
-		return true
-	}
-	for _, f := range st.Unstaged {
-		if f.Status != '?' && f.Status != '!' {
-			return true
-		}
-	}
-	return false
-}
-
-// rebaseWithGuard re-validates the repository against what the Rebase dialog
-// captured before it replays the current branch: the status must still be
-// readable, no merge, rebase, cherry-pick or revert may be in progress, HEAD
-// and the branch must still be exactly where the dialog saw them, the target
-// revision must still name the commit it named then, and --update-refs asks
-// the executor's Git itself whether it knows the flag. Without autostash the
-// index and working tree must carry no uncommitted tracked changes. Only
-// then does the rebase run. Any check failing returns the error without
-// touching the working tree, the index, HEAD or any branch — the dialog's
-// snapshot of the repository can be stale by the time the write starts, and
-// a rebase that moved onto a moved target or over local changes would destroy
-// state the user never confirmed against.
-func rebaseWithGuard(repo *git.Repo, expectedHead, expectedBranch, ontoRev, expectedOntoOID string, opts git.RebaseOntoOptions) error {
-	if ontoRev == "" || strings.HasPrefix(ontoRev, "-") || strings.ContainsAny(ontoRev, "\x00\r\n") {
-		return fmt.Errorf("cannot rebase: invalid target revision")
-	}
-	if expectedHead == "" || expectedBranch == "" {
-		return fmt.Errorf("cannot rebase: the repository is not on a branch")
-	}
-	if ontoRev == expectedBranch || ontoRev == "refs/heads/"+expectedBranch {
-		return fmt.Errorf("cannot rebase: the target is the current branch")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot rebase: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot rebase: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot rebase: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if !opts.Stash && rebaseHasTrackedLocalChanges(st) {
-		return fmt.Errorf("cannot rebase with uncommitted local changes; commit or stash them first, or choose Stash and reapply local changes")
-	}
-	gotOID, err := repo.PathHash(ontoRev + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot rebase: the target revision %s no longer resolves to a commit: %w", shortRefName(ontoRev), err)
-	}
-	if expectedOntoOID != "" && gotOID != expectedOntoOID {
-		return fmt.Errorf("cannot rebase: rebase target changed after the dialog opened; review the repository and try again")
-	}
-	if opts.UpdateRefs {
-		caps, err := repo.Capabilities()
-		if err != nil {
-			return fmt.Errorf("cannot rebase with --update-refs: the Git version could not be verified: %w", err)
-		}
-		if !caps.RebaseUpdateRefs {
-			return fmt.Errorf("cannot rebase with --update-refs: it requires Git 2.38 or newer")
-		}
-	}
-	return repo.RebaseOnto(ontoRev, opts)
 }

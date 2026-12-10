@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // batchLeaseFixture builds a repository whose branches rb1 and rb2 track
@@ -84,7 +85,7 @@ func assertSidebarMatchesAfterDelete(t *testing.T, h *testHarness, absentLocals,
 	t.Helper()
 	refs := h.app.session.Snapshot().Refs
 	for _, br := range absentLocals {
-		if findLocalBranch(refs, br) != nil {
+		if ops.FindLocalBranch(refs, br) != nil {
 			t.Fatalf("refreshed snapshot still lists deleted local branch %s", br)
 		}
 		if _, ok := h.ui.Find("Delete branch " + br); ok {

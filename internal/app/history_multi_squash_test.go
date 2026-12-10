@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- squash helpers ---
@@ -589,7 +590,7 @@ func TestHistoryMultiSquashGuardCommitNotOnBranch(t *testing.T) {
 	repo.Checkout("main")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, sideHash}, "folded")
+	stopped, err := ops.MultiRebaseWithGuard(live, "squash", head, "main", []string{q2, sideHash}, "folded")
 	if stopped {
 		t.Fatal("refused off-branch squash reported conflict stop")
 	}
@@ -622,7 +623,7 @@ func TestHistoryMultiSquashGuardNonAdjacentRefused(t *testing.T) {
 	head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD")
 
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q4}, "folded")
+	stopped, err := ops.MultiRebaseWithGuard(live, "squash", head, "main", []string{q2, q4}, "folded")
 	if stopped {
 		t.Fatal("refused non-adjacent squash reported conflict stop")
 	}
@@ -653,7 +654,7 @@ func TestHistoryMultiSquashGuardMergeInRange(t *testing.T) {
 
 	// The pair q2 + q three sandwiches the merge: the live range plan fails.
 	live := git.New(&git.LocalExecutor{Dir: repo.Path()})
-	stopped, err := multiRebaseWithGuard(live, "squash", head, "main", []string{q2, q3}, "folded")
+	stopped, err := ops.MultiRebaseWithGuard(live, "squash", head, "main", []string{q2, q3}, "folded")
 	if stopped {
 		t.Fatal("refused merge-in-range squash reported conflict stop")
 	}

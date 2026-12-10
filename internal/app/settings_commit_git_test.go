@@ -1127,7 +1127,7 @@ func TestSettingsCommitGitUnreadableConfigNeverOverwritten(t *testing.T) {
 }
 
 // Amending an unsigned commit while Signed-off-by is enabled adds exactly one
-// Signed-off-by trailer through amendWithGuard.
+// Signed-off-by trailer through ops.AmendWithGuard.
 func TestSettingsCommitGitAmendAddsSignoffToUnsignedCommit(t *testing.T) {
 	repo := newGitRepo(t, "scg-amend-unsigned")
 	repo.CommitFile("base.txt", "base\n", "unsigned commit")

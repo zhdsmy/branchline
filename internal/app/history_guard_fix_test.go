@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- shared helpers of the history guard tests ---
@@ -224,7 +225,7 @@ func TestHistoryGuardFixAmendRefusedAtRebaseConflictStop(t *testing.T) {
 	}
 
 	rec := hgfRecording(t, h)
-	err := amendWithGuard(h.app.session.Repo(), "user amend message\n", st.Head, false)
+	err := ops.AmendWithGuard(h.app.session.Repo(), "user amend message\n", st.Head, false)
 	if err == nil {
 		t.Fatal("amend during a rebase conflict stop must be refused; it rewrites the upstream base commit")
 	}
@@ -336,7 +337,7 @@ func TestHistoryGuardFixAmendRefusedDuringMergeConflict(t *testing.T) {
 	}
 
 	rec := hgfRecording(t, h)
-	if err := amendWithGuard(h.app.session.Repo(), "merged resolution\n", st.Head, false); err == nil {
+	if err := ops.AmendWithGuard(h.app.session.Repo(), "merged resolution\n", st.Head, false); err == nil {
 		t.Fatal("amend during a merge in progress must be refused")
 	}
 	if hgfRanAmendCommit(rec) {
@@ -375,7 +376,7 @@ func TestHistoryGuardFixAmendRefusedDuringCherryPick(t *testing.T) {
 	}
 
 	rec := hgfRecording(t, h)
-	if err := amendWithGuard(h.app.session.Repo(), "picked resolution\n", st.Head, false); err == nil {
+	if err := ops.AmendWithGuard(h.app.session.Repo(), "picked resolution\n", st.Head, false); err == nil {
 		t.Fatal("amend during a cherry-pick in progress must be refused")
 	}
 	if hgfRanAmendCommit(rec) {
@@ -567,7 +568,7 @@ func TestHistoryGuardFixMergeTagOfCurrentBranchNameNotSelfMerge(t *testing.T) {
 
 	// From the tag's menu the full reference is refs/tags/dup; the current
 	// branch is dup, yet this is not merging a branch into itself.
-	if err := mergeWithGuard(r, branchTip, "dup", "refs/tags/dup", tagCommit, git.MergeFastForward); err != nil {
+	if err := ops.MergeWithGuard(r, branchTip, "dup", "refs/tags/dup", tagCommit, git.MergeFastForward); err != nil {
 		t.Fatalf("merging the tag dup into the branch dup was refused: %v", err)
 	}
 	if head := strings.TrimSpace(repo.Git("rev-parse", "HEAD")); head != tagCommit {
@@ -577,7 +578,7 @@ func TestHistoryGuardFixMergeTagOfCurrentBranchNameNotSelfMerge(t *testing.T) {
 
 	// The branch itself opened as refs/heads/dup while dup is checked out is
 	// still the self-merge the guard refuses.
-	err := mergeWithGuard(r, branchTip, "dup", "refs/heads/dup", branchTip, git.MergeFastForward)
+	err := ops.MergeWithGuard(r, branchTip, "dup", "refs/heads/dup", branchTip, git.MergeFastForward)
 	if err == nil {
 		t.Fatal("merging the current branch into itself must be refused")
 	}
@@ -620,7 +621,7 @@ func TestHistoryGuardFixMergeMessagesUnchangedWithoutCollision(t *testing.T) {
 		repo.Git("reset", "-q", "--hard", mainTip)
 		expectedOID := strings.TrimSpace(repo.Git("rev-parse", tc.source+"^{commit}"))
 		head := strings.TrimSpace(repo.Git("rev-parse", "HEAD"))
-		if err := mergeWithGuard(r, head, "main", tc.source, expectedOID, git.MergeNoFastForward); err != nil {
+		if err := ops.MergeWithGuard(r, head, "main", tc.source, expectedOID, git.MergeNoFastForward); err != nil {
 			t.Fatalf("%s: merge failed: %v", tc.name, err)
 		}
 		if got := strings.TrimSpace(repo.Git("log", "-1", "--format=%s")); got != tc.wantMsg {
@@ -676,7 +677,7 @@ func TestHistoryGuardFixSSHAmendRefusedAtRebaseConflictStop(t *testing.T) {
 	if box := hgfAmendBox(t, h); !box.Disabled {
 		t.Fatalf("Amend checkbox enabled at a rebase conflict stop over SSH: %+v", box)
 	}
-	err := amendWithGuard(h.app.session.Repo(), "user amend message\n", st.Head, false)
+	err := ops.AmendWithGuard(h.app.session.Repo(), "user amend message\n", st.Head, false)
 	if err == nil {
 		t.Fatal("amend during a rebase conflict stop must be refused over SSH")
 	}

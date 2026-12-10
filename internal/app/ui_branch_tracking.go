@@ -1,12 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // upstreamRefAndHash finds the full ref and the commit the upstream of a
@@ -79,57 +79,8 @@ func (a *app) fastForwardBranch(br git.Branch, upstreamRef, upstreamHash string)
 	name, hash, current := br.Name, br.Hash, br.Current
 	upstream := br.Upstream
 	a.session.Do("Fast-forwarding "+name, func(r *git.Repo) error {
-		return fastForwardWithGuard(r, name, hash, current, upstream, upstreamRef, upstreamHash)
+		return ops.FastForwardWithGuard(r, name, hash, current, upstream, upstreamRef, upstreamHash)
 	})
-}
-
-// fastForwardWithGuard re-reads the repository before moving anything: the
-// branch must still point at the commit the user saw, still be checked out
-// or not as it was, and its upstream must still resolve to the commit the
-// user saw. Anything else means the click's answer is stale and nothing is
-// moved. Only then does the fast-forward run: the current branch through a
-// fast-forward-only merge, which Git refuses when local changes stand in the
-// way, any other branch through an atomic compare-and-update of its ref,
-// which refuses again when a checkout in another worktree has it.
-func fastForwardWithGuard(r *git.Repo, branch, branchHash string, wasCurrent bool, upstream, upstreamRef, upstreamHash string) error {
-	if branchHash == "" || upstreamHash == "" || upstreamRef == "" {
-		return fmt.Errorf("cannot fast-forward %s: what it and %s point at is unknown; reload the repository and try again", branch, upstream)
-	}
-	st, err := r.Status()
-	if err != nil {
-		return fmt.Errorf("cannot fast-forward %s: reading the repository state failed: %w", branch, err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot fast-forward %s: a %s is in progress; finish or abort it first", branch, st.State)
-	}
-	gotBranch, err := r.PathHash("refs/heads/" + branch + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot fast-forward %s: the branch no longer resolves to a commit: %w", branch, err)
-	}
-	if gotBranch != branchHash {
-		return fmt.Errorf("cannot fast-forward %s: the branch moved after the menu item was chosen; review the repository and try again", branch)
-	}
-	gotUpstreamName, err := r.BranchUpstream(branch)
-	if err != nil {
-		return fmt.Errorf("cannot fast-forward %s: reading its tracking reference failed: %w", branch, err)
-	}
-	if gotUpstreamName != upstream {
-		return fmt.Errorf("cannot fast-forward %s: its tracking reference changed after the menu item was chosen; review the repository and try again", branch)
-	}
-	gotUpstream, err := r.PathHash(upstreamRef + "^{commit}")
-	if err != nil {
-		return fmt.Errorf("cannot fast-forward %s: %s no longer resolves to a commit: %w", branch, upstream, err)
-	}
-	if gotUpstream != upstreamHash {
-		return fmt.Errorf("cannot fast-forward %s: %s moved after the menu item was chosen; review the repository and try again", branch, upstream)
-	}
-	if (st.Branch == branch) != wasCurrent {
-		return fmt.Errorf("cannot fast-forward %s: the checked out branch changed after the menu item was chosen; review the repository and try again", branch)
-	}
-	if wasCurrent {
-		return r.FastForward(upstreamRef)
-	}
-	return r.FastForwardBranch(branch, branchHash, upstreamHash)
 }
 
 // trackBranch makes a local branch follow a remote branch through the
@@ -139,37 +90,12 @@ func fastForwardWithGuard(r *git.Repo, branch, branchHash string, wasCurrent boo
 // decision, never to this one.
 func (a *app) trackBranch(branch, upstream, expectedUpstream string) {
 	a.session.Do("Tracking "+upstream, func(r *git.Repo) error {
-		return trackBranchWithGuard(r, branch, upstream, expectedUpstream)
+		return ops.TrackBranchWithGuard(r, branch, upstream, expectedUpstream)
 	})
 }
 
 func (a *app) unsetUpstream(branch, expectedUpstream string) {
 	a.session.Do("Removing tracking reference", func(r *git.Repo) error {
-		return unsetUpstreamWithGuard(r, branch, expectedUpstream)
+		return ops.UnsetUpstreamWithGuard(r, branch, expectedUpstream)
 	})
-}
-
-func trackBranchWithGuard(r *git.Repo, branch, upstream, expectedUpstream string) error {
-	current, err := r.BranchUpstream(branch)
-	if err != nil {
-		return fmt.Errorf("cannot change the upstream of %s: reading its tracking reference failed: %w", branch, err)
-	}
-	if current != expectedUpstream {
-		return fmt.Errorf("cannot change the upstream of %s: its tracking reference changed after the menu item was chosen; review the repository and try again", branch)
-	}
-	return r.TrackBranch(branch, upstream)
-}
-
-func unsetUpstreamWithGuard(r *git.Repo, branch, expectedUpstream string) error {
-	current, err := r.BranchUpstream(branch)
-	if err != nil {
-		return fmt.Errorf("cannot remove the upstream of %s: reading its tracking reference failed: %w", branch, err)
-	}
-	if current != expectedUpstream {
-		return fmt.Errorf("cannot remove the upstream of %s: its tracking reference changed after the menu item was chosen; review the repository and try again", branch)
-	}
-	if current == "" {
-		return nil
-	}
-	return r.UnsetUpstream(branch)
 }

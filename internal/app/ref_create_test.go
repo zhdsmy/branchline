@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // remoteAheadFixture builds a repository whose remote-tracking branch
@@ -321,7 +322,7 @@ func TestRefCreateInteractiveRebaseOntoRemote(t *testing.T) {
 	if !h.ui.HasText(short7(remoteTip) + " origin/main") {
 		t.Fatalf("onto label missing; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("plan rows missing; texts=%q", h.ui.Texts())
 	}
 

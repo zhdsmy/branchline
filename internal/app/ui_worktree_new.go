@@ -24,7 +24,6 @@ package app
 // directory literally named "~".
 
 import (
-	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -32,16 +31,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
-)
-
-// The three ways the dialog creates a worktree: a new branch starting at a
-// captured commit, an existing branch checked out as it is, or a new local
-// branch tracking a remote one.
-const (
-	worktreeNewBranch = iota
-	worktreeNewExisting
-	worktreeNewTracking
 )
 
 // worktreeNewUIState is the per-app state of the New Worktree dialog: the
@@ -56,8 +47,8 @@ type worktreeNewUIState struct {
 	mode        int
 	sourceRef   string
 	startLabel  string
-	branch      string // the existing branch of worktreeNewExisting
-	remote      string // the remote branch of worktreeNewTracking
+	branch      string // the existing branch of ops.WorktreeNewExisting
+	remote      string // the remote branch of ops.WorktreeNewTracking
 	name        string
 	expectedOID string
 
@@ -155,7 +146,7 @@ func (st *worktreeNewUIState) beginWorktreeNewDraft() {
 func (a *app) openWorktreeNewBranchDialog(sourceRef, hash string) {
 	st := worktreeNewUI(a)
 	st.beginWorktreeNewDraft()
-	st.mode = worktreeNewBranch
+	st.mode = ops.WorktreeNewBranch
 	st.sourceRef = sourceRef
 	// The start point names the branch when there is one, and the commit
 	// itself when HEAD is detached — frozen here, so a refresh underneath
@@ -175,7 +166,7 @@ func (a *app) openWorktreeNewBranchDialog(sourceRef, hash string) {
 func (a *app) openWorktreeNewExistingDialog(br git.Branch) {
 	st := worktreeNewUI(a)
 	st.beginWorktreeNewDraft()
-	st.mode = worktreeNewExisting
+	st.mode = ops.WorktreeNewExisting
 	st.branch = br.Name
 	st.name = br.Name
 	st.expectedOID = br.Hash
@@ -189,7 +180,7 @@ func (a *app) openWorktreeNewExistingDialog(br git.Branch) {
 func (a *app) openWorktreeNewTrackingDialog(rb git.Branch) {
 	st := worktreeNewUI(a)
 	st.beginWorktreeNewDraft()
-	st.mode = worktreeNewTracking
+	st.mode = ops.WorktreeNewTracking
 	st.remote = rb.Name
 	st.name = strings.TrimPrefix(rb.Name, rb.Remote+"/")
 	st.expectedOID = rb.Hash
@@ -210,7 +201,7 @@ func (a *app) menuOpenWorktreeNew() {
 	snap := a.session.Snapshot()
 	hash := snap.Status.Head
 	sourceRef := "HEAD"
-	if cur := currentBranchOf(snap.Refs); cur != nil && cur.Hash != "" {
+	if cur := ops.CurrentBranchOf(snap.Refs); cur != nil && cur.Hash != "" {
 		sourceRef, hash = cur.FullName, cur.Hash
 	}
 	a.openWorktreeNewBranchDialog(sourceRef, hash)
@@ -222,19 +213,6 @@ func (a *app) worktreeBranchBusy() bool {
 	return a.session.Busy()
 }
 
-// branchCheckedOutInWorktree reports whether the branch is checked out in
-// any worktree of the snapshot's list — the main one or a linked one. git
-// refuses a second checkout of it anywhere, so the menu item and the write
-// guard both ask.
-func branchCheckedOutInWorktree(worktrees []git.Worktree, branch string) bool {
-	for _, wt := range worktrees {
-		if wt.Branch == branch {
-			return true
-		}
-	}
-	return false
-}
-
 // branchWorktreeMenuItems adds the New Worktree… item to the context menu of
 // one local branch of the sidebar, directly behind the create items of the
 // same group — no separator, exactly as in the Repository menu. The item is
@@ -242,7 +220,7 @@ func branchCheckedOutInWorktree(worktrees []git.Worktree, branch string) bool {
 // worktree, and while a write is in flight.
 func (a *app) branchWorktreeMenuItems(m *ui.Menu, br git.Branch) {
 	snap := a.session.Snapshot()
-	disabled := br.Current || br.Hash == "" || a.worktreeBranchBusy() || branchCheckedOutInWorktree(snap.Worktrees, br.Name)
+	disabled := br.Current || br.Hash == "" || a.worktreeBranchBusy() || ops.BranchCheckedOutInWorktree(snap.Worktrees, br.Name)
 	if m.Item("New Worktree…").Disabled(disabled).Chosen() {
 		a.openWorktreeNewExistingDialog(br)
 	}
@@ -269,7 +247,7 @@ func (a *app) remoteBranchWorktreeMenuItems(m *ui.Menu, rb git.Branch) {
 // branches. The existing-branch mode has no name to validate.
 func (a *app) worktreeNewNameProblem() string {
 	st := worktreeNewUI(a)
-	if st.mode == worktreeNewExisting {
+	if st.mode == ops.WorktreeNewExisting {
 		return ""
 	}
 	return a.newBranchProblem(st.name)
@@ -306,7 +284,7 @@ func (a *app) worktreeNewCanSubmit() bool {
 	if a.session.Busy() {
 		return false
 	}
-	if st.mode != worktreeNewExisting && strings.TrimSpace(st.name) == "" {
+	if st.mode != ops.WorktreeNewExisting && strings.TrimSpace(st.name) == "" {
 		return false
 	}
 	return a.worktreeNewNameProblem() == "" && a.worktreeFolderProblem(st.folder) == ""
@@ -401,11 +379,11 @@ func (a *app) worktreeNewDialog(c *ui.Context) {
 	}
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "worktree-new-modal", &st.open, "New Worktree", 460, func() {
 		switch st.mode {
-		case worktreeNewExisting:
+		case ops.WorktreeNewExisting:
 			ui.Field(c, "Branch:", func() {
 				ui.Text(c, st.branch).Font("monospace").FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…")
 			})
-		case worktreeNewTracking:
+		case ops.WorktreeNewTracking:
 			ui.Field(c, "Local branch name:", func() {
 				in := ui.TextInput(c.Key("worktree-new-name"), &st.name).FillWidth().AutoFocus().Label("Local branch name")
 				if in.Changed() {
@@ -484,21 +462,6 @@ func (a *app) worktreeNewDialog(c *ui.Context) {
 	}
 }
 
-// worktreeNewParams is everything the write worker needs, captured on the
-// UI thread when the dialog is submitted: the mode with its branch names,
-// the source reference and the exact commit it pointed at when the dialog
-// opened, the target folder, and whether the new checkout opens afterwards.
-type worktreeNewParams struct {
-	mode        int
-	sourceRef   string
-	branch      string
-	remote      string
-	name        string
-	expectedOID string
-	folder      string
-	openAfter   bool
-}
-
 // submitWorktreeNew captures the dialog values on the UI thread, closes the
 // dialog, and creates the worktree through the session's write path. The
 // worker re-validates everything the dialog assumed — the commits, the
@@ -513,114 +476,29 @@ func (a *app) submitWorktreeNew() {
 	if a.session.Busy() {
 		return
 	}
-	params := worktreeNewParams{
-		mode:        st.mode,
-		sourceRef:   st.sourceRef,
-		branch:      st.branch,
-		remote:      st.remote,
-		name:        strings.TrimSpace(st.name),
-		expectedOID: st.expectedOID,
-		folder:      strings.TrimSpace(st.folder),
-		openAfter:   st.openAfter,
+	params := ops.WorktreeNewParams{
+		Mode:        st.mode,
+		SourceRef:   st.sourceRef,
+		Branch:      st.branch,
+		Remote:      st.remote,
+		Name:        strings.TrimSpace(st.name),
+		ExpectedOID: st.expectedOID,
+		Folder:      strings.TrimSpace(st.folder),
+		OpenAfter:   st.openAfter,
 	}
-	if params.mode == worktreeNewExisting {
-		params.name = params.branch
+	if params.Mode == ops.WorktreeNewExisting {
+		params.Name = params.Branch
 	}
 	st.closeWorktreeNewDialog()
-	if params.folder == "" {
+	if params.Folder == "" {
 		return
 	}
-	a.session.DoThen("Create worktree "+params.folder, func(r *git.Repo) error {
-		return createWorktreeWithGuard(r, params)
+	a.session.DoThen("Create worktree "+params.Folder, func(r *git.Repo) error {
+		return ops.CreateWorktreeWithGuard(r, params)
 	}, func(err error) {
-		if err != nil || !params.openAfter {
+		if err != nil || !params.OpenAfter {
 			return
 		}
-		a.openWorktree(git.Worktree{Path: params.folder})
+		a.openWorktree(git.Worktree{Path: params.Folder})
 	})
-}
-
-// createWorktreeWithGuard re-validates the repository against what the New
-// Worktree dialog captured before it creates anything:
-//
-//   - a new branch requires its start point — the reference the dialog was
-//     opened from — to still resolve to exactly the captured commit, and the
-//     new name still free;
-//   - an existing branch must still exist at exactly the captured commit and
-//     must not be checked out in any worktree, re-read live: a branch
-//     deleted while the dialog waited must never silently become a new
-//     branch starting at HEAD;
-//   - a remote branch must still point at the captured commit and no local
-//     branch of the typed name may exist: one created while the dialog
-//     waited must never be checked out as it is.
-//
-// Only then does the create run. Any check failing returns the error
-// without touching a ref or a directory — git worktree add never runs. The
-// folder itself is never inspected here: git rejects an existing non-empty
-// directory with its own error, which the write path shows redacted like
-// every write error.
-func createWorktreeWithGuard(repo *git.Repo, params worktreeNewParams) error {
-	if strings.TrimSpace(params.folder) == "" {
-		return fmt.Errorf("cannot create worktree: no folder")
-	}
-	if params.expectedOID == "" {
-		return fmt.Errorf("cannot create worktree: missing expected commit")
-	}
-	switch params.mode {
-	case worktreeNewExisting:
-		if params.branch == "" {
-			return fmt.Errorf("cannot create worktree: no branch")
-		}
-		gotOID, err := repo.PathHash("refs/heads/" + params.branch)
-		if err != nil {
-			return fmt.Errorf("cannot create worktree: the branch %s no longer exists; review the repository and try again", params.branch)
-		}
-		if gotOID != params.expectedOID {
-			return fmt.Errorf("cannot create worktree: the branch %s moved after the dialog opened; review the repository and try again", params.branch)
-		}
-		worktrees, err := repo.Worktrees()
-		if err != nil {
-			return fmt.Errorf("cannot create worktree: read worktree list: %w", err)
-		}
-		if branchCheckedOutInWorktree(worktrees, params.branch) {
-			return fmt.Errorf("cannot create worktree: the branch %s is already checked out in another worktree", params.branch)
-		}
-		return repo.WorktreeAddAt(params.folder, params.branch, "")
-	case worktreeNewTracking:
-		if problem := validateBranchName(params.name); problem != "" || params.name == "" {
-			return fmt.Errorf("cannot create worktree: invalid branch name %q", params.name)
-		}
-		if params.remote == "" || !strings.Contains(params.remote, "/") {
-			return fmt.Errorf("cannot create worktree: invalid remote branch")
-		}
-		gotOID, err := repo.PathHash("refs/remotes/" + params.remote + "^{commit}")
-		if err != nil {
-			return fmt.Errorf("cannot create worktree: the remote branch %s no longer resolves to a commit; review the repository and try again", params.remote)
-		}
-		if gotOID != params.expectedOID {
-			return fmt.Errorf("cannot create worktree: the remote branch %s moved after the dialog opened; review the repository and try again", params.remote)
-		}
-		if _, err := repo.PathHash("refs/heads/" + params.name); err == nil {
-			return fmt.Errorf("cannot create worktree: a branch named %s already exists", params.name)
-		}
-		return repo.WorktreeAddRemote(params.folder, params.remote, params.name)
-	default:
-		if problem := validateBranchName(params.name); problem != "" || params.name == "" {
-			return fmt.Errorf("cannot create worktree: invalid branch name %q", params.name)
-		}
-		if params.sourceRef == "" {
-			return fmt.Errorf("cannot create worktree: no start point")
-		}
-		sourceOID, err := repo.PathHash(params.sourceRef + "^{commit}")
-		if err != nil {
-			return fmt.Errorf("cannot create worktree: the start point no longer exists; review the repository and try again")
-		}
-		if sourceOID != params.expectedOID {
-			return fmt.Errorf("cannot create worktree: the start point moved after the dialog opened; review the repository and try again")
-		}
-		if _, err := repo.PathHash("refs/heads/" + params.name); err == nil {
-			return fmt.Errorf("cannot create worktree: a branch named %s already exists", params.name)
-		}
-		return repo.WorktreeCreateAt(params.folder, params.name, params.expectedOID)
-	}
 }

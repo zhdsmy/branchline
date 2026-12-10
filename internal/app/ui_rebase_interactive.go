@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -27,15 +28,6 @@ func interactiveRebaseListHeight(count int, rowHeight, gap, maxHeight float32) f
 		return 0
 	}
 	return min(float32(count)*rowHeight+float32(count-1)*gap, maxHeight)
-}
-
-// irShort abbreviates a commit hash the way the commit list does, for the
-// accessibility labels of the plan rows.
-func irShort(h string) string {
-	if len(h) > 7 {
-		return h[:7]
-	}
-	return h
 }
 
 // irActionNames are the actions one row of the interactive rebase plan can
@@ -202,7 +194,7 @@ func (a *app) openInteractiveRebaseModal(cm git.Commit) {
 	st.open = true
 	st.branch = snap.Status.Branch
 	st.onto = cm.Hash
-	st.ontoLabel = irShort(cm.Hash) + " " + cm.Subject
+	st.ontoLabel = ops.IrShort(cm.Hash) + " " + cm.Subject
 	st.expectedHead = snap.Status.Head
 	st.readErr = nil
 	st.rows = nil
@@ -537,7 +529,7 @@ func (a *app) interactiveRebaseModal(c *ui.Context) {
 // is built.
 func (a *app) interactiveRebaseRowView(c *ui.Context, p palette, st *interactiveRebaseUIState, display []*interactiveRebaseRow, pos int) {
 	row := display[pos]
-	short := irShort(row.hash)
+	short := ops.IrShort(row.hash)
 	ui.Row(c.Key("ir-row-" + row.hash)).Height(irRowHeight).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(4).Children(func() {
 		ui.Text(c, short).Font("monospace").FontSize(11).TextColor(p.muted).Width(56).Shrink(0).SingleLine()
 		// The subject and its message button share one flexible stretch: the
@@ -585,9 +577,9 @@ func (a *app) interactiveRebaseMoveButton(c *ui.Context, p palette, st *interact
 		fallback = fallbackDownArr
 		dir = -1
 	}
-	label := "Move Up " + irShort(row.hash)
+	label := "Move Up " + ops.IrShort(row.hash)
 	if direction == "down" {
-		label = "Move Down " + irShort(row.hash)
+		label = "Move Down " + ops.IrShort(row.hash)
 	}
 	color := p.muted
 	if disabled {
@@ -654,46 +646,10 @@ func (a *app) submitInteractiveRebase() {
 	expectedBranch := st.branch
 	opts := a.interactiveRebaseOptions()
 	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
-		return interactiveRebaseWithOptionsGuard(repo, expectedHead, expectedBranch, onto, plan, opts)
+		return ops.InteractiveRebaseWithOptionsGuard(repo, expectedHead, expectedBranch, onto, plan, opts)
 	}, func(err error) {
 		if err == nil {
 			a.closeInteractiveRebaseModal()
 		}
 	})
-}
-
-// interactiveRebaseWithGuard re-validates the repository against what the
-// Interactive Rebase form captured before it rewrites the branch, keeping
-// the signature the interactive rebase tests call directly. The guarded
-// write itself lives in interactiveRebaseWithOptionsGuard; this is it with
-// no options set.
-func interactiveRebaseWithGuard(repo *git.Repo, expectedHead, expectedBranch, onto string, plan []git.RebaseTodo) error {
-	return interactiveRebaseWithOptionsGuard(repo, expectedHead, expectedBranch, onto, plan, git.RebaseOptions{})
-}
-
-// sameRebaseCommitSet reports whether the captured plan and the freshly read
-// one name exactly the same commits. With onto and HEAD verified unmoved the
-// range can only change when the commits inside it were rewritten, so the
-// comparison is a set, not an order: the captured order is the user's own
-// editing and never a reason to refuse.
-func sameRebaseCommitSet(plan []git.RebaseTodo, live []git.RebaseTodo) bool {
-	if len(plan) != len(live) {
-		return false
-	}
-	seen := make(map[string]int, len(plan))
-	for _, step := range plan {
-		seen[step.Hash]++
-	}
-	for _, step := range live {
-		seen[step.Hash]--
-		if seen[step.Hash] < 0 {
-			return false
-		}
-	}
-	for _, n := range seen {
-		if n != 0 {
-			return false
-		}
-	}
-	return true
 }

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strconv"
 	"time"
 
@@ -9,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repoerr"
 )
 
@@ -309,7 +309,7 @@ func (a *app) submitReset() {
 	expectedBranch := st.resetBranch
 	a.closeResetModal("confirm")
 	a.session.Do("Resetting", func(repo *git.Repo) error {
-		return resetWithGuard(repo, expectedHead, expectedBranch, target, mode)
+		return ops.ResetWithGuard(repo, expectedHead, expectedBranch, target, mode)
 	})
 }
 
@@ -402,41 +402,4 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 			st.resetScale = scale
 		}
 	}
-}
-
-// resetWithGuard re-validates the repository against what the Reset dialog
-// captured before it moves HEAD: the status must still be readable, no merge,
-// rebase, cherry-pick or revert may be in progress, HEAD and the branch must
-// still be exactly where the dialog saw them, and the target commit must
-// still exist. Only then does the reset run. Any check failing returns the
-// error without touching the working tree, the index or HEAD — the dialog's
-// snapshot of the repository can be stale by the time the write starts, and
-// in particular a Hard reset on a moved HEAD must never discard changes the
-// user confirmed against a different state.
-func resetWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash, mode string) error {
-	switch mode {
-	case "soft", "mixed", "hard", "keep":
-	default:
-		return fmt.Errorf("unknown reset mode %q", mode)
-	}
-	if expectedHead == "" {
-		return fmt.Errorf("cannot reset: the repository has no commits")
-	}
-	if targetHash == "" {
-		return fmt.Errorf("cannot reset: no target commit")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot reset: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot reset: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot reset: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
-		return fmt.Errorf("cannot reset: the target commit %s no longer exists: %w", targetHash, err)
-	}
-	return repo.Reset(targetHash, mode)
 }

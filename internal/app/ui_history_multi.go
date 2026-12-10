@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -210,13 +211,13 @@ func (a *app) multiRebaseSquashModal(c *ui.Context) {
 			ui.Column(c).Gap(4).FillWidth().Children(func() {
 				for _, h := range st.hashes {
 					ui.Row(c.Key("multi-rebase-row-" + h)).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, irShort(h)).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+						ui.Text(c, ops.IrShort(h)).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
 						ui.Text(c, st.subjects[h]).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 					})
 				}
 			})
 		})
-		foldTarget := irShort(st.hashes[0])
+		foldTarget := ops.IrShort(st.hashes[0])
 		ui.Text(c, "The commits are folded into "+foldTarget+". Later commits are replayed. The branch is backed up first to "+irBackupRefPreview(st.expectedBranch, st.expectedHead)+".").FontSize(12).TextColor(p.muted).MaxWidth(444)
 		switch {
 		case st.loading:
@@ -269,7 +270,7 @@ func (a *app) multiRebaseDropModal(c *ui.Context) {
 			ui.Column(c).Gap(4).FillWidth().Children(func() {
 				for _, h := range st.hashes {
 					ui.Row(c.Key("multi-rebase-drop-row-" + h)).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
-						ui.Text(c, irShort(h)).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
+						ui.Text(c, ops.IrShort(h)).Font("monospace").FontSize(12).TextColor(p.muted).SingleLine().Shrink(0)
 						ui.Text(c, st.subjects[h]).FontSize(12).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 					})
 				}
@@ -334,7 +335,7 @@ func (a *app) submitMultiRebase() {
 	var stopped bool
 	a.session.DoThen("Rebasing", func(repo *git.Repo) error {
 		var err error
-		stopped, err = multiRebaseWithGuard(repo, action, expectedHead, expectedBranch, hashes, message)
+		stopped, err = ops.MultiRebaseWithGuard(repo, action, expectedHead, expectedBranch, hashes, message)
 		return err
 	}, func(err error) {
 		if err != nil {
@@ -352,129 +353,6 @@ func (a *app) submitMultiRebase() {
 		}
 		a.toast = fmt.Sprintf("%s %d commits; backup at %s", verb, len(hashes), backup)
 	})
-}
-
-// multiRebaseWithGuard re-validates the repository against what the
-// multi-commit rewrite dialog captured before it rewrites the branch: the
-// captured values must be complete, the status must still be readable, no
-// merge, rebase, cherry-pick or revert may be in progress, HEAD and the
-// branch must still be exactly where the dialog saw them, and the index and
-// working tree must carry no uncommitted tracked changes — the backend always
-// autostashes, but these actions offer no such choice, so local work is the
-// user's to commit or stash first. Then every chosen commit is resolved
-// live: it must still exist and must not be a merge commit, because
-// interactive rebase replays merges as their changes, which is not what a
-// multi-commit rewrite means. The fresh plan of the range — the oldest
-// chosen commit's first parent as onto, --root for a root — must contain
-// every chosen commit still, adjacent for a squash, and a drop may never be
-// the whole branch from its root, which git would leave as a rootless empty
-// commit. Only then does the rewrite run, the backup ref written by the
-// rebase itself: any check failing returns the error without touching the
-// working tree, the index, HEAD or any branch — not even the backup —
-// because the dialog's snapshot of the repository can be stale by the time
-// the write starts, and replaying a rewrite the user never confirmed against
-// would destroy commits. After the rewrite returns, a fresh status read tells
-// whether the rebase finished (stopped=false) or stopped on a conflict
-// (stopped=true), without turning a conflict stop into an error.
-func multiRebaseWithGuard(repo *git.Repo, action, expectedHead, expectedBranch string, hashes []string, message string) (bool, error) {
-	switch action {
-	case "squash", "drop":
-	default:
-		return false, fmt.Errorf("unknown multi-commit rebase action %q", action)
-	}
-	if expectedHead == "" || expectedBranch == "" {
-		return false, fmt.Errorf("cannot rebase: the repository is not on a branch")
-	}
-	if len(hashes) == 0 {
-		return false, fmt.Errorf("cannot rebase: no commits selected")
-	}
-	if action == "squash" && strings.TrimSpace(message) == "" {
-		return false, fmt.Errorf("cannot rebase: the commit message is empty")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return false, fmt.Errorf("cannot rebase: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return false, fmt.Errorf("cannot rebase: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return false, fmt.Errorf("cannot rebase: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if quickRebaseHasTrackedLocalChanges(st) {
-		return false, fmt.Errorf("cannot rebase with uncommitted local changes; commit or stash them first")
-	}
-	var oldestDetail git.CommitDetail
-	for i, h := range hashes {
-		detail, err := repo.Detail(h)
-		if err != nil {
-			return false, fmt.Errorf("cannot rebase: the commit %s no longer exists: %w", irShort(h), err)
-		}
-		if len(detail.Parents) > 1 {
-			return false, fmt.Errorf("cannot rebase: the commit %s is a merge commit", irShort(h))
-		}
-		if i == 0 {
-			oldestDetail = detail
-		}
-	}
-	onto := "--root"
-	if len(oldestDetail.Parents) > 0 {
-		onto = oldestDetail.Parents[0]
-	}
-	live, err := repo.RebaseRangePlan(onto)
-	if err != nil {
-		return false, fmt.Errorf("cannot rebase: the commits can no longer be rewritten: %w", err)
-	}
-	positions := make([]int, len(hashes))
-	for i, h := range hashes {
-		positions[i] = slices.IndexFunc(live, func(step git.RebaseTodo) bool { return step.Hash == h })
-		if positions[i] < 0 {
-			return false, fmt.Errorf("cannot rebase: the commit %s is no longer on the current branch", irShort(h))
-		}
-	}
-	if action == "squash" {
-		for i := 1; i < len(positions); i++ {
-			if positions[i] != positions[i-1]+1 {
-				return false, fmt.Errorf("cannot rebase: the commits are no longer adjacent on the current branch")
-			}
-		}
-	}
-	if action == "drop" && onto == "--root" && len(hashes) == len(live) {
-		return false, fmt.Errorf("cannot drop every commit of the branch")
-	}
-	plan := make([]git.RebaseTodo, len(live))
-	copy(plan, live)
-	switch action {
-	case "squash":
-		// The oldest chosen commit stays a pick; the rest fold into it, the
-		// last of them carrying the edited message for the folded whole.
-		for i, pos := range positions {
-			if i == 0 {
-				continue
-			}
-			plan[pos].Action = "fixup"
-			plan[pos].Subject = ""
-			if i == len(positions)-1 {
-				plan[pos].PreparedMessage = message
-			}
-		}
-	case "drop":
-		for _, pos := range positions {
-			plan[pos].Action = "drop"
-		}
-	}
-	if err := repo.RebaseWithOptions(onto, plan, git.RebaseOptions{Backup: true}); err != nil {
-		return false, err
-	}
-	// A rebase that stops on a conflict exits as nil error at the git layer:
-	// the write ran, the backup ref is written, and the banner takes over.
-	// Read the status once to tell a finished rewrite from a conflict stop
-	// without treating a conflict stop as an error.
-	after, err := repo.Status()
-	if err != nil {
-		return false, fmt.Errorf("cannot read the repository state after the rebase: %w", err)
-	}
-	return after.State == "rebase", nil
 }
 
 // multiRebaseFeasibility is what the History commit context menu can offer

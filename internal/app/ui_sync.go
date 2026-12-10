@@ -12,6 +12,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // fallbackXmark is the geometric fallback of the Dismiss Error close icon,
@@ -475,16 +476,6 @@ type pushTarget struct {
 	setUpstream bool
 }
 
-// currentBranchOf returns the checked-out branch of refs, nil when detached.
-func currentBranchOf(refs git.Refs) *git.Branch {
-	for i := range refs.Branches {
-		if refs.Branches[i].Current {
-			return &refs.Branches[i]
-		}
-	}
-	return nil
-}
-
 // defaultRemoteOf is the repository's primary remote: origin when there is
 // one, otherwise the first remote.
 func defaultRemoteOf(refs git.Refs) string {
@@ -517,7 +508,7 @@ const (
 // the worker's live probe instead of trusting a snapshot torn by a concurrent
 // checkout between its two reads.
 func snapshotHeadKind(refs git.Refs, status git.Status) (git.HEADKind, bool) {
-	if currentBranchOf(refs) != nil {
+	if ops.CurrentBranchOf(refs) != nil {
 		return git.HEADBranch, true
 	}
 	if status.Head == "" {
@@ -551,7 +542,7 @@ func resolvePushTarget(refs git.Refs, headKind git.HEADKind) (pushTarget, error)
 	case git.HEADDetached:
 		return pushTarget{}, errors.New(errMsgPushDetached)
 	}
-	b := currentBranchOf(refs)
+	b := ops.CurrentBranchOf(refs)
 	if b == nil {
 		return pushTarget{}, errors.New(errMsgPushNoBranch)
 	}
@@ -612,7 +603,7 @@ func (a *app) syncPush() {
 		// error of a corrupt repository or a dropped connection instead of
 		// misreading it as unborn or detached.
 		headKind := git.HEADBranch
-		if currentBranchOf(refs) == nil {
+		if ops.CurrentBranchOf(refs) == nil {
 			headKind, _, err = repo.HeadState()
 			if err != nil {
 				return err

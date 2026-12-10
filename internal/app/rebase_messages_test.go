@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -33,7 +34,7 @@ func irMessageFixture(t *testing.T, repo *gitRepoFixture, subjects ...string) []
 // current one.
 func chooseIRActionUp(t *testing.T, h *testHarness, hash, from, action string) {
 	t.Helper()
-	label := "Action " + irShort(hash)
+	label := "Action " + ops.IrShort(hash)
 	if err := h.ui.Click(label); err != nil {
 		t.Fatalf("click %q: %v\ntexts=%q", label, err, h.ui.Texts())
 	}
@@ -48,7 +49,7 @@ func chooseIRActionUp(t *testing.T, h *testHarness, hash, from, action string) {
 	h.ui.Frame()
 	row := irRowOf(t, h, hash)
 	if row.action != action {
-		t.Fatalf("action of %s = %q after choosing, want %q", irShort(hash), row.action, action)
+		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.action, action)
 	}
 }
 
@@ -168,7 +169,7 @@ func TestRebaseInteractiveMessagesRewordPreservesBodyAndEdits(t *testing.T) {
 	if ms.editingHash != hashes[0] {
 		t.Fatalf("editor target after choosing Reword = %q, want %q", ms.editingHash, hashes[0])
 	}
-	if !hasExactText(h.ui, "Message for "+irShort(hashes[0])) {
+	if !hasExactText(h.ui, "Message for "+ops.IrShort(hashes[0])) {
 		t.Fatalf("editor title missing; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -302,14 +303,14 @@ func TestRebaseInteractiveMessagesSquashCustom(t *testing.T) {
 	drainIRMessages(t, h)
 
 	// The chain parent — ir two, not the squash row itself — offers the editor.
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[1])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[1])); !ok {
 		t.Fatalf("Edit Message button of the chain parent missing; texts=%q", h.ui.Texts())
 	}
-	if err := h.ui.Click("Edit Message " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("click Edit Message: %v", err)
 	}
 	h.ui.Frame()
-	if !hasExactText(h.ui, "Squash message for "+irShort(hashes[1])) {
+	if !hasExactText(h.ui, "Squash message for "+ops.IrShort(hashes[1])) {
 		t.Fatalf("squash editor title missing; texts=%q", h.ui.Texts())
 	}
 	ms := irMessagesState(t, h)
@@ -449,7 +450,7 @@ func TestRebaseInteractiveMessagesEditParentSquashKeepsStopAmend(t *testing.T) {
 	h.ui.Frame()
 	// An Edit parent edits no message through the form, and nothing blocks
 	// the rebase: its chain reads nothing.
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[0])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[0])); ok {
 		t.Fatal("Edit Message button present on an Edit parent row")
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || btn.Disabled {
@@ -599,7 +600,7 @@ func TestRebaseInteractiveMessagesDefaultRecomputesWithMembership(t *testing.T) 
 
 	chooseIRAction(t, h, hashes[2], "Pick", "Squash")
 	drainIRMessages(t, h)
-	if err := h.ui.Click("Edit Message " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("click Edit Message: %v", err)
 	}
 	h.ui.Frame()
@@ -695,7 +696,7 @@ func TestRebaseInteractiveMessagesEmptyValidation(t *testing.T) {
 	chooseIRAction(t, h, hashes[0], "Pick", "Reword")
 	drainIRMessages(t, h)
 	replaceIRMessage(t, h, "   ")
-	if !hasExactText(h.ui, "Commit "+irShort(hashes[0])+" needs a commit message.") {
+	if !hasExactText(h.ui, "Commit "+ops.IrShort(hashes[0])+" needs a commit message.") {
 		t.Fatalf("empty-message validation missing; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -707,7 +708,7 @@ func TestRebaseInteractiveMessagesEmptyValidation(t *testing.T) {
 	}
 
 	replaceIRMessage(t, h, "recovered subject")
-	if hasExactText(h.ui, "Commit "+irShort(hashes[0])+" needs a commit message.") {
+	if hasExactText(h.ui, "Commit "+ops.IrShort(hashes[0])+" needs a commit message.") {
 		t.Fatal("validation survived the fix")
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || btn.Disabled {
@@ -1011,7 +1012,7 @@ func TestRebaseInteractiveMessagesSquashLoopbackSSH(t *testing.T) {
 
 	chooseIRAction(t, h, hashes[2], "Pick", "Squash")
 	drainIRMessages(t, h)
-	if err := h.ui.Click("Edit Message " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("click Edit Message: %v", err)
 	}
 	h.ui.Frame()
@@ -1226,7 +1227,7 @@ func TestRebaseInteractiveMessagesWithOptionsBackupAndUpdateRefs(t *testing.T) {
 	if got := irMessageAt(t, repo, "ir two"); got != wantSquash {
 		t.Fatalf("squashed message = %q, want %q", got, wantSquash)
 	}
-	backupRef := "refs/backup/main-" + irShort(headBefore)
+	backupRef := "refs/backup/main-" + ops.IrShort(headBefore)
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", backupRef); got != headBefore {
 		t.Fatalf("backup ref %s = %q, want %q", backupRef, got, headBefore)
 	}

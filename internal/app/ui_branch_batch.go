@@ -7,7 +7,6 @@ package app
 // already carry a reference kind for them.
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // batchDelRow is one branch of the Delete Branches dialog as it was captured
@@ -283,21 +283,6 @@ func (a *app) batchBranchDialogs(c *ui.Context) {
 	}
 }
 
-// batchDelTarget is one branch the Delete Branches dialog submitted: the
-// name and the commit it pointed at when the dialog opened, and — when the
-// remote box was ticked — the upstream to delete along, with the remote and
-// branch names the deletion sends and the commit its tracking reference
-// pointed at. An unticked box leaves every upstream field empty, so it never
-// touches a server.
-type batchDelTarget struct {
-	name     string
-	hash     string
-	upstream string
-	upRemote string
-	upBranch string
-	upHash   string
-}
-
 // submitBatchDeleteBranches closes the dialog first — an askpass modal of a
 // remote deletion must never stack on it — and deletes the checked branches
 // through the sync lifecycle. The dialog's rows carry the commits they and
@@ -305,18 +290,18 @@ type batchDelTarget struct {
 // the worker re-verifies all of them before touching a single ref.
 func (a *app) submitBatchDeleteBranches() {
 	st := &a.refsView
-	var targets []batchDelTarget
+	var targets []ops.BatchDelTarget
 	alsoRemote := st.batchDelAlsoRemote
 	for _, r := range st.batchDelRows {
 		if !r.checked {
 			continue
 		}
-		t := batchDelTarget{name: r.name, hash: r.hash}
+		t := ops.BatchDelTarget{Name: r.name, Hash: r.hash}
 		if alsoRemote {
-			t.upstream = r.upstream
-			t.upRemote = r.upRemote
-			t.upBranch = r.upBranch
-			t.upHash = r.upHash
+			t.Upstream = r.upstream
+			t.UpRemote = r.upRemote
+			t.UpBranch = r.upBranch
+			t.UpHash = r.upHash
 		}
 		targets = append(targets, t)
 	}
@@ -325,7 +310,7 @@ func (a *app) submitBatchDeleteBranches() {
 		return
 	}
 	a.runBranchBatchAction("Deleting branches", func(repo *git.Repo) (string, error) {
-		return "", batchDeleteWithGuard(repo, targets)
+		return "", ops.BatchDeleteWithGuard(repo, targets)
 	}, func() {
 		// The branches the deletion moved past can no longer be acted on,
 		// and the ones left unchecked answer for themselves: nothing of the
@@ -333,91 +318,4 @@ func (a *app) submitBatchDeleteBranches() {
 		st.pick = nil
 		st.pickAnchor = sidebarPickKey{}
 	})
-}
-
-// batchDeleteWithGuard re-validates the repository against what the Delete
-// Branches dialog captured before it deletes: no Git operation may be in
-// progress, every checked branch must still exist, still point at the commit
-// the dialog saw, and still not be the checked-out branch, and every
-// upstream the remote box covers must still have its tracking reference
-// pointing at the commit the dialog saw. Any check failing refuses the
-// whole batch without touching a single ref — deleting some of the branches
-// would lose commits the user never saw listed. Only then does the deletion
-// run: the local branches first, then each upstream on its server through
-// the same lease-protected delete the remote branches' own dialogs use,
-// every step tried and the errors joined — exactly the order the deletion
-// had before, so a failing local branch never stops the rest of the batch.
-func batchDeleteWithGuard(repo *git.Repo, targets []batchDelTarget) error {
-	if len(targets) == 0 {
-		return fmt.Errorf("cannot delete branches: no branch is checked")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot delete branches: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot delete branches: a %s is in progress; finish or abort it first", st.State)
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return fmt.Errorf("cannot delete branches: reading repository references failed: %w", err)
-	}
-	list := make([]git.RemoveBranchOptions, 0, len(targets))
-	for _, t := range targets {
-		cur := findLocalBranch(refs, t.name)
-		switch {
-		case cur == nil:
-			return fmt.Errorf("cannot delete branches: %s changed after the dialog opened; review the repository and try again", t.name)
-		case cur.Hash != t.hash:
-			return fmt.Errorf("cannot delete branches: %s changed after the dialog opened; review the repository and try again", t.name)
-		case cur.Current:
-			return fmt.Errorf("cannot delete branches: %s changed after the dialog opened; review the repository and try again", t.name)
-		}
-		list = append(list, git.RemoveBranchOptions{Name: t.name})
-	}
-	for _, t := range targets {
-		if t.upstream == "" {
-			continue
-		}
-		gotOID, err := repo.PathHash("refs/remotes/" + t.upstream + "^{commit}")
-		if err != nil || gotOID != t.upHash {
-			return fmt.Errorf("cannot delete branches: the remote branch %s changed after the dialog opened; review the repository and try again", t.upstream)
-		}
-	}
-	var errs []error
-	if err := repo.RemoveBranches(list); err != nil {
-		errs = append(errs, err)
-	}
-	// Two local branches can share one upstream: the server deletion goes
-	// out once, or the second push would fail the lease the first consumed.
-	deleted := map[string]bool{}
-	var failedRemotes []string
-	var remoteErrs []error
-	anyStale := false
-	for _, t := range targets {
-		if t.upstream == "" || deleted[t.upstream] {
-			continue
-		}
-		deleted[t.upstream] = true
-		if err := deleteRemoteBranchWithGuard(repo, t.upRemote, t.upBranch, t.upHash); err != nil {
-			failedRemotes = append(failedRemotes, t.upstream)
-			if strings.Contains(strings.ToLower(err.Error()), "stale info") {
-				anyStale = true
-			}
-			remoteErrs = append(remoteErrs, fmt.Errorf("%s: %w", t.upstream, err))
-		}
-	}
-	if len(failedRemotes) > 0 {
-		noun := "remote branch"
-		if len(failedRemotes) > 1 {
-			noun = "remote branches"
-		}
-		hint := ""
-		if anyStale {
-			hint = " (the server ref changed or was already deleted; Fetch first and try again)"
-		}
-		errs = append(errs, fmt.Errorf("failed to delete %s %s%s: %w",
-			noun, strings.Join(failedRemotes, ", "), hint, errors.Join(remoteErrs...)))
-	}
-	return errors.Join(errs...)
 }

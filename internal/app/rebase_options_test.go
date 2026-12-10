@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- fixtures and helpers ---
@@ -87,7 +88,7 @@ func TestRebaseInteractiveOptionsBackupCheckboxAndCancel(t *testing.T) {
 	if box.Checked {
 		t.Fatalf("backup checkbox checked by default: %+v", box)
 	}
-	preview := "refs/backup/main-" + irShort(head)
+	preview := "refs/backup/main-" + ops.IrShort(head)
 	if err := h.ui.Click("Create backup branch"); err != nil {
 		t.Fatalf("tick backup checkbox: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestRebaseInteractiveOptionsBackupRefCreation(t *testing.T) {
 		t.Fatalf("backup rebase failed: %v", err)
 	}
 
-	backupRef := "refs/backup/main-" + irShort(preHead)
+	backupRef := "refs/backup/main-" + ops.IrShort(preHead)
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", backupRef); got != preHead {
 		t.Fatalf("backup ref %s = %q, want the pre-rebase HEAD %q", backupRef, got, preHead)
 	}
@@ -202,7 +203,7 @@ func TestRebaseInteractiveOptionsBackupSlashBranch(t *testing.T) {
 		t.Fatalf("tick backup checkbox: %v", err)
 	}
 	h.ui.Frame()
-	preview := "refs/backup/feat-demo-" + irShort(preHead)
+	preview := "refs/backup/feat-demo-" + ops.IrShort(preHead)
 	if !hasExactText(h.ui, preview) {
 		t.Fatalf("slash-branch backup preview %q missing; texts=%q", preview, h.ui.Texts())
 	}
@@ -252,7 +253,7 @@ func TestRebaseInteractiveOptionsBackupSurvivesAbort(t *testing.T) {
 	if st.State != "rebase" || st.Stopped != "edit" {
 		t.Fatalf("fixture: edit stop state = %+v, want rebase stopped at edit", st)
 	}
-	backupRef := "refs/backup/main-" + irShort(preHead)
+	backupRef := "refs/backup/main-" + ops.IrShort(preHead)
 	if got := gitOutTrim(t, repo.Path(), "rev-parse", backupRef); got != preHead {
 		t.Fatalf("backup ref at the edit stop = %q, want the pre-rebase HEAD %q", got, preHead)
 	}
@@ -311,7 +312,7 @@ func TestRebaseInteractiveOptionsUpdateRefsMovesDependents(t *testing.T) {
 
 	// The replay moves ir one after ir two: the replayed ir one is a new
 	// commit, so a moved mid proves the update-ref line ran.
-	if err := h.ui.Click("Move Up " + irShort(hashes[0])); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hashes[0])); err != nil {
 		t.Fatalf("move ir one up: %v", err)
 	}
 	h.ui.Frame()
@@ -341,7 +342,7 @@ func TestRebaseInteractiveOptionsUpdateRefsMovesDependents(t *testing.T) {
 	h.drain()
 	openIRDialog(t, h, onto, "base commit")
 	drainIRForm(t, h)
-	if err := h.ui.Click("Move Up " + irShort(hashes[0])); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hashes[0])); err != nil {
 		t.Fatalf("move ir one up again: %v", err)
 	}
 	h.ui.Frame()
@@ -441,7 +442,7 @@ func TestRebaseInteractiveOptionsCapabilityGateOldGit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture plan read: %v", err)
 	}
-	err = interactiveRebaseWithOptionsGuard(live, preHead, "main", onto, plan, git.RebaseOptions{UpdateRefs: true, Backup: true})
+	err = ops.InteractiveRebaseWithOptionsGuard(live, preHead, "main", onto, plan, git.RebaseOptions{UpdateRefs: true, Backup: true})
 	if err == nil || !strings.Contains(err.Error(), "--update-refs") {
 		t.Fatalf("guarded UpdateRefs rebase on fake Git 2.25 = %v, want an --update-refs refusal", err)
 	}
@@ -506,7 +507,7 @@ func TestRebaseInteractiveOptionsCapabilityGateProbeFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fixture plan read: %v", err)
 	}
-	err = interactiveRebaseWithOptionsGuard(live, preHead, "main", onto, plan, git.RebaseOptions{UpdateRefs: true, Backup: true})
+	err = ops.InteractiveRebaseWithOptionsGuard(live, preHead, "main", onto, plan, git.RebaseOptions{UpdateRefs: true, Backup: true})
 	if err == nil {
 		t.Fatal("guarded UpdateRefs rebase passed despite the failed probe")
 	}
@@ -840,7 +841,7 @@ func TestRebaseInteractiveOptionsBackupLoopbackSSH(t *testing.T) {
 	repo, srv := loopbackSSHRepo(t)
 	onto, hashes := irRemoteLinear(t, srv, repo.Path, "ir one", "ir two", "ir three")
 	preHead := strings.TrimSpace(srv.RunGit(t, repo.Path, "rev-parse", "HEAD"))
-	backupRef := "refs/backup/main-" + irShort(preHead)
+	backupRef := "refs/backup/main-" + ops.IrShort(preHead)
 
 	h := newTestApp(t, repo)
 	openSSHHistoryPage(t, h, repo)
@@ -943,7 +944,7 @@ func TestRebaseInteractiveOptionsUpdateRefsLoopbackSSH(t *testing.T) {
 	if !ok || box.Disabled {
 		t.Fatalf("SSH update-refs checkbox = %+v found=%v, want present and enabled", box, ok)
 	}
-	if err := h.ui.Click("Move Up " + irShort(one)); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(one)); err != nil {
 		t.Fatalf("move ir one up: %v", err)
 	}
 	h.ui.Frame()

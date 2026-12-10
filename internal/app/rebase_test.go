@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -709,7 +710,7 @@ func TestRebaseUpdateRefsCapabilityGateOldGit(t *testing.T) {
 	// Direct guarded call with UpdateRefs through the same fake Git: refused,
 	// and nothing moves.
 	live := guardedFakeRepo(repo, fake)
-	err := rebaseWithGuard(live, featureTip, "feature", "main", mainTip, git.RebaseOntoOptions{UpdateRefs: true})
+	err := ops.RebaseWithGuard(live, featureTip, "feature", "main", mainTip, git.RebaseOntoOptions{UpdateRefs: true})
 	if err == nil || !strings.Contains(err.Error(), "--update-refs") {
 		t.Fatalf("guarded UpdateRefs rebase on fake Git 2.25 = %v, want an --update-refs refusal", err)
 	}
@@ -769,7 +770,7 @@ func TestRebaseUpdateRefsCapabilityGateProbeFailure(t *testing.T) {
 	}
 
 	live := guardedFakeRepo(repo, fake)
-	err := rebaseWithGuard(live, featureTip, "feature", "main", mainTip, git.RebaseOntoOptions{UpdateRefs: true})
+	err := ops.RebaseWithGuard(live, featureTip, "feature", "main", mainTip, git.RebaseOntoOptions{UpdateRefs: true})
 	if err == nil {
 		t.Fatal("guarded UpdateRefs rebase passed despite the failed probe")
 	}
@@ -1555,12 +1556,12 @@ func TestRebaseGuardInputValidationAndStates(t *testing.T) {
 		t.Helper()
 		featureBefore := gitOutTrim(t, repo.Path(), "rev-parse", "feature")
 		mainBefore := gitOutTrim(t, repo.Path(), "rev-parse", "main")
-		err := rebaseWithGuard(live, head, branch, ontoRev, "", opts)
+		err := ops.RebaseWithGuard(live, head, branch, ontoRev, "", opts)
 		if err == nil {
-			t.Fatalf("rebaseWithGuard(%q, head=%q branch=%q) passed, want a refusal naming %q", ontoRev, head, branch, fragment)
+			t.Fatalf("ops.RebaseWithGuard(%q, head=%q branch=%q) passed, want a refusal naming %q", ontoRev, head, branch, fragment)
 		}
 		if !strings.Contains(err.Error(), fragment) {
-			t.Fatalf("rebaseWithGuard error %q missing %q", err.Error(), fragment)
+			t.Fatalf("ops.RebaseWithGuard error %q missing %q", err.Error(), fragment)
 		}
 		if got := gitOutTrim(t, repo.Path(), "rev-parse", "feature"); got != featureBefore {
 			t.Fatalf("feature moved by a refused rebase: %q, want %q", got, featureBefore)
@@ -1599,7 +1600,7 @@ func TestRebaseGuardInputValidationAndStates(t *testing.T) {
 	if out, err := tryGitCommand(repo.Path(), "merge", "--no-edit", "main"); err == nil {
 		t.Fatalf("conflicting merge unexpectedly succeeded: %s", out)
 	}
-	err := rebaseWithGuard(live, featureTip, "feature", "main", "", clean)
+	err := ops.RebaseWithGuard(live, featureTip, "feature", "main", "", clean)
 	if err == nil || !strings.Contains(err.Error(), "in progress") {
 		t.Fatalf("rebase during a merge = %v, want an in-progress refusal", err)
 	}
@@ -1611,7 +1612,7 @@ func TestRebaseGuardInputValidationAndStates(t *testing.T) {
 	if head := gitOutTrim(t, repo.Path(), "rev-parse", "HEAD"); head != headNow {
 		t.Fatal("fixture: checkout -b moved HEAD")
 	}
-	err = rebaseWithGuard(live, headNow, "feature", "main", "", clean)
+	err = ops.RebaseWithGuard(live, headNow, "feature", "main", "", clean)
 	if err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed") {
 		t.Fatalf("rebase after a branch switch = %v, want a HEAD-or-branch refusal", err)
 	}

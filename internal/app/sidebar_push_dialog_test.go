@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // chooseSidebarPush right-clicks the branch row and chooses the Push to menu
@@ -432,7 +433,7 @@ func (e *beforeRefsMutateExecutor) Run(ctx context.Context, stdin []byte, args .
 
 func (e *beforeRefsMutateExecutor) Describe() string { return e.real.Describe() }
 
-// pushDialogWithGuard rejects requests missing both expected HEAD branch and
+// ops.PushDialogWithGuard rejects requests missing both expected HEAD branch and
 // hash, rejects transitions out of detached or unborn HEAD across both the
 // status read and the refs read, and keeps the born-branch checks unchanged.
 func TestPushDialogWithGuardHeadStates(t *testing.T) {
@@ -441,11 +442,11 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 		bareBefore := runGitCommand(t, bareDir, "for-each-ref")
 		g := git.New(&git.LocalExecutor{Dir: repo.Path()})
 
-		_, err := pushDialogWithGuard(g, pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
+		_, err := ops.PushDialogWithGuard(g, ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
 		})
 		if err == nil || !strings.Contains(err.Error(), "the push request is incomplete") {
 			t.Fatalf("error = %v, want incomplete request refusal", err)
@@ -472,13 +473,13 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 		// Checking out main keeps the commit hash identical while leaving
 		// the detached state: the guard must refuse.
 		repo.Checkout("main")
-		_, err = pushDialogWithGuard(g, pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
-			expectedHeadBranch: st.Branch,
-			expectedHead:       st.Head,
+		_, err = ops.PushDialogWithGuard(g, ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
+			ExpectedHeadBranch: st.Branch,
+			ExpectedHead:       st.Head,
 		})
 		if err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("error = %v, want HEAD/branch changed refusal", err)
@@ -495,13 +496,13 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 		g := git.New(&git.LocalExecutor{Dir: repo.Path()})
 
 		repo.Git("checkout", "-q", featureTip)
-		_, err := pushDialogWithGuard(g, pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
-			expectedHeadBranch: "",
-			expectedHead:       mainHead,
+		_, err := ops.PushDialogWithGuard(g, ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
+			ExpectedHeadBranch: "",
+			ExpectedHead:       mainHead,
 		})
 		if err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("error = %v, want HEAD/branch changed refusal", err)
@@ -520,13 +521,13 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			mutate: func() { repo.Checkout("main") },
 		}
 
-		_, err := pushDialogWithGuard(git.New(ex), pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
-			expectedHeadBranch: "",
-			expectedHead:       mainHead,
+		_, err := ops.PushDialogWithGuard(git.New(ex), ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
+			ExpectedHeadBranch: "",
+			ExpectedHead:       mainHead,
 		})
 		if !ex.fired {
 			t.Fatal("mutation hook before Refs did not run")
@@ -553,24 +554,24 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			t.Fatalf("unborn Status = (branch %q, head %q), want (fresh-start, empty)", st.Branch, st.Head)
 		}
 
-		req := pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
-			expectedHeadBranch: st.Branch,
-			expectedHead:       st.Head,
+		req := ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
+			ExpectedHeadBranch: st.Branch,
+			ExpectedHead:       st.Head,
 		}
 
 		// Switching to another orphan keeps Head empty while changing Branch.
 		repo.Git("checkout", "-q", "--orphan", "other-orphan")
-		if _, err := pushDialogWithGuard(g, req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
+		if _, err := ops.PushDialogWithGuard(g, req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("other-orphan error = %v, want HEAD/branch changed refusal", err)
 		}
 
 		// Checking out a born branch changes both Status and Refs.
 		repo.Checkout("main")
-		if _, err := pushDialogWithGuard(g, req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
+		if _, err := ops.PushDialogWithGuard(g, req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("born branch error = %v, want HEAD/branch changed refusal", err)
 		}
 
@@ -580,7 +581,7 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			real:   &git.LocalExecutor{Dir: repo.Path()},
 			mutate: func() { repo.Checkout("main") },
 		}
-		if _, err := pushDialogWithGuard(git.New(ex), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
+		if _, err := ops.PushDialogWithGuard(git.New(ex), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("mid-guard checkout error = %v, want HEAD/branch changed refusal", err)
 		}
 		if !ex.fired {
@@ -605,13 +606,13 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			t.Fatalf("born Status = (branch %q, head %q), want (main, %q)", st.Branch, st.Head, mainHead)
 		}
 
-		req := pushDialogRequest{
-			branch:             "feature",
-			dest:               "feature",
-			remote:             "origin",
-			expectedBranchHash: featureTip,
-			expectedHeadBranch: st.Branch,
-			expectedHead:       st.Head,
+		req := ops.PushDialogRequest{
+			Branch:             "feature",
+			Dest:               "feature",
+			Remote:             "origin",
+			ExpectedBranchHash: featureTip,
+			ExpectedHeadBranch: st.Branch,
+			ExpectedHead:       st.Head,
 		}
 
 		// Detaching HEAD between Status and Refs hits the born branch's cur == nil refusal.
@@ -619,7 +620,7 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			real:   &git.LocalExecutor{Dir: repo.Path()},
 			mutate: func() { repo.Git("checkout", "-q", mainHead) },
 		}
-		if _, err := pushDialogWithGuard(git.New(exDetach), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
+		if _, err := ops.PushDialogWithGuard(git.New(exDetach), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("mid-guard detach error = %v, want HEAD/branch changed refusal", err)
 		}
 		if !exDetach.fired {
@@ -632,7 +633,7 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 			real:   &git.LocalExecutor{Dir: repo.Path()},
 			mutate: func() { repo.Checkout("feature") },
 		}
-		if _, err := pushDialogWithGuard(git.New(exSwitch), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
+		if _, err := ops.PushDialogWithGuard(git.New(exSwitch), req); err == nil || !strings.Contains(err.Error(), "HEAD or the current branch changed after the dialog opened") {
 			t.Fatalf("mid-guard switch error = %v, want HEAD/branch changed refusal", err)
 		}
 		if !exSwitch.fired {
@@ -645,8 +646,8 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 		}
 
 		// Unchanged born branch succeeds and leaves HEAD on main.
-		if _, err := pushDialogWithGuard(g, req); err != nil {
-			t.Fatalf("pushDialogWithGuard on unchanged born branch failed: %v", err)
+		if _, err := ops.PushDialogWithGuard(g, req); err != nil {
+			t.Fatalf("ops.PushDialogWithGuard on unchanged born branch failed: %v", err)
 		}
 		if got := strings.TrimSpace(runGitCommand(t, bareDir, "rev-parse", "refs/heads/feature")); got != featureTip {
 			t.Fatalf("bare refs/heads/feature = %q, want %q", got, featureTip)

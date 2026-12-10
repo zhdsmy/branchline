@@ -19,6 +19,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -189,7 +190,7 @@ func TestWorktreeNewLocalBranchMenuItems(t *testing.T) {
 		t.Fatal("choosing New Worktree… did not open the dialog")
 	}
 	st := worktreeNewUI(h.app)
-	if st.mode != worktreeNewExisting || st.branch != "free" {
+	if st.mode != ops.WorktreeNewExisting || st.branch != "free" {
 		t.Fatalf("dialog mode = %d branch %q, want the existing-branch mode of free", st.mode, st.branch)
 	}
 	h.ui.Key(0, ui.KeyEscape)
@@ -258,7 +259,7 @@ func TestWorktreeNewRemoteBranchMenuItems(t *testing.T) {
 	}
 	h.ui.Frame()
 	st := worktreeNewUI(h.app)
-	if !st.open || st.mode != worktreeNewTracking || st.remote != "origin/feature" {
+	if !st.open || st.mode != ops.WorktreeNewTracking || st.remote != "origin/feature" {
 		t.Fatalf("dialog open=%v mode=%d remote=%q, want the tracking mode of origin/feature", st.open, st.mode, st.remote)
 	}
 	if st.name != "feature" {
@@ -310,7 +311,7 @@ func TestWorktreeNewDialogDefaults(t *testing.T) {
 
 	openNewWorktreeFromMenu(t, h, rig)
 	st := worktreeNewUI(h.app)
-	if st.mode != worktreeNewBranch {
+	if st.mode != ops.WorktreeNewBranch {
 		t.Fatalf("dialog mode = %d, want the new-branch mode", st.mode)
 	}
 	if !h.ui.HasText("Starting at main") {
@@ -381,7 +382,7 @@ func TestWorktreeNewDialogModes(t *testing.T) {
 	}
 	h.ui.Frame()
 	st := worktreeNewUI(h.app)
-	if st.mode != worktreeNewExisting {
+	if st.mode != ops.WorktreeNewExisting {
 		t.Fatalf("mode = %d, want existing", st.mode)
 	}
 	if !h.ui.HasText("Branch:") && !h.ui.HasText("taken") {
@@ -403,7 +404,7 @@ func TestWorktreeNewDialogModes(t *testing.T) {
 	}
 	h.ui.Frame()
 	st = worktreeNewUI(h.app)
-	if st.mode != worktreeNewTracking {
+	if st.mode != ops.WorktreeNewTracking {
 		t.Fatalf("mode = %d, want tracking", st.mode)
 	}
 	if st.name != "feature" {

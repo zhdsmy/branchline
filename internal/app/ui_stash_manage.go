@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // This file owns the stash management actions beyond the single Apply, Pop
@@ -35,7 +36,7 @@ func (a *app) openRenameStashDialog(s git.Stash) {
 func (a *app) closeRenameStashDialog() {
 	st := a.stashUI()
 	st.renOpen = false
-	st.renTarget = stashTarget{}
+	st.renTarget = ops.StashTarget{}
 	st.renMessage = ""
 	st.renSelAll = false
 }
@@ -49,7 +50,7 @@ func (a *app) renameStashCanSubmit() bool {
 	}
 	st := a.stashUI()
 	draft := strings.TrimSpace(st.renMessage)
-	return draft != "" && draft != strings.TrimSpace(st.renTarget.message)
+	return draft != "" && draft != strings.TrimSpace(st.renTarget.Message)
 }
 
 // renameStashDialog is the modal rewriting one stash entry's message: the
@@ -103,8 +104,8 @@ func (a *app) submitRenameStash() {
 	target := st.renTarget
 	message := strings.TrimSpace(st.renMessage)
 	a.closeRenameStashDialog()
-	a.session.Do("Rename "+target.name, func(r *git.Repo) error {
-		return r.StashRenameEntry(target.selection, message, target.groupCount)
+	a.session.Do("Rename "+target.Name, func(r *git.Repo) error {
+		return r.StashRenameEntry(target.Selection, message, target.GroupCount)
 	})
 }
 
@@ -233,12 +234,12 @@ func (a *app) dropStashesDialog(c *ui.Context) {
 // checkable row: clicking the box, the monospace reflog name or the message
 // toggles the entry, while its accessible label stays unique per reflog name.
 func (a *app) dropStashBatchRow(c *ui.Context, p palette, row *stashDropBatchRow) {
-	ui.Checkbox(c.Key("stash-drop-batch-check-"+row.target.name), &row.checked, "").
+	ui.Checkbox(c.Key("stash-drop-batch-check-"+row.target.Name), &row.checked, "").
 		FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(2).
-		Label("Drop " + row.target.name).
+		Label("Drop " + row.target.Name).
 		Children(func() {
-			ui.Text(c, row.target.name).Font("monospace").FontSize(12).TextColor(p.text).SingleLine().Shrink(0)
-			ui.Text(c, stashDisplayMessage(row.target.message, row.target.name)).FontSize(12).TextColor(p.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, row.target.Name).Font("monospace").FontSize(12).TextColor(p.text).SingleLine().Shrink(0)
+			ui.Text(c, stashDisplayMessage(row.target.Message, row.target.Name)).FontSize(12).TextColor(p.muted).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		})
 }
 
@@ -246,7 +247,7 @@ func (a *app) dropStashBatchRow(c *ui.Context, p palette, row *stashDropBatchRow
 // the dialog, and deletes exactly them through the session's write path.
 func (a *app) submitDropStashes() {
 	st := a.stashUI()
-	var targets []stashTarget
+	var targets []ops.StashTarget
 	for _, row := range st.dropBatchRows {
 		if row.checked {
 			targets = append(targets, row.target)
@@ -257,30 +258,6 @@ func (a *app) submitDropStashes() {
 		return
 	}
 	a.session.Do(fmt.Sprintf("Drop %d stashes", len(targets)), func(r *git.Repo) error {
-		return stashDropBatchWithGuard(r, targets)
+		return ops.StashDropBatchWithGuard(r, targets)
 	})
-}
-
-// stashDropBatchWithGuard re-verifies every target against the live reflog
-// before deleting anything: a read failure or one entry whose (hash,
-// message) group changed size since the dialog opened refuses the whole
-// batch — deleting some of the entries would lose stashes the user never
-// saw confirmed. Only then does one StashDropEntries run, resolving every
-// selection against the same live list and deleting from the largest index
-// down, so a shifted position deletes the entry the user checked and never
-// whatever moved into its captured place.
-func stashDropBatchWithGuard(repo *git.Repo, targets []stashTarget) error {
-	if len(targets) == 0 {
-		return fmt.Errorf("cannot drop stashes: no stash is checked")
-	}
-	for _, target := range targets {
-		if err := guardStashSelection(repo, target.selection, target.groupCount); err != nil {
-			return err
-		}
-	}
-	selections := make([]git.StashSelection, 0, len(targets))
-	for _, target := range targets {
-		selections = append(selections, target.selection)
-	}
-	return repo.StashDropEntries(selections)
 }

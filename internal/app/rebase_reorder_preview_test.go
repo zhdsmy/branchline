@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- result preview pure function ---
@@ -244,11 +246,11 @@ func irResultRowBounds(t *testing.T, h *testHarness, hash string) ui.Rect {
 		if a.Role != ui.RoleListItem {
 			continue
 		}
-		if strings.HasPrefix(a.Name, "Rebase result "+irShort(hash)) {
+		if strings.HasPrefix(a.Name, "Rebase result "+ops.IrShort(hash)) {
 			return a.Bounds
 		}
 	}
-	t.Fatalf("result row of %s missing; texts=%q", irShort(hash), h.ui.Texts())
+	t.Fatalf("result row of %s missing; texts=%q", ops.IrShort(hash), h.ui.Texts())
 	return ui.Rect{}
 }
 
@@ -301,21 +303,21 @@ func TestRebaseInteractiveResultExpandAndMarks(t *testing.T) {
 		t.Fatalf("edit mark missing; texts=%q", h.ui.Texts())
 	}
 	for _, hash := range []string{hashes[0], hashes[1]} {
-		if !hasExactText(h.ui, irShort(hash)) {
-			t.Fatalf("short hash of the result row %s missing; texts=%q", irShort(hash), h.ui.Texts())
+		if !hasExactText(h.ui, ops.IrShort(hash)) {
+			t.Fatalf("short hash of the result row %s missing; texts=%q", ops.IrShort(hash), h.ui.Texts())
 		}
 	}
 	// The folded rows leave no rows of their own.
 	for _, hash := range []string{hashes[2], hashes[3]} {
 		for _, a := range h.ui.AccessAll() {
-			if a.Role == ui.RoleListItem && strings.HasPrefix(a.Name, "Rebase result "+irShort(hash)) {
-				t.Fatalf("folded row %s has a result row of its own", irShort(hash))
+			if a.Role == ui.RoleListItem && strings.HasPrefix(a.Name, "Rebase result "+ops.IrShort(hash)) {
+				t.Fatalf("folded row %s has a result row of its own", ops.IrShort(hash))
 			}
 		}
 	}
 	// The titles come from the chain heads: ir two titles its chain even
 	// though ir four is the newest commit folded into it.
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[1])+" ir two"); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[1])+" ir two"); !ok {
 		t.Fatalf("the reworded chain row is not titled ir two; rows=%q", irResultRowNames(h))
 	}
 
@@ -386,7 +388,7 @@ func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
 
 	// Action change: choosing Squash updates summary and expanded list on the
 	// KeyEnter frame itself, without an extra Frame().
-	if err := h.ui.Click("Action " + irShort(hashes[3])); err != nil {
+	if err := h.ui.Click("Action " + ops.IrShort(hashes[3])); err != nil {
 		t.Fatalf("open action choice of ir four: %v", err)
 	}
 	for range 3 {
@@ -397,13 +399,13 @@ func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
 	if !hasExactText(h.ui, "+1 folded") {
 		t.Fatalf("expanded list missed +1 folded on the action-change frame; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[3])+" ir four"); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[3])+" ir four"); ok {
 		t.Fatalf("squashed row still shown in expanded list on the action-change frame; rows=%q", irResultRowNames(h))
 	}
 
 	// Arrow button: moving the squashed row down re-folds it under ir two in
 	// the same click frame.
-	if err := h.ui.Click("Move Down " + irShort(hashes[3])); err != nil {
+	if err := h.ui.Click("Move Down " + ops.IrShort(hashes[3])); err != nil {
 		t.Fatalf("click Move Down: %v", err)
 	}
 	assertIRSummary(t, h, "After the rebase: 3 commits (1 folded).")
@@ -427,7 +429,7 @@ func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
 
 	// Draft edit and Reset Message: typing updates the expanded list title on
 	// the same Type frame, and Reset Message restores it on the click frame.
-	if err := h.ui.Click("Edit Message " + irShort(hashes[2])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[2])); err != nil {
 		t.Fatalf("open message editor for ir three: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	if err := h.ui.Click("Commit message"); err != nil {
@@ -435,13 +437,13 @@ func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
 	}
 	h.ui.Command("selectAll")
 	h.ui.Type("live preview title\n\nfolded body")
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" live preview title"); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[2])+" live preview title"); !ok {
 		t.Fatalf("draft title missing in expanded list on the Type frame; rows=%q", irResultRowNames(h))
 	}
 	if err := h.ui.Click("Reset Message"); err != nil {
 		t.Fatalf("click Reset Message: %v", err)
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" ir three"); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[2])+" ir three"); !ok {
 		t.Fatalf("original subject missing in expanded list on the Reset Message frame; rows=%q", irResultRowNames(h))
 	}
 
@@ -452,11 +454,11 @@ func TestRebaseInteractiveResultSameFrameUpdatesAndCacheHit(t *testing.T) {
 	}
 	h.ui.Command("selectAll")
 	h.ui.Type("abandoned draft")
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" abandoned draft"); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[2])+" abandoned draft"); !ok {
 		t.Fatalf("abandoned draft did not show before revert; rows=%q", irResultRowNames(h))
 	}
 	chooseIRActionUp(t, h, hashes[3], "Squash", "Pick")
-	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+irShort(hashes[2])+" ir three"); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleListItem, "Rebase result "+ops.IrShort(hashes[2])+" ir three"); !ok {
 		t.Fatalf("stale draft leaked into expanded result list after reverting Squash to Pick; rows=%q", irResultRowNames(h))
 	}
 
@@ -642,7 +644,7 @@ func TestRebaseInteractiveMessageWarning(t *testing.T) {
 	chooseIRActionUp(t, h, hashes[1], "Reword", "Pick")
 	chooseIRAction(t, h, hashes[1], "Pick", "Squash")
 	drainIRMessages(t, h)
-	if err := h.ui.Click("Edit Message " + irShort(hashes[0])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[0])); err != nil {
 		t.Fatalf("open the squash message editor: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()

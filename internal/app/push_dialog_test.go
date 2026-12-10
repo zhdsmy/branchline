@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // --- helpers ---
@@ -240,7 +241,7 @@ func TestPushDialogDefaultsPure(t *testing.T) {
 	}
 }
 
-// formatPushError leads with the lease reason when the porcelain output says
+// ops.FormatPushError leads with the lease reason when the porcelain output says
 // the remote moved since the last fetch, merges rejection reasons stderr
 // never printed, and leaves an unrelated error alone.
 func TestPushDialogFormatPushError(t *testing.T) {
@@ -250,9 +251,9 @@ func TestPushDialogFormatPushError(t *testing.T) {
 		Stderr:   "error: failed to push some refs to '/tmp/bare.git'",
 		Stdout:   []byte("!\trefs/heads/main:refs/heads/main\t[rejected] (stale info)\n"),
 	}
-	err := formatPushError(staleErr, true)
+	err := ops.FormatPushError(staleErr, true)
 	if err == nil {
-		t.Fatal("formatPushError returned nil for a stale lease rejection")
+		t.Fatal("ops.FormatPushError returned nil for a stale lease rejection")
 	}
 	if !strings.HasPrefix(err.Error(), "Force push rejected (stale info)") {
 		t.Fatalf("stale force push error = %q, want it to lead with the stale info reason", err)
@@ -260,7 +261,7 @@ func TestPushDialogFormatPushError(t *testing.T) {
 	if !strings.Contains(err.Error(), "refs/heads/main:refs/heads/main") {
 		t.Fatalf("stale error %q missing the rejected ref", err)
 	}
-	if err := formatPushError(staleErr, false); err == nil || !strings.HasPrefix(err.Error(), "Push rejected (stale info)") {
+	if err := ops.FormatPushError(staleErr, false); err == nil || !strings.HasPrefix(err.Error(), "Push rejected (stale info)") {
 		t.Fatalf("non-force stale error = %v, want the Push rejected prefix", err)
 	}
 
@@ -270,7 +271,7 @@ func TestPushDialogFormatPushError(t *testing.T) {
 		Stderr:   "error: failed to push some refs to '/tmp/bare.git'",
 		Stdout:   []byte("!\trefs/heads/main:refs/heads/main\t[rejected] (non-fast-forward)\n"),
 	}
-	err = formatPushError(nonFF, false)
+	err = ops.FormatPushError(nonFF, false)
 	if !strings.Contains(err.Error(), "(non-fast-forward)") {
 		t.Fatalf("merged error = %q, want the porcelain reason merged in", err)
 	}
@@ -281,15 +282,15 @@ func TestPushDialogFormatPushError(t *testing.T) {
 		Stderr:   "error: failed to push some refs\n! [rejected] (hook declined)\n",
 		Stdout:   []byte("!\trefs/heads/main:refs/heads/main\t[rejected] (hook declined)\n"),
 	}
-	if got := formatPushError(already, false); got.Error() != already.Error() {
+	if got := ops.FormatPushError(already, false); got.Error() != already.Error() {
 		t.Fatalf("already-reported reason got merged again: %q", got)
 	}
 
 	plain := errors.New("plain failure")
-	if got := formatPushError(plain, false); got.Error() != "plain failure" {
+	if got := ops.FormatPushError(plain, false); got.Error() != "plain failure" {
 		t.Fatalf("unrelated error changed: %q", got)
 	}
-	if got := formatPushError(nil, false); got != nil {
+	if got := ops.FormatPushError(nil, false); got != nil {
 		t.Fatalf("nil error became %v", got)
 	}
 }

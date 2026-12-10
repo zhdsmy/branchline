@@ -1,8 +1,6 @@
 package app
 
 import (
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -10,6 +8,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repository"
 )
 
@@ -164,7 +163,7 @@ func (a *app) openPushDialog() {
 		st.syncErr = errMsgPushNoRemote
 		return
 	}
-	cur := currentBranchOf(snap.Refs)
+	cur := ops.CurrentBranchOf(snap.Refs)
 	if cur == nil {
 		st.syncErr = errMsgPushNoBranch
 		return
@@ -190,7 +189,7 @@ func (a *app) openSidebarPushDialog(snap repository.Snapshot, br git.Branch, rem
 	if !a.session.Loaded() || a.session.LoadErr() != nil {
 		return
 	}
-	if findLocalBranch(snap.Refs, br.Name) == nil {
+	if ops.FindLocalBranch(snap.Refs, br.Name) == nil {
 		return
 	}
 	st := syncStateFor(a)
@@ -220,7 +219,7 @@ func pushDestProblem(raw string) string {
 	if normalizePushDest(raw) == "" {
 		return "Enter a remote branch name"
 	}
-	return validateBranchName(normalizePushDest(raw))
+	return ops.ValidateBranchName(normalizePushDest(raw))
 }
 
 // pushDialogCanSubmit reports whether the dialog's confirm button can run: a
@@ -336,22 +335,6 @@ func (a *app) pushDialog(c *ui.Context) {
 	}
 }
 
-// pushDialogRequest is the immutable description of one push the dialog
-// confirmed: the fields as the user set them and the repository state the
-// push was agreed against. The worker receives it by value and never reads
-// the dialog draft, the app, or the store.
-type pushDialogRequest struct {
-	branch             string
-	dest               string
-	remote             string
-	setUpstream        bool
-	force              bool
-	tags               bool
-	expectedBranchHash string
-	expectedHeadBranch string
-	expectedHead       string
-}
-
 // submitPushDialog captures every field and expectation on the UI thread,
 // closes the dialog first — an askpass modal of the push must never stack on
 // it — and pushes through the session's sync lifecycle: the askpass-enabled
@@ -362,21 +345,21 @@ func (a *app) submitPushDialog() {
 	if !st.open || a.session.Busy() {
 		return
 	}
-	req := pushDialogRequest{
-		branch:             st.branch,
-		dest:               normalizePushDest(st.dest),
-		remote:             st.remote,
-		setUpstream:        st.setUpstream,
-		force:              st.force,
-		tags:               st.tags,
-		expectedHeadBranch: st.expectHeadBranch,
-		expectedHead:       st.expectHead,
+	req := ops.PushDialogRequest{
+		Branch:             st.branch,
+		Dest:               normalizePushDest(st.dest),
+		Remote:             st.remote,
+		SetUpstream:        st.setUpstream,
+		Force:              st.force,
+		Tags:               st.tags,
+		ExpectedHeadBranch: st.expectHeadBranch,
+		ExpectedHead:       st.expectHead,
 	}
 	if b := pushDialogBranch(st); b != nil {
-		req.expectedBranchHash = b.Hash
+		req.ExpectedBranchHash = b.Hash
 	}
 	a.closePushDialog()
-	if req.branch == "" || req.remote == "" || req.dest == "" {
+	if req.Branch == "" || req.Remote == "" || req.Dest == "" {
 		return
 	}
 	syncSt := syncStateFor(a)
@@ -390,7 +373,7 @@ func (a *app) submitPushDialog() {
 	if !a.session.DoThen("Pushing", func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		note, err := pushDialogWithGuard(repo, req)
+		note, err := ops.PushDialogWithGuard(repo, req)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
@@ -403,161 +386,4 @@ func (a *app) submitPushDialog() {
 	}) {
 		syncSt.syncWorkerDone()
 	}
-}
-
-// pushDialogWithGuard re-validates the repository against what the Push
-// dialog captured before it pushes anything: the arguments themselves must
-// be safe names, status and refs must both be readable, HEAD and the
-// checked-out branch must still be exactly where the dialog saw them, the
-// target remote must still exist, and the pushed branch must still point at
-// the commit the dialog captured. The captured HEAD state is compared as it
-// is: a sidebar dialog opened with HEAD detached at a commit or unborn on an
-// orphan branch pushes exactly while the repository still sits in that same
-// state. Any check failing returns the error without running git push, so a
-// repository that moved behind the dialog's back is never written. Only then
-// does the push run — forced exclusively through --force-with-lease. Every
-// error is redacted before returning so credentials embedded in a remote URL
-// never reach any error display.
-func pushDialogWithGuard(repo *git.Repo, req pushDialogRequest) (note string, err error) {
-	defer func() {
-		if err != nil {
-			err = errors.New(git.RedactText(err.Error()))
-		}
-	}()
-	// The captured HEAD state is a branch name, a hash, or both — a born
-	// branch carries both, a detached HEAD only the hash, an unborn branch
-	// only the name. Both empty captures nothing at all: no readable HEAD
-	// state ever looks like that, so the request itself is incomplete.
-	if req.branch == "" || req.dest == "" || req.remote == "" || req.expectedBranchHash == "" || (req.expectedHeadBranch == "" && req.expectedHead == "") {
-		return "", fmt.Errorf("cannot push: the push request is incomplete")
-	}
-	if strings.HasPrefix(req.remote, "-") || strings.ContainsAny(req.remote, " \t\r\n\x00") {
-		return "", fmt.Errorf("cannot push: invalid remote")
-	}
-	if problem := validateBranchName(req.branch); problem != "" {
-		return "", fmt.Errorf("cannot push %s: %s", req.branch, problem)
-	}
-	if problem := validateBranchName(req.dest); problem != "" {
-		return "", fmt.Errorf("cannot push to %s: %s", req.dest, problem)
-	}
-	status, err2 := repo.Status()
-	if err2 != nil {
-		return "", fmt.Errorf("cannot push %s: reading the repository state failed: %w", req.branch, err2)
-	}
-	if status.Head != req.expectedHead || status.Branch != req.expectedHeadBranch {
-		return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.branch)
-	}
-	refs, err2 := repo.Refs()
-	if err2 != nil {
-		return "", fmt.Errorf("cannot push %s: reading repository references failed: %w", req.branch, err2)
-	}
-	if !slices.Contains(refs.Remotes, req.remote) {
-		return "", fmt.Errorf("cannot push %s: remote %q no longer exists", req.branch, req.remote)
-	}
-	local := findLocalBranch(refs, req.branch)
-	if local == nil {
-		return "", fmt.Errorf("cannot push %s: the branch no longer exists", req.branch)
-	}
-	if local.Hash != req.expectedBranchHash {
-		return "", fmt.Errorf("cannot push %s: the branch moved after the dialog opened; review the repository and try again", req.branch)
-	}
-	// The refs half of the HEAD check shares the torn-read refusal the status
-	// half already enforces: a born branch must still be the current one at
-	// the captured commit, while a detached or unborn HEAD must still find
-	// no current branch at all — one checked out now, at any commit, means
-	// the repository left the state the push was confirmed against.
-	cur := currentBranchOf(refs)
-	if req.expectedHeadBranch != "" && req.expectedHead != "" {
-		if cur == nil || cur.Name != req.expectedHeadBranch || cur.Hash != req.expectedHead {
-			return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.branch)
-		}
-	} else if cur != nil {
-		return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.branch)
-	}
-	note, err2 = repo.PushNote(req.remote, req.branch, req.dest, req.setUpstream, req.force, req.tags)
-	if err2 != nil {
-		return "", formatPushError(err2, req.force)
-	}
-	return note, nil
-}
-
-// pushRejection is one reference a git push --porcelain run refused: the
-// source and destination of the update and git's one-line reason.
-type pushRejection struct {
-	src     string
-	dst     string
-	summary string
-}
-
-// pushRejections reads the rejected lines of a push --porcelain output: the
-// ones led by "!". Git writes them to standard output while standard error
-// carries only the generic failure, so lease rejections would otherwise lose
-// their reason on the way to the toolbar.
-func pushRejections(stdout []byte) []pushRejection {
-	var out []pushRejection
-	for line := range strings.Lines(string(stdout)) {
-		line = strings.TrimRight(line, "\r\n")
-		if !strings.HasPrefix(line, "!\t") {
-			continue
-		}
-		rest := strings.TrimPrefix(line, "!\t")
-		spec, summary, _ := strings.Cut(rest, "\t")
-		src, dst, _ := strings.Cut(spec, ":")
-		out = append(out, pushRejection{src: src, dst: dst, summary: strings.TrimSpace(summary)})
-	}
-	return out
-}
-
-// formatPushError turns a failed push into the error the user reads. A lease
-// rejection — the remote moved since the last fetch, so --force-with-lease
-// refused — answers with the reason first, because both the session error
-// and the 240-pixel toolbar strip cut off anything trailing. Other rejected
-// references merge their porcelain reason into the error when the error does
-// not already carry it: git prints those to standard output only.
-func formatPushError(err error, force bool) error {
-	if err == nil {
-		return nil
-	}
-	text := err.Error()
-	var rejects []pushRejection
-	var ge *git.Error
-	if errors.As(err, &ge) {
-		rejects = pushRejections(ge.Stdout)
-	}
-	stale := strings.Contains(strings.ToLower(text), "stale info")
-	if !stale {
-		for _, r := range rejects {
-			if strings.Contains(strings.ToLower(r.summary), "stale info") {
-				stale = true
-				break
-			}
-		}
-	}
-	if stale {
-		prefix := "Push rejected (stale info)"
-		if force {
-			prefix = "Force push rejected (stale info)"
-		}
-		msg := prefix + ": remote was updated since your last fetch; fetch and review before retrying."
-		var refs []string
-		for _, r := range rejects {
-			if strings.Contains(strings.ToLower(r.summary), "stale info") && r.src != "" {
-				refs = append(refs, r.src+":"+r.dst)
-			}
-		}
-		if len(refs) > 0 {
-			msg += " Rejected: " + strings.Join(refs, ", ") + "."
-		}
-		return errors.New(msg)
-	}
-	var extra []string
-	for _, r := range rejects {
-		if r.summary != "" && !strings.Contains(text, r.summary) {
-			extra = append(extra, r.summary)
-		}
-	}
-	if len(extra) > 0 {
-		return errors.New(text + "; " + strings.Join(extra, "; "))
-	}
-	return err
 }

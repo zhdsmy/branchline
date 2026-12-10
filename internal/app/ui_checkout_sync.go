@@ -1,12 +1,10 @@
 package app
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -193,50 +191,6 @@ func (a *app) submitCheckoutSync() {
 		a.toast = "Cannot save settings: " + err.Error()
 	}
 	a.session.Do("Checking out "+branch, func(repo *git.Repo) error {
-		return checkoutSyncWithGuard(repo, branch, expectHash, upstream, action, stash)
+		return ops.CheckoutSyncWithGuard(repo, branch, expectHash, upstream, action, stash)
 	})
-}
-
-// checkoutSyncWithGuard re-validates the repository against what the Checkout
-// and Sync dialog captured before it switches anything: no merge, rebase,
-// cherry-pick or revert may be in progress, the branch must still exist and
-// point at the commit the dialog opened against, and its upstream must still
-// be the same live upstream. A fast-forward additionally refuses a branch
-// that has commits the upstream does not, since only merge, rebase or reset
-// can reconcile those. Any check failing returns the error without touching
-// HEAD, the index, the working tree or any ref.
-func checkoutSyncWithGuard(repo *git.Repo, branch, expectHash, upstream string, action git.SyncAction, stash bool) error {
-	switch action {
-	case git.SyncFastForward, git.SyncMerge, git.SyncRebase, git.SyncReset:
-	default:
-		return fmt.Errorf("cannot checkout %s: unknown action", branch)
-	}
-	if branch == "" || upstream == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, " \t\r\n\x00") || strings.HasPrefix(upstream, "-") || strings.ContainsAny(upstream, "\x00\r\n") {
-		return fmt.Errorf("cannot checkout: invalid branch or upstream")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot checkout %s: reading the repository state failed: %w", branch, err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot checkout %s: a %s is in progress; finish or abort it first", branch, st.State)
-	}
-	refs, err := repo.Refs()
-	if err != nil {
-		return fmt.Errorf("cannot checkout %s: reading repository references failed: %w", branch, err)
-	}
-	br := findLocalBranch(refs, branch)
-	if br == nil || br.Hash != expectHash || br.Upstream != upstream || br.Gone {
-		return fmt.Errorf("cannot checkout %s: the branch or its upstream changed after the dialog opened; review the repository and try again", branch)
-	}
-	if action == git.SyncFastForward {
-		ahead, err := repo.CommitsBetween(upstream, branch)
-		if err != nil {
-			return fmt.Errorf("cannot checkout %s: comparing it with %s failed: %w", branch, upstream, err)
-		}
-		if ahead > 0 {
-			return fmt.Errorf("cannot fast-forward %s: it has commits that %s does not; choose Merge, Rebase or Reset instead", branch, upstream)
-		}
-	}
-	return repo.CheckoutAndSync(branch, upstream, action, stash, false)
 }

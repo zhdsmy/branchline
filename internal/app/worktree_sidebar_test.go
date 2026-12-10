@@ -20,6 +20,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -1240,7 +1241,7 @@ func TestWorktreeMenuFromLinkedCheckout(t *testing.T) {
 	}
 }
 
-// removeWorktreeWithGuard refuses the main worktree (even when not current),
+// ops.RemoveWorktreeWithGuard refuses the main worktree (even when not current),
 // refuses the current worktree (even when not main), and refuses when
 // reading the worktree list fails — never invoking git worktree remove in
 // any of those cases.
@@ -1274,7 +1275,7 @@ func TestWorktreeRemoveGuardRefusesMainCurrentAndReadError(t *testing.T) {
 	// From the linked checkout: list[0] is mainPath (Current=false), list[1] is linked (Current=true).
 	logMain := git.NewCommandLog()
 	linkedRepoMain := git.New(&git.LocalExecutor{Dir: linked}).WithCommandLog(logMain)
-	if err := removeWorktreeWithGuard(linkedRepoMain, mainPath, true); err == nil || !strings.Contains(err.Error(), "main worktree") {
+	if err := ops.RemoveWorktreeWithGuard(linkedRepoMain, mainPath, true); err == nil || !strings.Contains(err.Error(), "main worktree") {
 		t.Fatalf("guard on main worktree err = %v, want main worktree refusal", err)
 	}
 	assertNoRemove(t, "main worktree", logMain, true)
@@ -1284,7 +1285,7 @@ func TestWorktreeRemoveGuardRefusesMainCurrentAndReadError(t *testing.T) {
 
 	logCurrent := git.NewCommandLog()
 	linkedRepoCur := git.New(&git.LocalExecutor{Dir: linked}).WithCommandLog(logCurrent)
-	if err := removeWorktreeWithGuard(linkedRepoCur, linked, true); err == nil || !strings.Contains(err.Error(), "current worktree") {
+	if err := ops.RemoveWorktreeWithGuard(linkedRepoCur, linked, true); err == nil || !strings.Contains(err.Error(), "current worktree") {
 		t.Fatalf("guard on current worktree err = %v, want current worktree refusal", err)
 	}
 	assertNoRemove(t, "current worktree", logCurrent, true)
@@ -1295,7 +1296,7 @@ func TestWorktreeRemoveGuardRefusesMainCurrentAndReadError(t *testing.T) {
 	// Read error: non-git directory causes Worktrees() to fail before remove.
 	logErr := git.NewCommandLog()
 	notRepo := git.New(&git.LocalExecutor{Dir: t.TempDir()}).WithCommandLog(logErr)
-	if err := removeWorktreeWithGuard(notRepo, linked, true); err == nil {
+	if err := ops.RemoveWorktreeWithGuard(notRepo, linked, true); err == nil {
 		t.Fatal("guard succeeded although reading worktree list failed")
 	}
 	assertNoRemove(t, "read error", logErr, false)

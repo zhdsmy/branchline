@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -272,7 +273,7 @@ func interactiveRebaseMessagesBlocker(rows []*interactiveRebaseRow, targets map[
 			continue
 		}
 		if strings.TrimSpace(message) == "" {
-			validation = "Commit " + irShort(hash) + " needs a commit message."
+			validation = "Commit " + ops.IrShort(hash) + " needs a commit message."
 		}
 	}
 	return loading, failure, validation
@@ -414,7 +415,7 @@ func (a *app) interactiveRebaseRowMessageButton(c *ui.Context, p palette, st *in
 	if _, drafted := ms.drafts[row.hash]; drafted {
 		text += " •"
 	}
-	if ui.Button(c.Key("ir-msg-btn-"+row.hash), text).Label("Edit Message "+irShort(row.hash)).FontSize(11).Padding(2, 6).Shrink(0).Clicked() {
+	if ui.Button(c.Key("ir-msg-btn-"+row.hash), text).Label("Edit Message "+ops.IrShort(row.hash)).FontSize(11).Padding(2, 6).Shrink(0).Clicked() {
 		if ms.editingHash == row.hash {
 			a.closeInteractiveRebaseMessageEditor()
 		} else {
@@ -515,7 +516,7 @@ func (a *app) interactiveRebaseMessagePanel(c *ui.Context, p palette, st *intera
 	if !ok {
 		return
 	}
-	short := irShort(ms.editingHash)
+	short := ops.IrShort(ms.editingHash)
 	title := "Message for " + short
 	if len(chain.squash) > 0 {
 		title = "Squash message for " + short
@@ -662,7 +663,7 @@ func (a *app) buildInteractiveRebasePlan(st *interactiveRebaseUIState) ([]git.Re
 			return nil, fmt.Errorf("cannot rebase: the commit messages are still loading")
 		}
 		if strings.TrimSpace(message) == "" {
-			return nil, fmt.Errorf("cannot rebase: commit %s needs a commit message", irShort(parent.hash))
+			return nil, fmt.Errorf("cannot rebase: commit %s needs a commit message", ops.IrShort(parent.hash))
 		}
 		plan[chain.tail].PreparedMessage = message
 		if parent.action == "Reword" {

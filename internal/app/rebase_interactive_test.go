@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 )
 
@@ -75,9 +76,9 @@ func drainIRPlan(t *testing.T, h *testHarness) {
 // of any text.
 func irRowY(t *testing.T, h *testHarness, hash string) float32 {
 	t.Helper()
-	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hash))
+	sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hash))
 	if !ok {
-		t.Fatalf("action choice of %s missing; texts=%q", irShort(hash), h.ui.Texts())
+		t.Fatalf("action choice of %s missing; texts=%q", ops.IrShort(hash), h.ui.Texts())
 	}
 	return sel.Bounds.Y
 }
@@ -88,7 +89,7 @@ func irRowY(t *testing.T, h *testHarness, hash string) float32 {
 // choice list order is fixed, so the keys reach exactly the action asked for.
 func chooseIRAction(t *testing.T, h *testHarness, hash, from, action string) {
 	t.Helper()
-	label := "Action " + irShort(hash)
+	label := "Action " + ops.IrShort(hash)
 	if err := h.ui.Click(label); err != nil {
 		t.Fatalf("click %q: %v\ntexts=%q", label, err, h.ui.Texts())
 	}
@@ -103,7 +104,7 @@ func chooseIRAction(t *testing.T, h *testHarness, hash, from, action string) {
 	h.ui.Frame()
 	row := irRowOf(t, h, hash)
 	if row.action != action {
-		t.Fatalf("action of %s = %q after choosing, want %q", irShort(hash), row.action, action)
+		t.Fatalf("action of %s = %q after choosing, want %q", ops.IrShort(hash), row.action, action)
 	}
 }
 
@@ -114,7 +115,7 @@ func irRowOf(t *testing.T, h *testHarness, hash string) *interactiveRebaseRow {
 			return row
 		}
 	}
-	t.Fatalf("no plan row for %s", irShort(hash))
+	t.Fatalf("no plan row for %s", ops.IrShort(hash))
 	return nil
 }
 
@@ -308,7 +309,7 @@ func TestRebaseInteractiveRowsNewestFirstAndLayout(t *testing.T) {
 	for i := 0; i+1 < len(exec); i++ {
 		// exec[i] is older than exec[i+1], so exec[i+1] displays higher.
 		if ya, yb := irRowY(t, h, exec[i+1]), irRowY(t, h, exec[i]); ya >= yb {
-			t.Fatalf("row of %s (newer) at y=%v not above row of %s (older) at y=%v", irShort(exec[i+1]), ya, irShort(exec[i]), yb)
+			t.Fatalf("row of %s (newer) at y=%v not above row of %s (older) at y=%v", ops.IrShort(exec[i+1]), ya, ops.IrShort(exec[i]), yb)
 		}
 	}
 
@@ -325,16 +326,16 @@ func TestRebaseInteractiveRowsNewestFirstAndLayout(t *testing.T) {
 	// The boundary rows disable the move that would leave the plan.
 	top := hashes[len(hashes)-1]
 	bottom := hashes[0]
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+irShort(top)); !ok || !btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+ops.IrShort(top)); !ok || !btn.Disabled {
 		t.Fatalf("Move Up of the top row = %+v found=%v, want present and disabled", btn, ok)
 	}
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+irShort(bottom)); !ok || !btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+ops.IrShort(bottom)); !ok || !btn.Disabled {
 		t.Fatalf("Move Down of the bottom row = %+v found=%v, want present and disabled", btn, ok)
 	}
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+irShort(top)); !ok || btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+ops.IrShort(top)); !ok || btn.Disabled {
 		t.Fatalf("Move Down of the top row = %+v found=%v, want present and enabled", btn, ok)
 	}
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+irShort(bottom)); !ok || btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+ops.IrShort(bottom)); !ok || btn.Disabled {
 		t.Fatalf("Move Up of the bottom row = %+v found=%v, want present and enabled", btn, ok)
 	}
 
@@ -345,11 +346,11 @@ func TestRebaseInteractiveRowsNewestFirstAndLayout(t *testing.T) {
 		t.Fatal("no dialog present")
 	}
 	for _, hash := range hashes {
-		sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hash))
+		sel, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hash))
 		if !ok {
-			t.Fatalf("action choice of %s missing", irShort(hash))
+			t.Fatalf("action choice of %s missing", ops.IrShort(hash))
 		}
-		for _, label := range []string{"Move Up " + irShort(hash), "Move Down " + irShort(hash)} {
+		for _, label := range []string{"Move Up " + ops.IrShort(hash), "Move Down " + ops.IrShort(hash)} {
 			btn, ok := h.ui.AccessByRole(ui.RoleButton, label)
 			if !ok {
 				t.Fatalf("%s missing", label)
@@ -359,7 +360,7 @@ func TestRebaseInteractiveRowsNewestFirstAndLayout(t *testing.T) {
 			}
 			assertInside(t, btn.Bounds, dlg.Bounds, label)
 		}
-		assertInside(t, sel.Bounds, dlg.Bounds, "Action "+irShort(hash))
+		assertInside(t, sel.Bounds, dlg.Bounds, "Action "+ops.IrShort(hash))
 	}
 	assertDialogLayout(t, h, "Cancel", "Rebase")
 
@@ -386,11 +387,11 @@ func TestRebaseInteractiveMoveRowsReplaysFormOrder(t *testing.T) {
 
 	// ir three is the second row from the top; moving it up twice makes it
 	// the newest commit of the replay: execution order one, two, four, three.
-	if err := h.ui.Click("Move Up " + irShort(hashes[2])); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hashes[2])); err != nil {
 		t.Fatalf("move ir three up once: %v", err)
 	}
 	h.ui.Frame()
-	if err := h.ui.Click("Move Up " + irShort(hashes[2])); err != nil {
+	if err := h.ui.Click("Move Up " + ops.IrShort(hashes[2])); err != nil {
 		t.Fatalf("move ir three up twice: %v", err)
 	}
 	h.ui.Frame()
@@ -398,27 +399,27 @@ func TestRebaseInteractiveMoveRowsReplaysFormOrder(t *testing.T) {
 	topY := irRowY(t, h, hashes[2])
 	for _, other := range []string{hashes[0], hashes[1], hashes[3]} {
 		if y := irRowY(t, h, other); y <= topY {
-			t.Fatalf("row of %s at y=%v not below the moved row at y=%v", irShort(other), y, topY)
+			t.Fatalf("row of %s at y=%v not below the moved row at y=%v", ops.IrShort(other), y, topY)
 		}
 	}
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+irShort(hashes[2])); !ok || !btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Up "+ops.IrShort(hashes[2])); !ok || !btn.Disabled {
 		t.Fatalf("Move Up of the moved-to-top row = %+v found=%v, want disabled", btn, ok)
 	}
 
 	// ir two sits just above the bottom row ir one; moving it down once
 	// makes it the oldest commit of the replay, swapping places with ir
 	// one. Execution order is then two, one, four, three.
-	if err := h.ui.Click("Move Down " + irShort(hashes[1])); err != nil {
+	if err := h.ui.Click("Move Down " + ops.IrShort(hashes[1])); err != nil {
 		t.Fatalf("move ir two down: %v", err)
 	}
 	h.ui.Frame()
 	bottomY := irRowY(t, h, hashes[1])
 	for _, other := range []string{hashes[0], hashes[2], hashes[3]} {
 		if y := irRowY(t, h, other); y >= bottomY {
-			t.Fatalf("row of %s at y=%v not above the moved-down row at y=%v", irShort(other), y, bottomY)
+			t.Fatalf("row of %s at y=%v not above the moved-down row at y=%v", ops.IrShort(other), y, bottomY)
 		}
 	}
-	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+irShort(hashes[1])); !ok || !btn.Disabled {
+	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Move Down "+ops.IrShort(hashes[1])); !ok || !btn.Disabled {
 		t.Fatalf("Move Down of the moved-to-bottom row = %+v found=%v, want disabled", btn, ok)
 	}
 
@@ -905,7 +906,7 @@ func TestRebaseInteractiveGuardPlanChanged(t *testing.T) {
 	}
 	mainBefore := gitOutTrim(t, repo.Path(), "rev-parse", "main")
 
-	err = interactiveRebaseWithGuard(live, rewritten, "main", onto, plan)
+	err = ops.InteractiveRebaseWithGuard(live, rewritten, "main", onto, plan)
 	if err == nil || !strings.Contains(err.Error(), "commits in the rebase range changed") {
 		t.Fatalf("guarded rebase with a stale plan = %v, want a range-changed refusal", err)
 	}
@@ -941,7 +942,7 @@ func TestRebaseInteractivePlanReadFailureAndRetry(t *testing.T) {
 	if !hasExactText(h.ui, "Retry") {
 		t.Fatalf("Retry missing after the failed read; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); ok {
 		t.Fatal("plan rows rendered despite the failed read")
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || !btn.Disabled {
@@ -953,7 +954,7 @@ func TestRebaseInteractivePlanReadFailureAndRetry(t *testing.T) {
 		t.Fatalf("click Retry: %v", err)
 	}
 	h.drain()
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("plan rows missing after Retry; texts=%q", h.ui.Texts())
 	}
 	if btn, ok := h.ui.AccessByRole(ui.RoleButton, "Rebase"); !ok || btn.Disabled {
@@ -1060,7 +1061,7 @@ func TestRebaseInteractiveDropLoopbackSSH(t *testing.T) {
 	openSSHHistoryPage(t, h, repo)
 	openIRDialog(t, h, onto, "initial commit")
 	drainIRPlan(t, h)
-	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RolePopUpButton, "Action "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("SSH plan rows missing; texts=%q", h.ui.Texts())
 	}
 

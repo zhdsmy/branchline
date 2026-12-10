@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // irCacheFixture builds the base commit plus the four linear commits of the
@@ -49,12 +51,12 @@ func TestDraftPlanCacheRebaseInPlaceEditKeepsCachedResults(t *testing.T) {
 	// message button in the same gesture. Reverting to Pick removes it again.
 	chooseIRAction(t, h, hashes[3], "Pick", "Squash")
 	drainIRMessages(t, h)
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[2])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[2])); !ok {
 		t.Fatalf("positive control: chain parent button missing after choosing Squash; texts=%q", h.ui.Texts())
 	}
 	chooseIRActionUp(t, h, hashes[3], "Squash", "Pick")
 	h.ui.Frame()
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[2])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[2])); ok {
 		t.Fatal("positive control: chain parent button survived reverting to Pick")
 	}
 
@@ -65,7 +67,7 @@ func TestDraftPlanCacheRebaseInPlaceEditKeepsCachedResults(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		h.ui.Frame()
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[2])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[2])); ok {
 		t.Fatal("in-place action edit recomputed the fold chains: the cache never held")
 	}
 	if h.ui.HasText("needs a commit message") {
@@ -115,27 +117,27 @@ func TestDraftPlanCacheRebaseUIEditsInvalidateCache(t *testing.T) {
 	// Squash the newest commit: the chain parent is the second newest.
 	chooseIRAction(t, h, hashes[3], "Pick", "Squash")
 	drainIRMessages(t, h)
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[2])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[2])); !ok {
 		t.Fatalf("chain parent button missing after choosing Squash; texts=%q", h.ui.Texts())
 	}
 
 	// Moving the squash member down twice re-folds it under ir two and then
 	// under ir one: the message button walks the chain parents and leaves
 	// every row the chain no longer belongs to.
-	mustClick(t, h, "Move Down "+irShort(hashes[3]))
+	mustClick(t, h, "Move Down "+ops.IrShort(hashes[3]))
 	h.ui.Frame()
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[1])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[1])); !ok {
 		t.Fatalf("chain parent button missing on ir two after the first move; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[2])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[2])); ok {
 		t.Fatal("chain parent button kept on ir three after the first move")
 	}
-	mustClick(t, h, "Move Down "+irShort(hashes[3]))
+	mustClick(t, h, "Move Down "+ops.IrShort(hashes[3]))
 	h.ui.Frame()
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[0])); !ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[0])); !ok {
 		t.Fatalf("chain parent button missing on ir one after the second move; texts=%q", h.ui.Texts())
 	}
-	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+irShort(hashes[1])); ok {
+	if _, ok := h.ui.AccessByRole(ui.RoleButton, "Edit Message "+ops.IrShort(hashes[1])); ok {
 		t.Fatal("chain parent button kept on ir two after the second move")
 	}
 	// ir one joined the chain with the second move, and its original message
@@ -144,12 +146,12 @@ func TestDraftPlanCacheRebaseUIEditsInvalidateCache(t *testing.T) {
 
 	// Saving a blank message in the editor is a draft like any other text: the
 	// validation names the chain parent and the start button disables.
-	if err := h.ui.Click("Edit Message " + irShort(hashes[0])); err != nil {
+	if err := h.ui.Click("Edit Message " + ops.IrShort(hashes[0])); err != nil {
 		t.Fatalf("click Edit Message: %v\ntexts=%q", err, h.ui.Texts())
 	}
 	h.ui.Frame()
 	replaceIRMessage(t, h, "   ")
-	validation := "Commit " + irShort(hashes[0]) + " needs a commit message."
+	validation := "Commit " + ops.IrShort(hashes[0]) + " needs a commit message."
 	if !h.ui.HasText(validation) {
 		t.Fatalf("blank-message validation missing; texts=%q", h.ui.Texts())
 	}

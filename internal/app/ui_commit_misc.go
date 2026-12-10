@@ -1,12 +1,12 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // commitMiscUIState is the per-app state of the commit context menu items
@@ -173,39 +173,6 @@ func (a *app) submitCheckout() {
 	expectedBranch := st.checkoutBranch
 	a.closeCheckoutModal()
 	a.checkoutOfferingStash("Checking out commit", shortTagHash(target), func(repo *git.Repo, force bool) error {
-		return checkoutWithGuard(repo, expectedHead, expectedBranch, target, force)
+		return ops.CheckoutWithGuard(repo, expectedHead, expectedBranch, target, force)
 	})
-}
-
-// checkoutWithGuard re-validates the repository against what the Checkout
-// Commit confirmation captured before it detaches HEAD: the status must still
-// be readable, no merge, rebase, cherry-pick or revert may be in progress,
-// HEAD and the branch must still be exactly where the confirmation saw them,
-// and the target commit must still exist. Only then does the checkout run —
-// plain, so Git itself refuses when local changes would be overwritten,
-// without touching the working tree, the index or HEAD. The checks run on
-// every attempt, including the retry a blocked checkout offers: force is the
-// retry's choice alone and decides whether git may discard what is in the
-// way.
-func checkoutWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash string, force bool) error {
-	if targetHash == "" {
-		return fmt.Errorf("cannot check out: no target commit")
-	}
-	st, err := repo.Status()
-	if err != nil {
-		return fmt.Errorf("cannot check out: reading the repository state failed: %w", err)
-	}
-	if st.State != "" {
-		return fmt.Errorf("cannot check out: a %s is in progress; finish or abort it first", st.State)
-	}
-	if st.Head != expectedHead || st.Branch != expectedBranch {
-		return fmt.Errorf("cannot check out: HEAD or the current branch changed after the dialog opened; review the repository and try again")
-	}
-	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
-		return fmt.Errorf("cannot check out: the target commit %s no longer exists: %w", targetHash, err)
-	}
-	if force {
-		return repo.CheckoutForce(targetHash)
-	}
-	return repo.Checkout(targetHash)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -665,14 +666,14 @@ func (a *app) fileInspectorView(c *ui.Context, p palette) {
 			ui.Text(c, st.path).FontSize(12.5).FontWeight(600).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			badge := st.blameRev
 			if badge != "HEAD" {
-				badge = shortChangesHash(badge)
+				badge = ops.ShortChangesHash(badge)
 			}
 			if st.mode == inspectorModeLines && st.lines.active {
 				// The line range the mode walks, at the revision the blame
 				// resolved to: Line 7 at abc1234, Lines 3–5 at abc1234.
 				at := st.lines.rev
 				if at != "HEAD" {
-					at = shortChangesHash(at)
+					at = ops.ShortChangesHash(at)
 				}
 				if st.lines.start == st.lines.end {
 					badge = "Line " + strconv.Itoa(st.lines.start) + " at " + at
@@ -1044,7 +1045,7 @@ func (a *app) fileBlameInfoBar(c *ui.Context, p palette) {
 	}
 	ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 	ui.Row(c.Key("file-blame-info")).FillWidth().Padding(6, 12).Gap(14).AlignItems(ui.Center).Shrink(0).Children(func() {
-		ui.Text(c, shortChangesHash(l.Hash)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.text).SingleLine().Shrink(0)
+		ui.Text(c, ops.ShortChangesHash(l.Hash)).Font("monospace").FontSize(11.5).FontWeight(600).TextColor(p.text).SingleLine().Shrink(0)
 		ui.Text(c, l.Author).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(0)
 		if !l.Date.IsZero() {
 			ui.Text(c, l.Date.Format("2006-01-02")).FontSize(11.5).TextColor(p.muted).SingleLine().Shrink(0)
