@@ -26,7 +26,7 @@ func setupScreenshotUpdateAvailable(t *testing.T) *testHarness {
 	}
 	for _, want := range []string{
 		"Check for Updates",
-		"Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.",
+		"Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".",
 		"This is a pre-release.",
 		"Later",
 		"Open Download Page",

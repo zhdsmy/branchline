@@ -71,7 +71,7 @@ func TestUpdateCheckAutoPromptsOnce(t *testing.T) {
 	}
 	h.ui.Frame()
 	for _, want := range []string{
-		"Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.",
+		"Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".",
 		"This is a pre-release.",
 	} {
 		if !h.ui.HasText(want) {
@@ -104,7 +104,7 @@ func TestUpdateCheckAutoSameVersionNeverReprompts(t *testing.T) {
 	updateCheckTick(h.app)
 	h.drain()
 	h.ui.Frame()
-	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".") {
 		t.Fatalf("fixture: the first prompt did not show; texts=%q", h.ui.Texts())
 	}
 	mustClick(t, h, "Later")
@@ -239,14 +239,14 @@ func TestUpdateCheckAutoDefersBehindOpenDialogs(t *testing.T) {
 	if st.pendingVersion != "0.2.0-alpha.10" {
 		t.Fatalf("pending version = %q, want the newer release remembered for later", st.pendingVersion)
 	}
-	if h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+	if h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".") {
 		t.Fatal("the prompt text is visible while the other dialog is open")
 	}
 
 	// The other dialog closes through its real Cancel button: the prompt takes its place.
 	mustClick(t, h, "Cancel")
 	h.ui.Frame()
-	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".") {
 		t.Fatalf("the deferred prompt did not show after the dialog closed; texts=%q", h.ui.Texts())
 	}
 	if st.pendingVersion != "" {
@@ -258,7 +258,7 @@ func TestUpdateCheckAutoDefersBehindOpenDialogs(t *testing.T) {
 // pending — but both record their check time, because the check did run.
 func TestUpdateCheckAutoSilentWhenLatestOrFailed(t *testing.T) {
 	latestJSON := `[
-	 {"tag_name":"v0.2.0-alpha.4","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v0.2.0-alpha.4","draft":false,"prerelease":true}
+	 {"tag_name":"v` + releaseVersion + `","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v` + releaseVersion + `","draft":false,"prerelease":true}
 	]`
 	for name, fixture := range map[string]struct {
 		status int
@@ -349,7 +349,7 @@ func TestUpdateCheckAutoDefaultsOnForOldStores(t *testing.T) {
 // and the newer release prompts only after the user closes it.
 func TestUpdateCheckAutoDoesNotOverwriteOpenManualDialog(t *testing.T) {
 	var body atomic.Value
-	body.Store(`[{"tag_name":"v0.2.0-alpha.4","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v0.2.0-alpha.4","draft":false,"prerelease":true}]`)
+	body.Store(`[{"tag_name":"v` + releaseVersion + `","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v` + releaseVersion + `","draft":false,"prerelease":true}]`)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -365,7 +365,7 @@ func TestUpdateCheckAutoDoesNotOverwriteOpenManualDialog(t *testing.T) {
 
 	clickMenuItem(t, rig, menuIDCheckForUpdates)
 	h.drain()
-	if !h.ui.HasText("Branchline 0.2.0-alpha.4 is the latest version.") {
+	if !h.ui.HasText("Branchline " + releaseVersion + " is the latest version.") {
 		t.Fatalf("fixture: manual latest dialog missing; texts=%q", h.ui.Texts())
 	}
 
@@ -379,17 +379,17 @@ func TestUpdateCheckAutoDoesNotOverwriteOpenManualDialog(t *testing.T) {
 	if got := hits.Load(); got != 2 {
 		t.Fatalf("server saw %d requests, want 2", got)
 	}
-	if !h.ui.HasText("Branchline 0.2.0-alpha.4 is the latest version.") {
+	if !h.ui.HasText("Branchline " + releaseVersion + " is the latest version.") {
 		t.Fatalf("automatic check overwrote open manual dialog; texts=%q", h.ui.Texts())
 	}
-	if h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+	if h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".") {
 		t.Fatalf("automatic prompt replaced open manual dialog; texts=%q", h.ui.Texts())
 	}
 
 	// Dismissing the manual dialog lets the pending newer release prompt.
 	mustClick(t, h, "OK")
 	h.ui.Frame()
-	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.") {
+	if !h.ui.HasText("Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".") {
 		t.Fatalf("pending automatic prompt did not appear after closing manual dialog; texts=%q", h.ui.Texts())
 	}
 }

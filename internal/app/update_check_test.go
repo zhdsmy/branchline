@@ -86,7 +86,7 @@ func TestUpdateCheckManualAvailablePrerelease(t *testing.T) {
 
 	h.drain()
 	for _, want := range []string{
-		"Branchline 0.2.0-alpha.10 is available. You have 0.2.0-alpha.4.",
+		"Branchline 0.2.0-alpha.10 is available. You have " + releaseVersion + ".",
 		"This is a pre-release.",
 		"Later",
 		"Open Download Page",
@@ -136,7 +136,7 @@ func TestUpdateCheckManualStableReleaseLater(t *testing.T) {
 
 	clickMenuItem(t, rig, menuIDCheckForUpdates)
 	h.drain()
-	if !h.ui.HasText("Branchline 0.3.0 is available. You have 0.2.0-alpha.4.") {
+	if !h.ui.HasText("Branchline 0.3.0 is available. You have " + releaseVersion + ".") {
 		t.Fatalf("available dialog missing the stable version line; texts=%q", h.ui.Texts())
 	}
 	if h.ui.HasText("This is a pre-release.") {
@@ -158,7 +158,7 @@ func TestUpdateCheckManualStableReleaseLater(t *testing.T) {
 func TestUpdateCheckManualAlreadyLatest(t *testing.T) {
 	var hits atomic.Int32
 	srv := releasesFixtureServer(t, http.StatusOK, `[
-	 {"tag_name":"v0.2.0-alpha.4","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v0.2.0-alpha.4","draft":false,"prerelease":true},
+	 {"tag_name":"v`+releaseVersion+`","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v`+releaseVersion+`","draft":false,"prerelease":true},
 	 {"tag_name":"v0.2.0-alpha.2","html_url":"https://github.com/zhdsmy/branchline/releases/tag/v0.2.0-alpha.2","draft":false,"prerelease":true}
 	]`, &hits)
 
@@ -168,7 +168,7 @@ func TestUpdateCheckManualAlreadyLatest(t *testing.T) {
 
 	clickMenuItem(t, rig, menuIDCheckForUpdates)
 	h.drain()
-	if !h.ui.HasText("Branchline 0.2.0-alpha.4 is the latest version.") {
+	if !h.ui.HasText("Branchline " + releaseVersion + " is the latest version.") {
 		t.Fatalf("latest dialog missing its line; texts=%q", h.ui.Texts())
 	}
 	if h.ui.HasText("This is a pre-release.") {

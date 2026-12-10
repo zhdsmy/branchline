@@ -6,4 +6,4 @@ package app
 // bundle's CFBundleShortVersionString comes from — a test pins the match,
 // and scripts/release-zip.sh reads this constant for the version it
 // packages, refusing any --version that differs.
-const releaseVersion = "0.2.0-alpha.4"
+const releaseVersion = "0.2.0-alpha.5"
