@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -60,7 +61,7 @@ type largeFilesUIState struct {
 	open     bool
 	files    []git.StagedFileSize
 	canTrack bool
-	plan     commitPlan
+	plan     changesview.CommitPlan
 	planHeld bool
 }
 
@@ -80,7 +81,7 @@ func largeFilesUI(a *app) *largeFilesUIState {
 // openLargeFilesDialog records the refusal's files and the captured plan
 // and opens the dialog: the commit box keeps exactly what the user typed,
 // and the buttons answer from these values alone.
-func (a *app) openLargeFilesDialog(plan commitPlan, files []git.StagedFileSize, canTrack bool) {
+func (a *app) openLargeFilesDialog(plan changesview.CommitPlan, files []git.StagedFileSize, canTrack bool) {
 	st := largeFilesUI(a)
 	*st = largeFilesUIState{
 		repoGen:  a.session.Generation(),

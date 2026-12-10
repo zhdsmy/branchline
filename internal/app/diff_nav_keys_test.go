@@ -527,7 +527,7 @@ func TestDiffNavKeysAtEndsKeepListsStill(t *testing.T) {
 	h.ui.Frame()
 	mustClick(t, h, "Unstaged file-12.txt")
 	h.drain()
-	changesRows := len(h.app.changesView.listCache.rows)
+	changesRows := len(h.app.changesView.listCache.Rows)
 	assertListStaysPut(h, "changes file list", &h.app.changesView.list, changesRows, func() {
 		if got := h.app.changesView.selectedPath; got != "file-12.txt" || h.app.changesView.selectedStaged {
 			t.Fatalf("changes selection = (%q, staged=%v), want (file-12.txt, false)", got, h.app.changesView.selectedStaged)

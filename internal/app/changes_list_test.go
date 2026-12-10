@@ -66,11 +66,11 @@ func TestChangesListScrollsToLastFileAndStagesIt(t *testing.T) {
 	}
 	h.app.session.Reload()
 	h.drain()
-	cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
-	if _, ok := cache.lookupStaged("file-1999.txt"); !ok {
+	cache := h.app.changesView.listCache.Lookup(h.app.session.Snapshot().Status)
+	if _, ok := cache.LookupStaged("file-1999.txt"); !ok {
 		t.Fatal("file-1999.txt missing from the staged rows after reload")
 	}
-	if _, ok := cache.lookupUnstaged("file-1999.txt"); ok {
+	if _, ok := cache.LookupUnstaged("file-1999.txt"); ok {
 		t.Fatal("file-1999.txt is still among the unstaged rows after staging it")
 	}
 }
@@ -260,11 +260,11 @@ func TestChangesListCacheDoesNotLeakAcrossRepositories(t *testing.T) {
 	if h.ui.HasText("a-0000.txt") {
 		t.Fatalf("repo A files leaked into repo B's list; texts=%q", h.ui.Texts())
 	}
-	cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
-	if _, ok := cache.lookupUnstaged("b-0000.txt"); !ok {
+	cache := h.app.changesView.listCache.Lookup(h.app.session.Snapshot().Status)
+	if _, ok := cache.LookupUnstaged("b-0000.txt"); !ok {
 		t.Fatal("lookup of a repo B file misses after the switch")
 	}
-	if _, ok := cache.lookupUnstaged("a-0000.txt"); ok {
+	if _, ok := cache.LookupUnstaged("a-0000.txt"); ok {
 		t.Fatal("lookup of a repo A file still hits after the switch")
 	}
 }

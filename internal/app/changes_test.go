@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 )
@@ -538,8 +539,8 @@ func TestDiscardConfirmMessage(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := discardConfirmMessage(tc.targets); got != tc.want {
-				t.Fatalf("discardConfirmMessage = %q, want %q", got, tc.want)
+			if got := changesview.DiscardConfirmMessage(tc.targets); got != tc.want {
+				t.Fatalf("changesview.DiscardConfirmMessage = %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -134,11 +134,11 @@ func TestHistoryTreeMergedChainAndSortOrder(t *testing.T) {
 	var order []string
 	counts := map[string]int{}
 	for _, r := range cache.rows {
-		if r.folder {
-			order = append(order, "folder:"+r.fullPath)
-			counts[r.fullPath] = r.count
+		if r.Folder {
+			order = append(order, "folder:"+r.FullPath)
+			counts[r.FullPath] = r.Count
 		} else {
-			order = append(order, "file:"+r.file.Path)
+			order = append(order, "file:"+r.File.Path)
 		}
 	}
 	want := []string{
@@ -160,8 +160,8 @@ func TestHistoryTreeMergedChainAndSortOrder(t *testing.T) {
 		t.Fatal("the chain did not merge into its joined path")
 	}
 	for _, r := range cache.rows {
-		if r.folder && r.depth != 0 {
-			t.Fatalf("folder %q depth = %d, want 0: the merge leaves no nested chain rows", r.fullPath, r.depth)
+		if r.Folder && r.Depth != 0 {
+			t.Fatalf("folder %q depth = %d, want 0: the merge leaves no nested chain rows", r.FullPath, r.Depth)
 		}
 	}
 }

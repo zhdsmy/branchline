@@ -22,7 +22,7 @@ func TestFrameCostChangesFilter(t *testing.T) {
 		h := newTestApp(t)
 		frameCostSelectChange(t, h, repo, "Unstaged file-0000.txt")
 		typeChangesFilter(t, h, "file-")
-		if got := len(h.app.changesView.listCache.rows); got != n+4 {
+		if got := len(h.app.changesView.listCache.Rows); got != n+4 {
 			t.Fatalf("fixture: filtered rows = %d, want %d files plus the section rows", got, n)
 		}
 		if !h.app.changesView.selected {

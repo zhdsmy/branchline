@@ -74,10 +74,10 @@ func TestHistoryCompareTreeToggleAppliesEverywhereAndPersists(t *testing.T) {
 	}
 	var order []string
 	for _, r := range h.app.historyView.compare.tree.treeRows.rows {
-		if r.folder {
-			order = append(order, "folder:"+r.fullPath)
+		if r.Folder {
+			order = append(order, "folder:"+r.FullPath)
 		} else {
-			order = append(order, "file:"+r.file.Path)
+			order = append(order, "file:"+r.File.Path)
 		}
 	}
 	wantOrder := []string{
@@ -713,10 +713,10 @@ func TestHistoryCompareTreeLocalRefreshFocus(t *testing.T) {
 	// Folders sort before the root file in the compare-local tree.
 	var order []string
 	for _, r := range hv.compareLocal.tree.treeRows.rows {
-		if r.folder {
-			order = append(order, "folder:"+r.fullPath)
+		if r.Folder {
+			order = append(order, "folder:"+r.FullPath)
 		} else {
-			order = append(order, "file:"+r.file.Path)
+			order = append(order, "file:"+r.File.Path)
 		}
 	}
 	wantOrder := []string{

@@ -44,8 +44,8 @@ func TestUntrustedRepoFilterNeverRunsOnOpenAndPoll(t *testing.T) {
 	if _, err := os.Stat(cleanLog); err == nil {
 		t.Fatal("the repository's own filter ran while the app opened it")
 	}
-	cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
-	if _, ok := cache.lookupUnstaged("f.txt"); !ok {
+	cache := h.app.changesView.listCache.Lookup(h.app.session.Snapshot().Status)
+	if _, ok := cache.LookupUnstaged("f.txt"); !ok {
 		t.Fatal("the modified file is missing from Local Changes")
 	}
 
@@ -98,8 +98,8 @@ func TestUntrustedRepoFilterLinkedWorktreeNeverRunsOnOpen(t *testing.T) {
 	if _, err := os.Stat(cleanLog); err == nil {
 		t.Fatal("the linked worktree's own filter ran while the app opened it")
 	}
-	cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
-	if _, ok := cache.lookupUnstaged("f.txt"); !ok {
+	cache := h.app.changesView.listCache.Lookup(h.app.session.Snapshot().Status)
+	if _, ok := cache.LookupUnstaged("f.txt"); !ok {
 		t.Fatal("the modified file is missing from Local Changes")
 	}
 

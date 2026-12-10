@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -59,21 +60,6 @@ func (st *conflictUIState) clearConfirm() {
 	st.confirmBody = ""
 }
 
-// splitConflictedChanges partitions the unstaged entries of a status into the
-// conflicted ones and the ordinary ones, keeping each list in its original
-// order. The conflicted files render in their own section so a quick Stage or
-// Discard never applies to a file Git has not merged yet.
-func splitConflictedChanges(files []git.FileChange) (conflicted, unstaged []git.FileChange) {
-	for _, f := range files {
-		if f.Status == 'U' {
-			conflicted = append(conflicted, f)
-		} else {
-			unstaged = append(unstaged, f)
-		}
-	}
-	return conflicted, unstaged
-}
-
 // selectedUnstagedConflict returns the conflicted file the Local Changes page
 // currently has selected, if any: the selection must be an unstaged row whose
 // path still carries the unmerged status in the latest snapshot.
@@ -82,7 +68,7 @@ func (a *app) selectedUnstagedConflict() (git.FileChange, bool) {
 	if !s.selected || s.selectedStaged || !a.session.Loaded() {
 		return git.FileChange{}, false
 	}
-	f, ok := s.listCache.lookup(a.session.Snapshot().Status).lookupUnstaged(s.selectedPath)
+	f, ok := s.listCache.Lookup(a.session.Snapshot().Status).LookupUnstaged(s.selectedPath)
 	if !ok || f.Status != 'U' {
 		return git.FileChange{}, false
 	}
@@ -174,11 +160,11 @@ func (a *app) changesConflictHeader(c *ui.Context, count int) {
 // Discard: staging an unmerged path would either fail or record the conflict
 // markers, and discarding one cannot work, so the row offers only the quick
 // resolution entries the conflict type allows.
-func (a *app) changesConflictRow(c *ui.Context, f git.FileChange, cache *changesListCache, p palette) {
+func (a *app) changesConflictRow(c *ui.Context, f git.FileChange, cache *changesview.ListCache, p palette) {
 	s := &a.changesView
 	rowLabel := "Conflicted " + f.Path
 	selected := s.selected && !s.selectedStaged && s.selectedPath == f.Path
-	stage, haveStage := cache.lookupConflictStage(f.Path)
+	stage, haveStage := cache.LookupConflictStage(f.Path)
 
 	ui.Row(c.Key("conflict-row-" + f.Path)).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
 		b := ui.ButtonBase(c.Key("conflict-open-" + f.Path)).
@@ -205,7 +191,7 @@ func (a *app) changesConflictRow(c *ui.Context, f git.FileChange, cache *changes
 			ui.Box(c).Width(16).Shrink(0).Center().Children(func() {
 				ui.Text(c, "U").FontSize(11).FontWeight(700).TextColor(p.danger).SingleLine()
 			})
-			ui.Text(c, changeDisplayName(f)).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, changesview.DisplayName(f)).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Box(c).Padding(1, 5).Radius(4).Background(p.danger.Alpha(0.14)).Shrink(0).Tooltip(f.Conflict).Children(func() {
 				ui.Text(c, git.ConflictTypeLabel(f.Conflict)).FontSize(10).FontWeight(600).TextColor(p.danger).SingleLine()
 			})

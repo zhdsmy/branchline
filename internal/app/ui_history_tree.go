@@ -6,12 +6,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // historyTreeCache derives the rows of one changed-file tree from its file
-// list and the collapse state, exactly as changesListCache does for Local
+// list and the collapse state, exactly as changesview.ListCache does for Local
 // Changes: the derivation is valid only for the exact files slice it was
 // built from, which the loads replace wholesale rather than mutate, so
 // sharing a backing array and length proves the contents unchanged. The
@@ -25,7 +26,7 @@ type historyTreeCache struct {
 	files       []git.FileChange
 	collapseRev uint64
 
-	rows        []changesTreeRow
+	rows        []changesview.TreeRow
 	rowByFile   map[string]int
 	rowByFolder map[string]int
 	flatByPath  map[string]int
@@ -44,14 +45,14 @@ func (c *historyTreeCache) lookup(listID string, files []git.FileChange, collaps
 	c.listID = listID
 	c.files = files
 	c.collapseRev = collapseRev
-	c.rows = buildChangesTree(files, collapsed, false)
+	c.rows = changesview.BuildTree(files, collapsed, false)
 	c.rowByFile = make(map[string]int, len(files))
 	c.rowByFolder = make(map[string]int)
 	for i, r := range c.rows {
-		if r.folder {
-			c.rowByFolder[r.fullPath] = i
+		if r.Folder {
+			c.rowByFolder[r.FullPath] = i
 		} else {
-			c.rowByFile[r.file.Path] = i
+			c.rowByFile[r.File.Path] = i
 		}
 	}
 	c.flatByPath = make(map[string]int, len(files))
@@ -236,14 +237,14 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 	}
 	fileList.Key = func(row int) any {
 		r := cache.rows[row]
-		return historyTreeRowKey{folder: r.folder, path: rowKeyPath(r)}
+		return historyTreeRowKey{folder: r.Folder, path: rowKeyPath(r)}
 	}
 	fileList.Label = func(row int) string {
 		r := cache.rows[row]
-		if r.folder {
+		if r.Folder {
 			return historyTreeFolderLabel(r)
 		}
-		return "File " + r.file.Path
+		return "File " + r.File.Path
 	}
 	fileList.Selected = &tv.treeRowSel
 	// Choose rather than a bare write: the list otherwise takes a selection
@@ -277,14 +278,14 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 			// neither: the keys move rows in an outline, but the tree rows
 			// here carry no nesting of their own under a file.
 			if tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
-				if row := cache.rows[tv.treeRowSel]; row.folder {
-					collapsed := hv.treeCollapsed[row.fullPath]
+				if row := cache.rows[tv.treeRowSel]; row.Folder {
+					collapsed := hv.treeCollapsed[row.FullPath]
 					if collapsed {
 						if fileList.Shortcut(c, 0, ui.KeyRight) {
-							a.setHistoryFolderCollapsed(row.fullPath, false)
+							a.setHistoryFolderCollapsed(row.FullPath, false)
 						}
 					} else if fileList.Shortcut(c, 0, ui.KeyLeft) {
-						a.setHistoryFolderCollapsed(row.fullPath, true)
+						a.setHistoryFolderCollapsed(row.FullPath, true)
 					}
 				}
 			}
@@ -294,10 +295,10 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 			// on a folder button inside it, so the list stays in the focus
 			// chain and its non-yielding shortcut always receives Space.
 			if resolve != nil && fileList.Shortcut(c, 0, ui.KeySpace) && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
-				if row := cache.rows[tv.treeRowSel]; row.folder {
+				if row := cache.rows[tv.treeRowSel]; row.Folder {
 					a.activateHistoryTreeFolder(tv, row)
 				} else {
-					a.quickLookFileRow(resolve(a, row.file))
+					a.quickLookFileRow(resolve(a, row.File))
 				}
 			}
 		})
@@ -305,21 +306,21 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 
 // rowKeyPath is the path half of a row's key: the merged path of a folder
 // row, the file path of a file row.
-func rowKeyPath(r changesTreeRow) string {
-	if r.folder {
-		return r.fullPath
+func rowKeyPath(r changesview.TreeRow) string {
+	if r.Folder {
+		return r.FullPath
 	}
-	return r.file.Path
+	return r.File.Path
 }
 
 // historyTreeFolderLabel is the accessibility name of a folder row: its
 // merged path and the count of files under it at every level.
-func historyTreeFolderLabel(r changesTreeRow) string {
+func historyTreeFolderLabel(r changesview.TreeRow) string {
 	noun := "files"
-	if r.count == 1 {
+	if r.Count == 1 {
 		noun = "file"
 	}
-	return fmt.Sprintf("%s, %d %s", r.fullPath, r.count, noun)
+	return fmt.Sprintf("%s, %d %s", r.FullPath, r.Count, noun)
 }
 
 // historyTreeRowChosen applies a selection the list reports: a file row
@@ -327,29 +328,29 @@ func historyTreeFolderLabel(r changesTreeRow) string {
 // focus, the diff of the file chosen before keeps showing.
 func (a *app) historyTreeRowChosen(tv *historyTreeView, cache *historyTreeCache, row int, fileSel *int, loadDiff func(f git.FileChange)) {
 	r := cache.rows[row]
-	if r.folder {
-		tv.treeFocus = r.fullPath
+	if r.Folder {
+		tv.treeFocus = r.FullPath
 		return
 	}
 	tv.treeFocus = ""
-	if flat, ok := cache.flatByPath[r.file.Path]; ok {
+	if flat, ok := cache.flatByPath[r.File.Path]; ok {
 		*fileSel = flat
 	}
-	loadDiff(r.file)
+	loadDiff(r.File)
 }
 
 // activateHistoryTreeFolder is the activation of a folder row: the focus
 // rests on it and its collapse toggles. The row's click and the Space the
 // selection reaches it through share the one act.
-func (a *app) activateHistoryTreeFolder(tv *historyTreeView, row changesTreeRow) {
-	tv.treeFocus = row.fullPath
-	a.setHistoryFolderCollapsed(row.fullPath, !a.historyView.treeCollapsed[row.fullPath])
+func (a *app) activateHistoryTreeFolder(tv *historyTreeView, row changesview.TreeRow) {
+	tv.treeFocus = row.FullPath
+	a.setHistoryFolderCollapsed(row.FullPath, !a.historyView.treeCollapsed[row.FullPath])
 }
 
 // historyTreeRow builds one row of a changed-file tree, dispatching on the
 // row kind.
-func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesTreeRow, selected bool, menu func(m *ui.Menu, f git.FileChange)) {
-	if row.folder {
+func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesview.TreeRow, selected bool, menu func(m *ui.Menu, f git.FileChange)) {
+	if row.Folder {
 		a.historyTreeFolderRow(c, hovered, p, tv, row, selected)
 		return
 	}
@@ -364,15 +365,15 @@ func (a *app) historyTreeRow(c *ui.Context, hovered bool, p palette, tv *history
 // hiding the selected file reads as the selected one. The button's name
 // carries the Folder word the row's own list-item label does not, so a
 // click by name lands on the control unambiguously.
-func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesTreeRow, selected bool) {
+func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, tv *historyTreeView, row changesview.TreeRow, selected bool) {
 	hv := &a.historyView
-	collapsed := hv.treeCollapsed[row.fullPath]
+	collapsed := hv.treeCollapsed[row.FullPath]
 
-	b := ui.ButtonBase(c.Key("history-folder-" + row.fullPath)).
+	b := ui.ButtonBase(c.Key("history-folder-" + row.FullPath)).
 		FillWidth().
 		MinWidth(0).
 		Height(24).
-		PaddingStart(14 + changesTreeIndent*float32(row.depth)).
+		PaddingStart(14 + changesTreeIndent*float32(row.Depth)).
 		PaddingEnd(14).
 		Gap(4).
 		AlignItems(ui.Center).
@@ -396,13 +397,13 @@ func (a *app) historyTreeFolderRow(c *ui.Context, hovered bool, p palette, tv *h
 			}
 			symbolIcon(c, icon, fb, 10, p.faint)
 		})
-		ui.Text(c, row.display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c, row.Display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		ui.Spacer(c)
 		noun := "files"
-		if row.count == 1 {
+		if row.Count == 1 {
 			noun = "file"
 		}
-		ui.Text(c, fmt.Sprintf("%d %s", row.count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
+		ui.Text(c, fmt.Sprintf("%d %s", row.Count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 	})
 	if b.Clicked() {
 		a.activateHistoryTreeFolder(tv, row)

@@ -191,8 +191,8 @@ func TestUntrustedSwitcherOpen(t *testing.T) {
 		}
 
 		untrustedMarkerAbsent(t, cleanLog)
-		cache := h.app.changesView.listCache.lookup(h.app.session.Snapshot().Status)
-		if _, ok := cache.lookupUnstaged("f.txt"); !ok {
+		cache := h.app.changesView.listCache.Lookup(h.app.session.Snapshot().Status)
+		if _, ok := cache.LookupUnstaged("f.txt"); !ok {
 			t.Fatal("the modified file is missing from Local Changes")
 		}
 		if !h.ui.HasText("f.txt") {

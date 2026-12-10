@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/editor"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -341,7 +342,7 @@ func (a *app) conflictEditorHeader(c *ui.Context, f git.FileChange, st *conflict
 	busy := a.session.Busy()
 	ui.Column(c.Key("conflict-editor-head")).FillWidth().Shrink(0).Children(func() {
 		ui.Row(c.Key("conflict-editor-title")).MinHeight(36).FillWidth().Padding(6, 12).GapX(8).GapY(6).AlignItems(ui.Center).Wrap().Children(func() {
-			ui.Text(c, changeDisplayName(f)).FontSize(12.5).FontWeight(600).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, changesview.DisplayName(f)).FontSize(12.5).FontWeight(600).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Box(c).Padding(2, 6).Radius(5).Background(p.danger.Alpha(0.14)).Shrink(0).Tooltip(f.Conflict).Children(func() {
 				ui.Text(c, git.ConflictTypeLabel(f.Conflict)).FontSize(11).FontWeight(600).TextColor(p.danger).SingleLine()
 			})

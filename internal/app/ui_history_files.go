@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -106,7 +107,7 @@ func buildHistoryFilesIndex(entries []git.TreeEntry) *historyFilesIndex {
 		byPath: make(map[string]git.TreeEntry, len(entries)),
 	}
 	for _, e := range entries {
-		segments := splitSlash(e.Path)
+		segments := changesview.SplitSlash(e.Path)
 		folder := index.root
 		for _, segment := range segments[:len(segments)-1] {
 			folder = folder.child(segment)

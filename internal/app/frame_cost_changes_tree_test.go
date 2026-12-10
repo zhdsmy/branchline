@@ -40,11 +40,11 @@ func frameCostTreeHarness(t *testing.T, scale string, small, large int) *testHar
 	h.drain()
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
-	rows := len(h.app.changesView.listCache.rows)
+	rows := len(h.app.changesView.listCache.Rows)
 	if rows < n {
 		t.Fatalf("fixture: rows = %d, want at least the %d files", rows, n)
 	}
-	if h.app.changesView.listCache.filter != "" || !h.app.changesView.treeMode {
+	if h.app.changesView.listCache.Filter != "" || !h.app.changesView.treeMode {
 		t.Fatal("fixture: tree mode did not engage")
 	}
 	h.app.changesView.list.ScrollTo(rows/2, ui.Center)

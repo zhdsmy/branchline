@@ -23,6 +23,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 )
@@ -253,7 +254,7 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	// of one frame filter by the text the box shows. The pruning runs
 	// before the cache check so a selection change it makes rebuilds the
 	// table in the same frame the filter changed.
-	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
+	filter := changesview.NormalizeFilter(a.refsView.sidebarFilter)
 	a.pruneSidebarFilterSelection(stashes, filter)
 
 	smState := submoduleUI(a)
@@ -335,7 +336,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	if closed == nil {
 		closed = map[string]bool{}
 	}
-	filter := normalizeChangesFilter(a.refsView.sidebarFilter)
+	filter := changesview.NormalizeFilter(a.refsView.sidebarFilter)
 	filtering := filter != ""
 
 	// The pin and hide choices shape every section before anything groups:

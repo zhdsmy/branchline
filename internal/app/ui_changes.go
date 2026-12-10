@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
@@ -101,28 +102,13 @@ type changesState struct {
 	// derivation of the current snapshot's status the list and the
 	// selection lookups share. Both are owned by the UI thread.
 	list      ui.ListState
-	listCache changesListCache
+	listCache changesview.ListCache
 }
 
 func (s *changesState) ensureDefaults() {
 	if s.split <= 0 {
 		s.split = 372
 	}
-}
-
-// changesStatusSignature identifies the working tree and index contents that
-// can change file rows or diffs. HEAD movement matters for amend prefill and
-// staged diffs, so it is part of the signature too.
-func changesStatusSignature(st git.Status) string {
-	var b strings.Builder
-	b.WriteString(st.Head)
-	for _, f := range st.Unstaged {
-		fmt.Fprintf(&b, "\x00U%c\x00%s\x00%s\x00%s", f.Status, f.Path, f.OrigPath, f.Conflict)
-	}
-	for _, f := range st.Staged {
-		fmt.Fprintf(&b, "\x00S%c\x00%s\x00%s", f.Status, f.Path, f.OrigPath)
-	}
-	return b.String()
 }
 
 func changesRevision(rev uint64) string {
@@ -133,13 +119,6 @@ func cloneFileChanges(files []git.FileChange) []git.FileChange {
 	out := make([]git.FileChange, len(files))
 	copy(out, files)
 	return out
-}
-
-func changeDisplayName(f git.FileChange) string {
-	if f.OrigPath != "" && f.OrigPath != f.Path {
-		return f.OrigPath + " → " + f.Path
-	}
-	return f.Path
 }
 
 func changeStatusColor(p palette, status byte) ui.Color {
@@ -205,7 +184,7 @@ func (a *app) resetChangesForRepo() {
 	s.folderClipboard = ""
 	s.hasFolderClipboard = false
 	s.list = ui.ListState{}
-	s.listCache.invalidate()
+	s.listCache.Invalidate()
 }
 
 // toggleChangesTree switches the file list between the flat list and the
@@ -270,8 +249,8 @@ func (a *app) syncChangesRepoState() {
 		return
 	}
 	st := a.session.Snapshot().Status
-	cache := s.listCache.lookup(st)
-	sig := cache.signature
+	cache := s.listCache.Lookup(st)
+	sig := cache.Signature
 	if s.statusSig == sig {
 		return
 	}
@@ -285,9 +264,9 @@ func (a *app) syncChangesRepoState() {
 	}
 	var ok bool
 	if s.selectedStaged {
-		_, ok = cache.lookupStaged(s.selectedPath)
+		_, ok = cache.LookupStaged(s.selectedPath)
 	} else {
-		_, ok = cache.lookupUnstaged(s.selectedPath)
+		_, ok = cache.LookupUnstaged(s.selectedPath)
 	}
 	if !ok {
 		s.selectedPath = ""
@@ -434,51 +413,31 @@ func (a *app) canCommitChanges() bool {
 	return len(a.session.Snapshot().Status.Staged) > 0
 }
 
-// commitPlan is everything one commit needs, captured on the UI thread at
-// the moment the commit starts: the draft, the amend choice with the HEAD
-// it targets, the signing and hook options, the Push After Commit
-// preference, and whether an operation was in progress. Nothing of it is
-// read again while git runs or afterwards, so editing the box or the
-// settings mid-commit never leaks into the commit in flight — or into a
-// commit the user retried from a warning dialog.
-type commitPlan struct {
-	message   string
-	amend     bool
-	amendHead string
-	options   git.CommitOptions
-	pushAfter bool
-	// operation is the Status.State of the capture: a merge, rebase,
-	// cherry-pick or revert in progress. The staged files of such a state
-	// come from the operation's own commits, so the commit resolving it is
-	// never scanned for large files.
-	operation string
-}
-
 // captureCommitPlan reads the commit box and the commit-time settings once,
 // on the UI thread: the commit honors what the button showed when clicked,
 // even if settings change while git runs.
-func (a *app) captureCommitPlan() commitPlan {
+func (a *app) captureCommitPlan() changesview.CommitPlan {
 	s := &a.changesView
-	plan := commitPlan{
-		message:   s.message,
-		amend:     s.amend,
-		amendHead: s.amendHead,
+	plan := changesview.CommitPlan{
+		Message:   s.message,
+		Amend:     s.amend,
+		AmendHead: s.amendHead,
 	}
 	if a.store != nil {
 		settings := a.store.Settings()
-		plan.options.SignedOff = settings.SignedOffBy
-		plan.pushAfter = settings.PushAfterCommit
+		plan.Options.SignedOff = settings.SignedOffBy
+		plan.PushAfter = settings.PushAfterCommit
 	}
-	plan.options.NoVerify = s.skipHooks
+	plan.Options.NoVerify = s.skipHooks
 	switch {
 	case s.signCommit:
-		plan.options.Sign = git.CommitSignYes
-		plan.options.GPGKey = s.signKey
+		plan.Options.Sign = git.CommitSignYes
+		plan.Options.GPGKey = s.signKey
 	case s.signConfig:
-		plan.options.Sign = git.CommitSignNo
+		plan.Options.Sign = git.CommitSignNo
 	}
 	if a.session.Loaded() {
-		plan.operation = a.session.Snapshot().Status.State
+		plan.Operation = a.session.Snapshot().Status.State
 	}
 	return plan
 }
@@ -497,9 +456,9 @@ func (a *app) commitChanges() {
 // is the one caller passing false. A merge, rebase, cherry-pick or revert
 // in progress skips the scan either way: those staged files came from the
 // operation's commits, not from the user.
-func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
+func (a *app) runCommitPlan(plan changesview.CommitPlan, checkLarge bool) {
 	a.session.DoThen("Commit", func(repo *git.Repo) error {
-		if checkLarge && plan.operation == "" {
+		if checkLarge && plan.Operation == "" {
 			// The scan reads, and the write entry's command record is the
 			// write's own: a Commit entry that opened with git diff would
 			// read as the reload's reads leaking into the write, so the scan
@@ -513,10 +472,10 @@ func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
 				return newLargeFilesError(scan, large)
 			}
 		}
-		if plan.amend {
-			return ops.AmendWithGuardOptions(repo, plan.message, plan.amendHead, plan.options)
+		if plan.Amend {
+			return ops.AmendWithGuardOptions(repo, plan.Message, plan.AmendHead, plan.Options)
 		}
-		return repo.CommitWith(plan.message, false, plan.options)
+		return repo.CommitWith(plan.Message, false, plan.Options)
 	}, func(err error) {
 		var largeErr *largeFilesError
 		if errors.As(err, &largeErr) {
@@ -534,7 +493,7 @@ func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
 		s := &a.changesView
 		// Only a draft unchanged since capture belongs to this commit. Text or
 		// the amend choice edited while Git was running belongs to the next one.
-		if s.message == plan.message && s.amend == plan.amend {
+		if s.message == plan.Message && s.amend == plan.Amend {
 			s.message = ""
 			s.amend = false
 			s.amendHead = ""
@@ -548,7 +507,7 @@ func (a *app) runCommitPlan(plan commitPlan, checkLarge bool) {
 		s.signTouched = false
 		s.signCommit = s.signConfig
 		s.skipHooks = false
-		if plan.pushAfter {
+		if plan.PushAfter {
 			// The push cannot start here: syncPush's pre-flight reads the
 			// snapshot, which still predates this commit — on the first
 			// commit it would misread the branch as unborn and never push.
@@ -588,13 +547,13 @@ func (a *app) changesPage(c *ui.Context) {
 	a.syncCommitBoxRecents()
 	if s.selected {
 		if st := a.session.Snapshot().Status; a.session.Loaded() && !a.session.Busy() {
-			cache := s.listCache.lookup(st)
+			cache := s.listCache.Lookup(st)
 			var f git.FileChange
 			var ok bool
 			if s.selectedStaged {
-				f, ok = cache.lookupStaged(s.selectedPath)
+				f, ok = cache.LookupStaged(s.selectedPath)
 			} else {
-				f, ok = cache.lookupUnstaged(s.selectedPath)
+				f, ok = cache.LookupUnstaged(s.selectedPath)
 			}
 			if ok {
 				if !s.selectedStaged && f.Status == 'U' {
@@ -681,7 +640,7 @@ func (a *app) changesFilesPane(c *ui.Context) {
 		// The input above has already committed this frame's typing into
 		// s.filter, so the derivation the list draws matches what the box
 		// shows.
-		cache := s.listCache.lookupFiltered(st, s.filter, s.treeMode, s.collapseRev, s.collapsedUnstaged, s.collapsedStaged)
+		cache := s.listCache.LookupFiltered(st, s.filter, s.treeMode, s.collapseRev, s.collapsedUnstaged, s.collapsedStaged)
 		a.pruneFilteredSelection(cache)
 		a.changesFilesList(c, cache)
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline)
@@ -731,22 +690,22 @@ var (
 // rather than showing a file the list no longer offers. The lookup is two
 // map probes a frame: the per-file work happened once, when the snapshot
 // or the filter changed.
-func (a *app) pruneFilteredSelection(cache *changesListCache) {
+func (a *app) pruneFilteredSelection(cache *changesview.ListCache) {
 	s := &a.changesView
-	if !s.selected || cache.filter == "" {
+	if !s.selected || cache.Filter == "" {
 		return
 	}
 	var f git.FileChange
 	var ok bool
 	if s.selectedStaged {
-		f, ok = cache.lookupStaged(s.selectedPath)
+		f, ok = cache.LookupStaged(s.selectedPath)
 	} else {
-		f, ok = cache.lookupUnstaged(s.selectedPath)
+		f, ok = cache.LookupUnstaged(s.selectedPath)
 	}
 	if !ok {
 		return
 	}
-	if changeMatchesFilter(f, cache.filter) {
+	if changesview.MatchesFilter(f, cache.Filter) {
 		return
 	}
 	s.selectedPath = ""
@@ -782,7 +741,7 @@ func (a *app) changesFileSectionHeader(c *ui.Context, staged bool, files []git.F
 			}
 			if ui.Button(c.Key("unstage-all"), verb).Label(verb).FontSize(11).Padding(2, 6).Disabled(a.session.Busy() || len(files) == 0).Clicked() {
 				if filtered {
-					a.unstageChanges(unstageBulkPaths(files), false)
+					a.unstageChanges(changesview.UnstageBulkPaths(files), false)
 				} else {
 					a.unstageChanges(nil, true)
 				}
@@ -823,20 +782,6 @@ func (a *app) changesFileSectionHeader(c *ui.Context, staged bool, files []git.F
 	})
 }
 
-// unstageBulkPaths lists the paths a bulk unstage of files passes to Git.
-// A staged rename moves back only when its source path is unstaged with
-// it, as the per-row Unstage button already does.
-func unstageBulkPaths(files []git.FileChange) []string {
-	paths := make([]string, 0, len(files))
-	for _, f := range files {
-		paths = append(paths, f.Path)
-		if f.Status == 'R' && f.OrigPath != "" && f.OrigPath != f.Path {
-			paths = append(paths, f.OrigPath)
-		}
-	}
-	return paths
-}
-
 // changesFileEmptyHint renders the rounded placeholder of an empty Unstaged
 // or Staged section. filteredOut is set when the section holds files the
 // filter hides: saying the working tree is clean would be wrong, so the
@@ -863,38 +808,11 @@ func (a *app) changesFileEmptyHint(c *ui.Context, staged bool, filteredOut bool)
 // changesTreeIndent is the indentation step of one tree level in points.
 const changesTreeIndent = 14
 
-// changesFolderFiles returns the files of the section the derivation was
-// built from — cache.unstaged or cache.staged — that sit under folderPath
-// and that the cache's normalized filter keeps. The folder prefix carries
-// its trailing slash so src/app never matches src/application. Entries the
-// unmerged status marks 'U' stay out in every section: the unstaged scan
-// starts from the whole unstaged list, which holds them, while the section
-// the folder row belongs to never does, so a folder action must not stage
-// or discard a conflicted file. The scan runs only on demand, when a
-// folder button is clicked or a menu item chosen: computing it for every
-// folder row of every frame would cost what the tree's derivation saves.
-func changesFolderFiles(files []git.FileChange, filter, folderPath string) []git.FileChange {
-	prefix := folderPath + "/"
-	var out []git.FileChange
-	for _, f := range files {
-		if !strings.HasPrefix(f.Path, prefix) {
-			continue
-		}
-		if f.Status == 'U' {
-			continue
-		}
-		if changeMatchesFilter(f, filter) {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
 // stageChangesFolder stages every shown file of the unstaged section under
 // the folder, as the section's bulk Stage does for the section: explicit
 // paths only, conflicted entries already out of the scan.
-func (a *app) stageChangesFolder(cache *changesListCache, folderPath string) {
-	files := changesFolderFiles(cache.unstaged, cache.filter, folderPath)
+func (a *app) stageChangesFolder(cache *changesview.ListCache, folderPath string) {
+	files := changesview.FolderFiles(cache.Unstaged, cache.Filter, folderPath)
 	paths := make([]string, 0, len(files))
 	for _, f := range files {
 		paths = append(paths, f.Path)
@@ -905,16 +823,16 @@ func (a *app) stageChangesFolder(cache *changesListCache, folderPath string) {
 // unstageChangesFolder unstages every shown file of the staged section
 // under the folder, renames carrying their original path so the working
 // tree gets the old name back, exactly as the section's bulk Unstage does.
-func (a *app) unstageChangesFolder(cache *changesListCache, folderPath string) {
-	files := changesFolderFiles(cache.staged, cache.filter, folderPath)
-	a.unstageChanges(unstageBulkPaths(files), false)
+func (a *app) unstageChangesFolder(cache *changesview.ListCache, folderPath string) {
+	files := changesview.FolderFiles(cache.Staged, cache.Filter, folderPath)
+	a.unstageChanges(changesview.UnstageBulkPaths(files), false)
 }
 
 // discardChangesFolder asks to discard every shown file of the unstaged
 // section under the folder, through the same confirmation the file rows
 // and the section's bulk Discard share.
-func (a *app) discardChangesFolder(cache *changesListCache, folderPath string) {
-	a.askDiscardChanges(changesFolderFiles(cache.unstaged, cache.filter, folderPath))
+func (a *app) discardChangesFolder(cache *changesview.ListCache, folderPath string) {
+	a.askDiscardChanges(changesview.FolderFiles(cache.Unstaged, cache.Filter, folderPath))
 }
 
 // changesFolderContextMenu is the context menu of a folder row: the
@@ -922,8 +840,8 @@ func (a *app) discardChangesFolder(cache *changesListCache, folderPath string) {
 // Copy Path, which records the folder's repository-relative path for the
 // clipboard flush mounted with the page — the menu build never receives
 // the frame's *ui.Context.
-func (a *app) changesFolderContextMenu(m *ui.Menu, cache *changesListCache, row changesRow, staged bool) {
-	folderPath := row.folderPath
+func (a *app) changesFolderContextMenu(m *ui.Menu, cache *changesview.ListCache, row changesview.Row, staged bool) {
+	folderPath := row.FolderPath
 	busy := a.session.Busy()
 	if staged {
 		if m.Item("Unstage Folder").ID("folder-unstage").Disabled(busy).Chosen() {
@@ -954,30 +872,30 @@ func (a *app) changesFolderContextMenu(m *ui.Menu, cache *changesListCache, row 
 // state. Under a filter every folder is force-expanded: the arrow leaves
 // and the click does nothing, because collapsing a filtered view would
 // hide matches the filter asks for.
-func (a *app) changesFolderRow(c *ui.Context, cache *changesListCache, row changesRow) {
+func (a *app) changesFolderRow(c *ui.Context, cache *changesview.ListCache, row changesview.Row) {
 	p := a.pal
 	s := &a.changesView
-	staged := row.kind == changesRowStagedFolder
+	staged := row.Kind == changesview.RowStagedFolder
 	set := s.collapsedUnstaged
 	title := "Unstaged"
 	if staged {
 		set = s.collapsedStaged
 		title = "Staged"
 	}
-	filterActive := s.listCache.filter != ""
-	collapsed := !filterActive && set[row.folderPath]
+	filterActive := s.listCache.Filter != ""
+	collapsed := !filterActive && set[row.FolderPath]
 	noun := "files"
-	if row.count == 1 {
+	if row.Count == 1 {
 		noun = "file"
 	}
-	rowLabel := fmt.Sprintf("%s Folder %s, %d %s", title, row.folderPath, row.count, noun)
+	rowLabel := fmt.Sprintf("%s Folder %s, %d %s", title, row.FolderPath, row.Count, noun)
 
-	ui.Row(c.Key("change-folder-row-" + title + "-" + row.folderPath)).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
-		b := ui.ButtonBase(c.Key("change-folder-" + title + "-" + row.folderPath)).
+	ui.Row(c.Key("change-folder-row-" + title + "-" + row.FolderPath)).FillWidth().Gap(4).AlignItems(ui.Center).Children(func() {
+		b := ui.ButtonBase(c.Key("change-folder-" + title + "-" + row.FolderPath)).
 			Grow(1).
 			MinWidth(0).
 			Height(28).
-			PaddingStart(6 + changesTreeIndent*float32(row.depth)).
+			PaddingStart(6 + changesTreeIndent*float32(row.Depth)).
 			PaddingEnd(6).
 			Gap(4).
 			Radius(7).
@@ -1001,40 +919,40 @@ func (a *app) changesFolderRow(c *ui.Context, cache *changesListCache, row chang
 					symbolIcon(c, icon, fb, 10, p.faint)
 				}
 			})
-			ui.Text(c, row.display).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+			ui.Text(c, row.Display).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("%d %s", row.count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
+			ui.Text(c, fmt.Sprintf("%d %s", row.Count, noun)).FontSize(11).TextColor(p.faint).SingleLine().Shrink(0)
 		})
 		b.ContextMenu(func(m *ui.Menu) {
 			a.changesFolderContextMenu(m, cache, row, staged)
 		})
 		if !filterActive {
 			if b.Clicked() {
-				a.setChangesFolderCollapsed(staged, row.folderPath, !collapsed)
+				a.setChangesFolderCollapsed(staged, row.FolderPath, !collapsed)
 			}
 			if collapsed {
 				if b.Shortcut(0, ui.KeyRight) {
-					a.setChangesFolderCollapsed(staged, row.folderPath, false)
+					a.setChangesFolderCollapsed(staged, row.FolderPath, false)
 				}
 			} else if b.Shortcut(0, ui.KeyLeft) {
-				a.setChangesFolderCollapsed(staged, row.folderPath, true)
+				a.setChangesFolderCollapsed(staged, row.FolderPath, true)
 			}
 		}
 
 		if !staged {
-			if ui.Button(c.Key("discard-folder-"+row.folderPath), "Discard").Label("Discard Folder "+row.folderPath).FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
-				a.discardChangesFolder(cache, row.folderPath)
+			if ui.Button(c.Key("discard-folder-"+row.FolderPath), "Discard").Label("Discard Folder "+row.FolderPath).FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
+				a.discardChangesFolder(cache, row.FolderPath)
 			}
 		}
 		verb := "Stage"
 		if staged {
 			verb = "Unstage"
 		}
-		if ui.Button(c.Key(verb+"-folder-"+row.folderPath), verb).Label(verb+" Folder "+row.folderPath).FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
+		if ui.Button(c.Key(verb+"-folder-"+row.FolderPath), verb).Label(verb+" Folder "+row.FolderPath).FontSize(11).Padding(2, 6).Disabled(a.session.Busy()).Clicked() {
 			if staged {
-				a.unstageChangesFolder(cache, row.folderPath)
+				a.unstageChangesFolder(cache, row.FolderPath)
 			} else {
-				a.stageChangesFolder(cache, row.folderPath)
+				a.stageChangesFolder(cache, row.FolderPath)
 			}
 		}
 	})
@@ -1320,38 +1238,6 @@ func (a *app) commitBox(c *ui.Context, st git.Status) {
 	})
 }
 
-// discardConfirmMessage composes the body of the discard confirmation modal.
-// Untracked files ('?' and ignored '!') are counted apart from tracked ones
-// because discarding deletes them outright instead of reverting content, and
-// every number gets correct English singular or plural.
-func discardConfirmMessage(targets []git.FileChange) string {
-	if len(targets) == 0 {
-		return ""
-	}
-	untracked := 0
-	for _, f := range targets {
-		if f.Status == '?' || f.Status == '!' {
-			untracked++
-		}
-	}
-	tracked := len(targets) - untracked
-	noun := func(n int) string {
-		if n == 1 {
-			return "file"
-		}
-		return "files"
-	}
-	switch {
-	case tracked > 0 && untracked > 0:
-		return fmt.Sprintf("Unstaged changes in %d %s will be lost, and %d untracked %s will be permanently deleted.",
-			tracked, noun(tracked), untracked, noun(untracked))
-	case untracked > 0:
-		return fmt.Sprintf("%d untracked %s will be permanently deleted.", untracked, noun(untracked))
-	default:
-		return fmt.Sprintf("Unstaged changes in %d %s will be permanently lost.", tracked, noun(tracked))
-	}
-}
-
 func (a *app) changesDiscardModal(c *ui.Context) {
 	p := a.pal
 	s := &a.changesView
@@ -1359,7 +1245,7 @@ func (a *app) changesDiscardModal(c *ui.Context) {
 		return
 	}
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "discard-modal", &s.confirmDiscard, "Discard changes?", 430, func() {
-		ui.Text(c, discardConfirmMessage(s.discardTargets)).FontSize(13).TextColor(p.muted).MaxWidth(390)
+		ui.Text(c, changesview.DiscardConfirmMessage(s.discardTargets)).FontSize(13).TextColor(p.muted).MaxWidth(390)
 	},
 		dialogAction{key: "discard-cancel", text: "Cancel", label: "Cancel"},
 		dialogAction{key: "discard-confirm", text: "Discard", label: "Confirm Discard", destructive: true})
