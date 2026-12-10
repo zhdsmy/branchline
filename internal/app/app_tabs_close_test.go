@@ -1,6 +1,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -268,6 +270,81 @@ func TestRepoTabCloseButtonDraftAsksToo(t *testing.T) {
 	}
 	if !h.ui.HasText("Close Tab?") {
 		t.Fatalf("no confirmation for the strip close; texts=%q", h.ui.Texts())
+	}
+}
+
+// TestRepoTabCloseUneditedTemplateNeedsNoConfirm pins the close guard to the
+// user's own text: a message box holding only the repository's unedited
+// commit template closes at once, in the active tab or a background one,
+// while an edited template still asks.
+func TestRepoTabCloseUneditedTemplateNeedsNoConfirm(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	template := filepath.Join(t.TempDir(), "template.txt")
+	if err := os.WriteFile(template, []byte("Subject seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var repos []*gitRepoFixture
+	for _, name := range []string{"tpl-alpha", "tpl-beta", "tpl-gamma"} {
+		r := newGitRepo(t, name)
+		r.CommitFile("a.txt", "one\n", "commit one")
+		r.Git("config", "commit.template", template)
+		repos = append(repos, r)
+	}
+	h := newTestApp(t)
+	h.openRepo(repos[0].StoreRepo())
+	h.drain()
+	rig := installMenuBar(h)
+	h.ui.Frame()
+	for _, r := range repos[1:] {
+		clickMenuItem(t, rig, menuIDNewTab)
+		h.drain()
+		h.openRepo(r.StoreRepo())
+		h.drain()
+	}
+	installCloseTabHooks(t, keyWindowMain)
+	// Tabs: [alpha, beta, gamma], gamma active, each box seeded.
+	if len(h.app.tabs) != 3 || h.app.activeTab != 2 {
+		t.Fatalf("fixture: tabs = %d active = %d, want 3 tabs with gamma active", len(h.app.tabs), h.app.activeTab)
+	}
+	if got := h.app.changesView.message; got != "Subject seed" {
+		t.Fatalf("fixture: gamma's box = %q, want the template seed", got)
+	}
+	if got := h.app.tabs[0].ui.changesView.message; got != "Subject seed" {
+		t.Fatalf("fixture: alpha's box = %q, want the template seed", got)
+	}
+
+	// The active tab's unedited template closes without asking.
+	clickMenuItem(t, rig, menuIDCloseTab)
+	h.drain()
+	if h.ui.HasText("Close Tab?") || len(h.app.tabs) != 2 {
+		t.Fatalf("the unedited template asked to close; tabs = %d, texts=%q", len(h.app.tabs), h.ui.Texts())
+	}
+
+	// An edited template is the user's text: Close Tab asks.
+	typeCommitMessage(t, h, "Subject seed\n\nmy addition")
+	clickMenuItem(t, rig, menuIDCloseTab)
+	h.ui.Frame()
+	if !h.ui.HasText("Close Tab?") || len(h.app.tabs) != 2 {
+		t.Fatalf("the edited template closed without asking; tabs = %d", len(h.app.tabs))
+	}
+	if err := h.ui.Click("Cancel"); err != nil {
+		t.Fatalf("click Cancel: %v", err)
+	}
+	h.ui.Frame()
+
+	// A background tab's unedited template closes from its strip button.
+	node, ok := findTabNode(t, h, "tpl-alpha")
+	if !ok {
+		t.Fatal("fixture: no tpl-alpha tab in the strip")
+	}
+	h.ui.Move(node.Bounds.X+node.Bounds.W/2, node.Bounds.Y+node.Bounds.H/2)
+	h.ui.Frame()
+	if err := h.ui.Click("Close Tab 'tpl-alpha'"); err != nil {
+		t.Fatalf("click background Close Tab 'tpl-alpha': %v", err)
+	}
+	h.drain()
+	if h.ui.HasText("Close Tab?") || len(h.app.tabs) != 1 {
+		t.Fatalf("the background unedited template asked to close; tabs = %d, texts=%q", len(h.app.tabs), h.ui.Texts())
 	}
 }
 

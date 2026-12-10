@@ -235,7 +235,7 @@ func (a *app) requestCloseTab(i int) {
 		a.redraw()
 		return
 	}
-	if strings.TrimSpace(a.tabCommitDraft(tab)) != "" {
+	if s := a.tabChangesState(tab); strings.TrimSpace(s.message) != "" && !commitTemplateUnedited(s) {
 		st := tabStripUI(a)
 		st.confirmTab = tab
 		st.confirmOrigin = a.tabs[a.activeTab]
@@ -245,14 +245,15 @@ func (a *app) requestCloseTab(i int) {
 	a.closeTabAt(i)
 }
 
-// tabCommitDraft is the commit message drafted in tab, wherever the tab's
-// interface state currently lives: inside the app while the tab is active,
-// in the tab's own copy otherwise.
-func (a *app) tabCommitDraft(tab *repoTab) string {
+// tabChangesState is the Changes state of tab, wherever the tab's interface
+// state currently lives: inside the app while the tab is active, in the
+// tab's own copy otherwise. Its message is the commit message drafted in the
+// tab; the unedited commit template is no draft of the user's.
+func (a *app) tabChangesState(tab *repoTab) *changesState {
 	if tab == a.tabs[a.activeTab] {
-		return a.changesView.message
+		return &a.changesView
 	}
-	return tab.ui.changesView.message
+	return &tab.ui.changesView
 }
 
 // tabStripUIState is the strip's application-wide dialog state: the tab a
