@@ -110,12 +110,24 @@ func scanPostSites(fset *token.FileSet, files []*ast.File) *postSiteScan {
 	return sc
 }
 
+// tabLandings are the *app methods that land work in a tab named by an
+// argument, each with the index of the argument running inside that tab, or
+// -1 when none does. The tab state that closure reaches is the landing tab's,
+// and the method bodies pick the tab themselves, so a window callback calling
+// them is checked on its other arguments only.
+var tabLandings = map[string]int{
+	"inTab":        1,
+	"openRepoFrom": -1,
+}
+
 // tabTouches lists the tab state a callback reaches — a.session, the
-// repoUIState fields, featureState accessors — each with the chain of calls
-// leading to it, following *app methods and package functions handed a
-// three calls deep. A nested site's callback is left to its own row. Calls
-// through an interface, a function value or a closure made outside the
-// callback are invisible to it, so the tab state they reach goes unreported.
+// repoUIState fields, featureState accessors, the tab on screen through
+// currentTab — each with the chain of calls leading to it, following *app
+// methods and package functions handed a three calls deep. A nested site's
+// callback is left to its own row, a landing's closure to the tab it lands
+// in. Calls through an interface, a function value or a closure made outside
+// the callback are invisible to it, so the tab state they reach goes
+// unreported.
 func (sc *postSiteScan) tabTouches(cb ast.Expr) []string {
 	fields := map[string]bool{"session": true}
 	typ := reflect.TypeFor[repoUIState]()
@@ -144,6 +156,20 @@ func (sc *postSiteScan) tabTouches(cb ast.Expr) []string {
 				if isFeatureStateFun(n.Fun) {
 					out = append(out, chain+"featureState()")
 					return true
+				}
+				if f, ok := n.Fun.(*ast.SelectorExpr); ok && isIdent(f.X, "a") {
+					if inside, ok := tabLandings[f.Sel.Name]; ok {
+						for i, arg := range n.Args {
+							if i != inside {
+								walk(arg, chain, depth)
+							}
+						}
+						return false
+					}
+					if f.Sel.Name == "currentTab" {
+						out = append(out, chain+"currentTab()")
+						return true
+					}
 				}
 				var fd *ast.FuncDecl
 				if f, ok := n.Fun.(*ast.SelectorExpr); ok && isIdent(f.X, "a") {
@@ -294,6 +320,48 @@ func taken(a *app) { post := a.postInTab(); post(func() {}) }
 		if !slices.ContainsFunc(got, func(p string) bool { return strings.HasPrefix(p, w) }) {
 			t.Errorf("guard missed %q; reported:\n%s", w, strings.Join(got, "\n"))
 		}
+	}
+}
+
+// TestPostSitesGuardLandings checks the window rule around the calls that
+// land work in a tab: tab state read inside an inTab closure and inside
+// openRepoFrom's body belongs to the landing tab and passes, tab state read
+// beside the landing and the tab on screen through currentTab are reported,
+// and an allow entry with its reason lets currentTab through.
+func TestPostSitesGuardLandings(t *testing.T) {
+	const src = `package app
+type app struct{ session *int }
+type repoTab struct{}
+func (a *app) post(fn func()) {}
+func (a *app) runInTab(t *repoTab, fn func()) { _ = a.session; fn() }
+func (a *app) inTab(t *repoTab, fn func()) bool { a.runInTab(t, fn); return true }
+func (a *app) currentTab() *repoTab { return nil }
+func (a *app) openRepoFrom(t *repoTab, name string) { _ = a.session }
+func inside(a *app, t *repoTab) { a.post(func() { a.inTab(t, func() { _ = a.session }) }) }
+func outside(a *app, t *repoTab) { a.post(func() { _ = a.session; a.inTab(t, func() {}) }) }
+func current(a *app) { a.post(func() { a.inTab(a.currentTab(), func() {}) }) }
+func allowed(a *app) { a.post(func() { _ = a.currentTab() }) }
+func opens(a *app, t *repoTab) { a.post(func() { a.openRepoFrom(t, "r") }) }
+`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "landings.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := map[string]postSite{
+		"landings.go inside#1":  {"window", "test", nil},
+		"landings.go outside#1": {"window", "test", nil},
+		"landings.go current#1": {"window", "test", nil},
+		"landings.go allowed#1": {"window", "test", map[string]string{"currentTab()": "test"}},
+		"landings.go opens#1":   {"window", "test", nil},
+	}
+	got := checkPostSites(scanPostSites(fset, []*ast.File{f}), table)
+	want := []string{
+		`landings.go:10: "landings.go outside#1": window callback reaches tab state a.session`,
+		`landings.go:11: "landings.go current#1": window callback reaches tab state currentTab()`,
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("guard reported:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
