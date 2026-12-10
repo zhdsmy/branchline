@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/diaglog"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repoerr"
@@ -101,7 +102,7 @@ func (st *commitActionsUIState) logResetClose(reason string, extra ...string) {
 	kv := []string{"reason", reason,
 		"open_ms", strconv.FormatInt(time.Since(st.resetOpenedAt).Milliseconds(), 10),
 		"frames", strconv.Itoa(st.resetFrames)}
-	diagLog("reset-dialog close", append(kv, extra...)...)
+	diaglog.Log("reset-dialog close", append(kv, extra...)...)
 }
 
 // resetModeDescriptions are the four git reset modes the dialog offers, in
@@ -195,7 +196,7 @@ func (a *app) openResetModal(cm git.Commit) {
 	st.resetWinActiveKnown = false
 	st.resetWinFocusKnown = false
 	st.resetScaleKnown = false
-	diagLog("reset-dialog open", "detached", strconv.FormatBool(snap.Status.Branch == ""), "gen", strconv.FormatUint(st.resetGen, 10))
+	diaglog.Log("reset-dialog open", "detached", strconv.FormatBool(snap.Status.Branch == ""), "gen", strconv.FormatUint(st.resetGen, 10))
 }
 
 // commitActionModals mounts the modals of the commit context actions. It is
@@ -359,10 +360,10 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 	switch {
 	case drawn && st.resetHidden:
 		st.resetHidden = false
-		diagLog("reset-dialog shown")
+		diaglog.Log("reset-dialog shown")
 	case !drawn && !st.resetHidden:
 		st.resetHidden = true
-		diagLog("reset-dialog hidden", "page", diagPageName(a.route.page), "why", a.resetHiddenWhy())
+		diaglog.Log("reset-dialog hidden", "page", diagPageName(a.route.page), "why", a.resetHiddenWhy())
 	}
 
 	// The window's active state reads through the frame's context on every
@@ -374,7 +375,7 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 		st.resetWinActive = active
 	} else if active != st.resetWinActive {
 		st.resetWinActive = active
-		diagLog("reset-dialog window", "active", strconv.FormatBool(active))
+		diaglog.Log("reset-dialog window", "active", strconv.FormatBool(active))
 	}
 	var focused bool
 	var scale float64
@@ -392,13 +393,13 @@ func (a *app) noteResetDialogFrame(c *ui.Context) {
 			st.resetWinFocused = focused
 		} else if focused != st.resetWinFocused {
 			st.resetWinFocused = focused
-			diagLog("reset-dialog window", "focused", strconv.FormatBool(focused))
+			diaglog.Log("reset-dialog window", "focused", strconv.FormatBool(focused))
 		}
 		if !st.resetScaleKnown {
 			st.resetScaleKnown = true
 			st.resetScale = scale
 		} else if scale != st.resetScale {
-			diagLog("reset-dialog scale", "from", strconv.FormatFloat(st.resetScale, 'f', -1, 64), "to", strconv.FormatFloat(scale, 'f', -1, 64))
+			diaglog.Log("reset-dialog scale", "from", strconv.FormatFloat(st.resetScale, 'f', -1, 64), "to", strconv.FormatFloat(scale, 'f', -1, 64))
 			st.resetScale = scale
 		}
 	}

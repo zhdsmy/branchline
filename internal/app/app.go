@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/activity"
+	"github.com/zhdsmy/branchline/internal/diaglog"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -438,12 +439,12 @@ func Run() error {
 	// instance's log untouched, and a test or library caller that never runs
 	// this line leaves logging off entirely.
 	if logs, logErr := mygo.App.Path(mygo.PathLogs); logErr == nil {
-		setDiagLogDir(logs)
+		diaglog.SetDir(logs)
 		datadir := "default"
 		if dataDirOverridden {
 			datadir = "override"
 		}
-		diagLog("start", "pid", strconv.Itoa(os.Getpid()), "datadir", datadir)
+		diaglog.Log("start", "pid", strconv.Itoa(os.Getpid()), "datadir", datadir)
 	}
 	var mainApp *app
 	menubar := appMenuBar(func() *app { return mainApp })
