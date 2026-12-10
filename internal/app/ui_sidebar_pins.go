@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -53,7 +54,7 @@ func sidebarRefShown(markedHidden bool, current bool, showHidden bool) bool {
 // unpinned one. The choices are written to the repository's settings, and
 // a failed write surfaces as the settings toast while the view keeps the
 // user's choice for this opening, exactly as the collapsed folders do.
-func (a *app) sidebarPinHideMenuItems(m *ui.Menu, key sidebarPickKey, name string, current bool) {
+func (a *app) sidebarPinHideMenuItems(m *ui.Menu, key refview.PickKey, name string, current bool) {
 	st := &a.refsView
 	if st.sidebarPinned[name] {
 		if m.Item("Unpin").Chosen() {
@@ -91,7 +92,7 @@ func (a *app) toggleSidebarPin(name string) {
 // toggleSidebarHidden flips the hide of one reference. A row leaving the
 // sidebar is never selected: hiding it while the section does not reveal
 // hidden rows drops it from the selection, as collapsing its folder does.
-func (a *app) toggleSidebarHidden(key sidebarPickKey, name string, current bool) {
+func (a *app) toggleSidebarHidden(key refview.PickKey, name string, current bool) {
 	st := &a.refsView
 	if st.sidebarHidden == nil {
 		st.sidebarHidden = map[string]bool{}
@@ -100,7 +101,7 @@ func (a *app) toggleSidebarHidden(key sidebarPickKey, name string, current bool)
 		delete(st.sidebarHidden, name)
 	} else {
 		st.sidebarHidden[name] = true
-		if !st.showHiddenFor(key.kind) && !current {
+		if !st.showHiddenFor(key.Kind) && !current {
 			a.dropSidebarRefPick(key)
 		}
 	}
@@ -111,8 +112,8 @@ func (a *app) toggleSidebarHidden(key sidebarPickKey, name string, current bool)
 // showHiddenFor reports whether the section of the reference kind currently
 // reveals its hidden rows: the transient Show Hidden choice of this
 // opening.
-func (st *refsState) showHiddenFor(kind sidebarRefKind) bool {
-	if kind == sidebarRefTag {
+func (st *refsState) showHiddenFor(kind refview.RefKind) bool {
+	if kind == refview.RefTag {
 		return st.showHiddenTags
 	}
 	return st.showHiddenBranches
@@ -120,7 +121,7 @@ func (st *refsState) showHiddenFor(kind sidebarRefKind) bool {
 
 // dropSidebarRefPick removes one reference from the selection, the anchor
 // included, stepping the pick version only when something actually left.
-func (a *app) dropSidebarRefPick(key sidebarPickKey) {
+func (a *app) dropSidebarRefPick(key refview.PickKey) {
 	st := &a.refsView
 	changed := false
 	if st.pick[key] {
@@ -128,7 +129,7 @@ func (a *app) dropSidebarRefPick(key sidebarPickKey) {
 		changed = true
 	}
 	if st.pickAnchor == key {
-		st.pickAnchor = sidebarPickKey{}
+		st.pickAnchor = refview.PickKey{}
 		changed = true
 	}
 	if changed {
@@ -140,9 +141,9 @@ func (a *app) dropSidebarRefPick(key sidebarPickKey) {
 // section. Unchecking hides the hidden rows again, so the ones now leaving
 // the sidebar drop out of the selection — except the checked-out branch,
 // which never leaves.
-func (a *app) setSidebarShowHidden(kind sidebarRefKind, on bool) {
+func (a *app) setSidebarShowHidden(kind refview.RefKind, on bool) {
 	st := &a.refsView
-	if kind == sidebarRefTag {
+	if kind == refview.RefTag {
 		if st.showHiddenTags == on {
 			return
 		}
@@ -162,33 +163,33 @@ func (a *app) setSidebarShowHidden(kind sidebarRefKind, on bool) {
 // pruneSidebarHiddenPicks drops the selection keys of the hidden
 // references of one section — the rows going invisible now — except the
 // checked-out branch, whose row stays.
-func (a *app) pruneSidebarHiddenPicks(kind sidebarRefKind) {
+func (a *app) pruneSidebarHiddenPicks(kind refview.RefKind) {
 	st := &a.refsView
 	current := ""
-	if kind == sidebarRefLocalBranch {
+	if kind == refview.RefLocalBranch {
 		current = a.session.Snapshot().Status.Branch
 	}
 	changed := false
 	for key := range st.pick {
-		if key.kind != kind {
+		if key.Kind != kind {
 			continue
 		}
-		full := "refs/heads/" + key.name
-		if kind == sidebarRefTag {
-			full = "refs/tags/" + key.name
+		full := "refs/heads/" + key.Name
+		if kind == refview.RefTag {
+			full = "refs/tags/" + key.Name
 		}
-		if st.sidebarHidden[full] && key.name != current {
+		if st.sidebarHidden[full] && key.Name != current {
 			delete(st.pick, key)
 			changed = true
 		}
 	}
-	if st.pickAnchor.kind == kind {
-		full := "refs/heads/" + st.pickAnchor.name
-		if kind == sidebarRefTag {
-			full = "refs/tags/" + st.pickAnchor.name
+	if st.pickAnchor.Kind == kind {
+		full := "refs/heads/" + st.pickAnchor.Name
+		if kind == refview.RefTag {
+			full = "refs/tags/" + st.pickAnchor.Name
 		}
-		if st.sidebarHidden[full] && st.pickAnchor.name != current {
-			st.pickAnchor = sidebarPickKey{}
+		if st.sidebarHidden[full] && st.pickAnchor.Name != current {
+			st.pickAnchor = refview.PickKey{}
 			changed = true
 		}
 	}

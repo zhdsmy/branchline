@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // sidebarFilterFixture builds the repository the filter tests share: main
@@ -360,10 +362,10 @@ func TestSidebarFilterPrunesHiddenSelection(t *testing.T) {
 
 	// The anchor is main, and the filter hides it: both the pick and the
 	// anchor leave.
-	h.app.refsView.pickAnchor = localBranchPickKey("main")
+	h.app.refsView.pickAnchor = refview.LocalBranchPickKey("main")
 	typeSidebarFilter(t, h, "feat")
 	wantPickedRefs(t, h, []string{"feature/a"}, nil, nil)
-	if got := h.app.refsView.pickAnchor; got.name != "" {
+	if got := h.app.refsView.pickAnchor; got.Name != "" {
 		t.Fatalf("anchor survived the filter hiding it: %+v", got)
 	}
 
@@ -446,7 +448,7 @@ func TestSidebarFilterClearReappliesCollapsedFolderPicks(t *testing.T) {
 	mustClick(t, h, "Clear Sidebar Filter")
 	h.ui.Frame()
 	wantPickedRefs(t, h, nil, nil, nil)
-	if got := h.app.refsView.pickAnchor; got.name != "" {
+	if got := h.app.refsView.pickAnchor; got.Name != "" {
 		t.Fatalf("anchor survived the folder its pick hid inside: %+v", got)
 	}
 	if sidebarShowsText(h, "menu") {

@@ -25,6 +25,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
@@ -274,18 +275,18 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 // assistive technology — the remote included for a remote's folders — the
 // segment it shows, and the left padding of its nesting on the section's
 // base indent.
-func sidebarBranchFolderRow(item sidebarFolderItem[git.Branch], prefix, labelPrefix string, closed map[string]bool, basePad float32) sidebarRowEntry {
-	id := prefix + item.path
+func sidebarBranchFolderRow(item refview.FolderItem[git.Branch], prefix, labelPrefix string, closed map[string]bool, basePad float32) sidebarRowEntry {
+	id := prefix + item.Path
 	return sidebarRowEntry{
 		kind:       sidebarRowFolder,
 		key:        "fold-" + id,
 		folderID:   id,
-		folderPath: labelPrefix + item.path,
-		folderSeg:  item.seg,
+		folderPath: labelPrefix + item.Path,
+		folderSeg:  item.Seg,
 		folderOpen: !closed[id],
-		count:      item.count,
-		depth:      item.depth,
-		padLeft:    basePad + float32(item.depth)*sidebarFolderIndent,
+		count:      item.Count,
+		depth:      item.Depth,
+		padLeft:    basePad + float32(item.Depth)*sidebarFolderIndent,
 	}
 }
 
@@ -298,23 +299,23 @@ func sidebarBranchLeafRow(br git.Branch, key string, depth int, padLeft float32,
 		kind: sidebarRowBranch, key: key,
 		branch: br, depth: depth, padLeft: padLeft, fullName: fullName,
 	}
-	entry.trackText, entry.trackTip, entry.trackGone = sidebarBranchTrack(br)
+	entry.trackText, entry.trackTip, entry.trackGone = refview.BranchTrack(br)
 	return entry
 }
 
 // sidebarTagFolderRow is sidebarBranchFolderRow for the tag tree.
-func sidebarTagFolderRow(item sidebarFolderItem[git.Tag], prefix string, closed map[string]bool, basePad float32) sidebarRowEntry {
-	id := prefix + item.path
+func sidebarTagFolderRow(item refview.FolderItem[git.Tag], prefix string, closed map[string]bool, basePad float32) sidebarRowEntry {
+	id := prefix + item.Path
 	return sidebarRowEntry{
 		kind:       sidebarRowFolder,
 		key:        "fold-" + id,
 		folderID:   id,
-		folderPath: item.path,
-		folderSeg:  item.seg,
+		folderPath: item.Path,
+		folderSeg:  item.Seg,
 		folderOpen: !closed[id],
-		count:      item.count,
-		depth:      item.depth,
-		padLeft:    basePad + float32(item.depth)*sidebarFolderIndent,
+		count:      item.Count,
+		depth:      item.Depth,
+		padLeft:    basePad + float32(item.Depth)*sidebarFolderIndent,
 	}
 }
 
@@ -364,13 +365,13 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 			localUnpinned = append(localUnpinned, br)
 		}
 	}
-	var localItems []sidebarFolderItem[git.Branch]
+	var localItems []refview.FolderItem[git.Branch]
 	var localVisible []git.Branch
 	if filtering {
 		localVisible = sidebarFilterRefs(localShown, func(br git.Branch) string { return br.Name }, filter)
 	} else {
 		var localVisibleIdx []int
-		localItems, localVisibleIdx = sidebarGroupRefs(localUnpinned, func(br git.Branch) string { return br.Name }, "branches:", closed)
+		localItems, localVisibleIdx = refview.GroupRefs(localUnpinned, func(br git.Branch) string { return br.Name }, "branches:", closed)
 		localVisible = make([]git.Branch, 0, len(localPinned)+len(localVisibleIdx))
 		localVisible = append(localVisible, localPinned...)
 		for _, i := range localVisibleIdx {
@@ -393,7 +394,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	// of the section hides rows without changing what the flat display
 	// order would be, so the slices compute exactly the same either way.
 	type remoteGroup struct {
-		items   []sidebarFolderItem[git.Branch]
+		items   []refview.FolderItem[git.Branch]
 		visible []git.Branch
 		matches int
 	}
@@ -406,7 +407,7 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 			g.matches = len(g.visible)
 		} else {
 			var visibleIdx []int
-			g.items, visibleIdx = sidebarGroupRefs(byRemote[rem], remoteBranchSortName, "remotes:"+rem+":", closed)
+			g.items, visibleIdx = refview.GroupRefs(byRemote[rem], refview.RemoteBranchSortName, "remotes:"+rem+":", closed)
 			for _, i := range visibleIdx {
 				g.visible = append(g.visible, byRemote[rem][i])
 			}
@@ -435,13 +436,13 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 			tagUnpinned = append(tagUnpinned, tag)
 		}
 	}
-	var tagItems []sidebarFolderItem[git.Tag]
+	var tagItems []refview.FolderItem[git.Tag]
 	var tagVisible []git.Tag
 	if filtering {
 		tagVisible = sidebarFilterRefs(tagShown, func(tag git.Tag) string { return tag.Name }, filter)
 	} else {
 		var tagVisibleIdx []int
-		tagItems, tagVisibleIdx = sidebarGroupRefs(tagUnpinned, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
+		tagItems, tagVisibleIdx = refview.GroupRefs(tagUnpinned, func(tag git.Tag) string { return tag.Name }, "tags:", closed)
 		tagVisible = make([]git.Tag, 0, len(tagPinned)+len(tagVisibleIdx))
 		tagVisible = append(tagVisible, tagPinned...)
 		for _, i := range tagVisibleIdx {
@@ -460,15 +461,15 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 	}
 
 	pick := a.refsView.pick
-	localPicks := sidebarPickCount(pick, localVisible)
-	tagPicks := sidebarTagPickCount(pick, tagVisible)
+	localPicks := refview.PickCount(pick, localVisible)
+	tagPicks := refview.TagPickCount(pick, tagVisible)
 
 	// The lone selected tag is the one row an action bar unfolds under;
 	// with two or more tags selected — or none — no bar shows.
 	expandedTag := ""
 	if tagPicks == 1 {
 		for _, tag := range tagVisible {
-			if pick[tagPickKey(tag.Name)] {
+			if pick[refview.TagPickKey(tag.Name)] {
 				expandedTag = tag.Name
 				break
 			}
@@ -530,10 +531,10 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				rows = append(rows, sidebarBranchLeafRow(br, "br-"+br.FullName, 0, 10, true))
 			}
 			for _, item := range localItems {
-				if item.folder {
+				if item.Folder {
 					rows = append(rows, sidebarBranchFolderRow(item, "branches:", "", closed, 10))
 				} else {
-					rows = append(rows, sidebarBranchLeafRow(localUnpinned[item.leaf], "br-"+localUnpinned[item.leaf].FullName, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false))
+					rows = append(rows, sidebarBranchLeafRow(localUnpinned[item.Leaf], "br-"+localUnpinned[item.Leaf].FullName, item.Depth, 10+float32(item.Depth)*sidebarFolderIndent, false))
 				}
 			}
 		}
@@ -578,19 +579,19 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 			for _, rem := range refs.Remotes {
 				rows = append(rows, sidebarRowEntry{kind: sidebarRowRemote, key: "rem-" + rem, remote: rem})
 				for _, item := range groups[rem].items {
-					if item.folder {
+					if item.Folder {
 						rows = append(rows, sidebarBranchFolderRow(item, "remotes:"+rem+":", rem+"/", closed, 29))
 					} else {
 						rows = append(rows, sidebarRowEntry{
-							kind: sidebarRowRemoteBranch, key: "rem-br-" + byRemote[rem][item.leaf].FullName,
-							branch: byRemote[rem][item.leaf], depth: item.depth, padLeft: 29 + float32(item.depth)*sidebarFolderIndent,
+							kind: sidebarRowRemoteBranch, key: "rem-br-" + byRemote[rem][item.Leaf].FullName,
+							branch: byRemote[rem][item.Leaf], depth: item.Depth, padLeft: 29 + float32(item.Depth)*sidebarFolderIndent,
 						})
 					}
 				}
 			}
 		}
 	}
-	remotePicks := sidebarRemotePickCount(pick, remoteVisible)
+	remotePicks := refview.RemotePickCount(pick, remoteVisible)
 
 	tagCount := len(refs.Tags)
 	if filtering {
@@ -640,11 +641,11 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 				tagRow(tag, 0, 10, true)
 			}
 			for _, item := range tagItems {
-				if item.folder {
+				if item.Folder {
 					rows = append(rows, sidebarTagFolderRow(item, "tags:", closed, 10))
 				} else {
-					tag := tagUnpinned[item.leaf]
-					tagRow(tag, item.depth, 10+float32(item.depth)*sidebarFolderIndent, false)
+					tag := tagUnpinned[item.Leaf]
+					tagRow(tag, item.Depth, 10+float32(item.Depth)*sidebarFolderIndent, false)
 				}
 			}
 		}

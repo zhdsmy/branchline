@@ -7,6 +7,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // branchManageUIState is the per-app state of the branch management items
@@ -69,7 +70,7 @@ func (a *app) branchManageMenuItems(m *ui.Menu, br git.Branch) {
 	st := branchManageUI(a)
 	busy := a.session.Busy()
 	m.Separator()
-	a.sidebarPinHideMenuItems(m, localBranchPickKey(br.Name), br.FullName, br.Current)
+	a.sidebarPinHideMenuItems(m, refview.LocalBranchPickKey(br.Name), br.FullName, br.Current)
 	if m.Item("Rename…").Disabled(busy).Chosen() {
 		a.openRenameBranchDialog(br)
 	}

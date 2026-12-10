@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -101,7 +102,7 @@ func (a *app) tagsSidebarHeaderActions(c *ui.Context) {
 // name.
 func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount int, padLeft float32, fullName bool, pinnedRow, hiddenRow bool) {
 	p := a.pal
-	key := tagPickKey(tag.Name)
+	key := refview.TagPickKey(tag.Name)
 	picked := a.refsView.pick[key]
 	row := ui.Row(c.Key("tag-"+tag.Name)).
 		Height(26).
@@ -113,7 +114,7 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 		Role(ui.RoleListItem).
 		Label(tag.Name).
 		AccessSelected(picked)
-	if tip := sidebarRefTooltip(tag.Name); tip != "" && !fullName {
+	if tip := refview.RefTooltip(tag.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -124,7 +125,7 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 	}
 	row.Children(func() {
 		symbolIcon(c, "tag", fallbackTag, 13, p.faint)
-		text := sidebarLastSegment(tag.Name)
+		text := refview.LastSegment(tag.Name)
 		if fullName {
 			text = tag.Name
 		}
@@ -153,8 +154,8 @@ func (a *app) tagRow(c *ui.Context, tag git.Tag, sorted []git.Tag, pickedCount i
 			a.selectOnlySidebarRef(key)
 			pick = a.refsView.pick
 		}
-		if pick[key] && sidebarTagPickCount(pick, sorted) >= 2 {
-			a.tagBatchMenuItems(m, pickedTags(pick, sorted))
+		if pick[key] && refview.TagPickCount(pick, sorted) >= 2 {
+			a.tagBatchMenuItems(m, refview.PickedTags(pick, sorted))
 			return
 		}
 		a.tagRowContextMenu(m, tag)
@@ -210,7 +211,7 @@ func (a *app) tagRowContextMenu(m *ui.Menu, tag git.Tag) {
 	}
 	a.tagMergeRebaseMenuItems(m, tag)
 	a.tagCreateMenuItems(m, tag)
-	a.sidebarPinHideMenuItems(m, tagPickKey(tag.Name), "refs/tags/"+tag.Name, false)
+	a.sidebarPinHideMenuItems(m, refview.TagPickKey(tag.Name), "refs/tags/"+tag.Name, false)
 	if m.Item("Delete…").Disabled(a.session.Busy()).Chosen() {
 		a.openDeleteTagDialog(tag.Name)
 	}

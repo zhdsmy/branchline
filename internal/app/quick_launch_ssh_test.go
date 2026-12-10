@@ -3,6 +3,8 @@ package app
 import (
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // The repository list mixing a local and an SSH repository: the palette
@@ -82,7 +84,7 @@ func TestQuickLaunchLoopbackSSH(t *testing.T) {
 		t.Fatalf("history selection = %q, want the origin/ssh-remote-only tip %q", hv.sel, first)
 	}
 	pick := h.app.refsView.pick
-	if len(pick) != 1 || !pick[remoteBranchPickKey("refs/remotes/origin/ssh-remote-only")] {
+	if len(pick) != 1 || !pick[refview.RemoteBranchPickKey("refs/remotes/origin/ssh-remote-only")] {
 		t.Fatalf("sidebar selection = %+v, want only origin/ssh-remote-only", pick)
 	}
 	if hv.detailErr != nil {

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // pickFixture builds a repository with main checked out and the branches
@@ -57,8 +59,8 @@ func shiftClickBranchRow(t *testing.T, h *testHarness, name string) {
 func pickedBranchNames(h *testHarness) []string {
 	var out []string
 	for key := range h.app.refsView.pick {
-		if key.kind == sidebarRefLocalBranch {
-			out = append(out, key.name)
+		if key.Kind == refview.RefLocalBranch {
+			out = append(out, key.Name)
 		}
 	}
 	sort.Strings(out)
@@ -72,8 +74,8 @@ func pickedBranchNames(h *testHarness) []string {
 func pickedRemoteBranchNames(h *testHarness) []string {
 	var out []string
 	for key := range h.app.refsView.pick {
-		if key.kind == sidebarRefRemoteBranch {
-			out = append(out, strings.TrimPrefix(key.name, "refs/remotes/"))
+		if key.Kind == refview.RefRemoteBranch {
+			out = append(out, strings.TrimPrefix(key.Name, "refs/remotes/"))
 		}
 	}
 	sort.Strings(out)
@@ -85,8 +87,8 @@ func pickedRemoteBranchNames(h *testHarness) []string {
 func pickedTagNames(h *testHarness) []string {
 	var out []string
 	for key := range h.app.refsView.pick {
-		if key.kind == sidebarRefTag {
-			out = append(out, key.name)
+		if key.Kind == refview.RefTag {
+			out = append(out, key.Name)
 		}
 	}
 	sort.Strings(out)
@@ -270,7 +272,7 @@ func TestSidebarPickShiftClickRangeFollowsDisplayOrder(t *testing.T) {
 	// release/one, zeta, beta — the backward-displayed adjacency. Following
 	// the snapshot's alphabetical order instead would select beta, main,
 	// master, release/one.
-	settings.LocalBranchSort = refSortBackwardMasterFolders
+	settings.LocalBranchSort = refview.SortBackwardMasterFolders
 	if err := h.store.SetSettings(settings); err != nil {
 		t.Fatalf("save backward sort: %v", err)
 	}
@@ -409,7 +411,7 @@ func TestSidebarPickClearsOnRepoSwitch(t *testing.T) {
 	h.drain()
 
 	wantPicked(t, h)
-	if got := h.app.refsView.pickAnchor; got.name != "" {
+	if got := h.app.refsView.pickAnchor; got.Name != "" {
 		t.Fatalf("pick anchor survived the repository switch: %+v", got)
 	}
 }
@@ -590,7 +592,7 @@ func TestSidebarPickTagShiftClickFollowsDisplayOrder(t *testing.T) {
 
 	// Backward: rel-4, rel-3, rel-2, rel-1 — the range rel-4 → rel-2 now
 	// covers rel-4, rel-3, rel-2, the backward-displayed adjacency.
-	settings.TagSort = refSortBackward
+	settings.TagSort = refview.SortBackward
 	if err := h.store.SetSettings(settings); err != nil {
 		t.Fatalf("save backward tag sort: %v", err)
 	}
@@ -719,7 +721,7 @@ func TestSidebarPickRefsClearOnRepoSwitch(t *testing.T) {
 	h.drain()
 
 	wantPickedRefs(t, h, nil, nil, nil)
-	if got := h.app.refsView.pickAnchor; got.name != "" {
+	if got := h.app.refsView.pickAnchor; got.Name != "" {
 		t.Fatalf("pick anchor survived the repository switch: %+v", got)
 	}
 }

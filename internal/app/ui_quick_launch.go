@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -192,7 +193,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		return appendQuickLaunchCustomCommands(appendQuickLaunchCommands(items, cmdSnap), cmds, customEnabled)
 	}
 
-	_, visible := sidebarGroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", nil)
+	_, visible := refview.GroupRefs(localSorted, func(br git.Branch) string { return br.Name }, "branches:", nil)
 	for _, idx := range visible {
 		br := localSorted[idx]
 		detail := "Branch"
@@ -216,7 +217,7 @@ func buildQuickLaunchItems(repos []store.Repo, activeID string, hasRepo bool, lo
 		byRemote[rb.Remote] = append(byRemote[rb.Remote], rb)
 	}
 	for _, rem := range remotes {
-		_, remoteVisible := sidebarGroupRefs(byRemote[rem], remoteBranchSortName, "remotes:"+rem+":", nil)
+		_, remoteVisible := refview.GroupRefs(byRemote[rem], refview.RemoteBranchSortName, "remotes:"+rem+":", nil)
 		for _, idx := range remoteVisible {
 			rb := byRemote[rem][idx]
 			items = append(items, command.Item{
@@ -339,7 +340,7 @@ func (a *app) chooseQuickLaunch(id string) {
 	if full, ok := strings.CutPrefix(id, "branch:"); ok {
 		for _, br := range snap.Refs.Branches {
 			if br.FullName == full {
-				a.revealRefInHistory(localBranchPickKey(br.Name), br.Hash)
+				a.revealRefInHistory(refview.LocalBranchPickKey(br.Name), br.Hash)
 				return
 			}
 		}
@@ -348,7 +349,7 @@ func (a *app) chooseQuickLaunch(id string) {
 	if full, ok := strings.CutPrefix(id, "remote:"); ok {
 		for _, rb := range snap.Refs.Remote {
 			if rb.FullName == full {
-				a.revealRefInHistory(remoteBranchPickKey(rb.FullName), rb.Hash)
+				a.revealRefInHistory(refview.RemoteBranchPickKey(rb.FullName), rb.Hash)
 				return
 			}
 		}
@@ -361,7 +362,7 @@ func (a *app) chooseQuickLaunch(id string) {
 // closed, and the commit is located through the shared pending reveal,
 // which grows the loaded history page by page when the commit sits past
 // it. Nothing is checked out and no write runs.
-func (a *app) revealRefInHistory(key sidebarPickKey, hash string) {
+func (a *app) revealRefInHistory(key refview.PickKey, hash string) {
 	if hash == "" {
 		return
 	}

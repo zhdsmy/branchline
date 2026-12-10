@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -35,8 +36,8 @@ type refsState struct {
 	// refresh dropped stay until they are filtered out at use. pickVersion
 	// steps at every mutation of the selection, so the cached sidebar row
 	// list and pick counts rebuild exactly when the selection changed.
-	pick        map[sidebarPickKey]bool
-	pickAnchor  sidebarPickKey
+	pick        map[refview.PickKey]bool
+	pickAnchor  refview.PickKey
 	pickVersion uint64
 
 	batchDelOpen       bool
@@ -53,17 +54,17 @@ type refsState struct {
 	// the repository generation: canceling, dismissing or switching
 	// repositories can never push or delete.
 	rbdOpen  bool
-	rbdRows  []refBatchRow
+	rbdRows  []refview.BatchRow
 	ptOpen   bool
 	ptRemote string
-	ptRows   []refBatchRow
+	ptRows   []refview.BatchRow
 	tdOpen   bool
-	tdRows   []refBatchRow
+	tdRows   []refview.BatchRow
 	tdRemote bool
 
-	localSortCache  refSortCache[git.Branch]
-	remoteSortCache refSortCache[git.Branch]
-	tagSortCache    refSortCache[git.Tag]
+	localSortCache  refview.SortCache[git.Branch]
+	remoteSortCache refview.SortCache[git.Branch]
+	tagSortCache    refview.SortCache[git.Tag]
 
 	// sidebarClosed is the set of collapsed reference folder IDs of the
 	// open repository, loaded from its settings once per opening —
@@ -214,7 +215,7 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 		weight = 600
 	}
 	multi := pickedCount >= 2
-	picked := a.refsView.pick[localBranchPickKey(br.Name)]
+	picked := a.refsView.pick[refview.LocalBranchPickKey(br.Name)]
 	row := ui.Row(c.Key("br-"+br.FullName)).
 		Height(26).
 		Padding(0, 10, 0, padLeft).
@@ -225,7 +226,7 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 		Role(ui.RoleListItem).
 		Label(br.Name).
 		AccessSelected(br.Current || (multi && picked))
-	if tip := sidebarRefTooltip(br.Name); tip != "" && !fullName {
+	if tip := refview.RefTooltip(br.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -236,7 +237,7 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 	}
 	row.Children(func() {
 		symbolIcon(c, "arrow.triangle.branch", fallbackBr, 13, iconColor)
-		text := sidebarLastSegment(br.Name)
+		text := refview.LastSegment(br.Name)
 		if fullName {
 			text = br.Name
 		}
@@ -290,7 +291,7 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		pick := a.refsView.pick
-		if !pick[localBranchPickKey(br.Name)] {
+		if !pick[refview.LocalBranchPickKey(br.Name)] {
 			// The right click landed outside the selection: the menu opens
 			// on this row alone, exactly as if the row had been clicked
 			// first. A context menu press never reaches RightClicked — it
@@ -301,8 +302,8 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 			a.selectOnlySidebarBranch(br.Name)
 			pick = a.refsView.pick
 		}
-		if pick[localBranchPickKey(br.Name)] && sidebarPickCount(pick, ordered) >= 2 {
-			a.branchBatchMenuItems(m, pickedLocalBranches(pick, ordered))
+		if pick[refview.LocalBranchPickKey(br.Name)] && refview.PickCount(pick, ordered) >= 2 {
+			a.branchBatchMenuItems(m, refview.PickedLocalBranches(pick, ordered))
 			return
 		}
 		a.branchMergeMenuItems(m, br)
@@ -338,7 +339,7 @@ func (a *app) branchRow(c *ui.Context, entry sidebarRowEntry, inflight bool, ord
 func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorted []git.Branch, pickedCount int, padLeft float32, fullName bool) {
 	p := a.pal
 	multi := pickedCount >= 2
-	picked := a.refsView.pick[remoteBranchPickKey(rb.FullName)]
+	picked := a.refsView.pick[refview.RemoteBranchPickKey(rb.FullName)]
 	row := ui.Row(c.Key("rem-br-"+rb.FullName)).
 		Height(24).
 		Padding(0, 10, 0, padLeft).
@@ -348,7 +349,7 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 		Role(ui.RoleListItem).
 		Label(rb.Name).
 		AccessSelected(multi && picked)
-	if tip := sidebarRefTooltip(rb.Name); tip != "" && !fullName {
+	if tip := refview.RefTooltip(rb.Name); tip != "" && !fullName {
 		row.Tooltip(tip)
 	}
 	switch {
@@ -359,9 +360,9 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 	}
 	row.Children(func() {
 		symbolIcon(c, "arrow.triangle.branch", fallbackBr, 12, p.faint)
-		text := sidebarLastSegment(rb.Name)
+		text := refview.LastSegment(rb.Name)
 		if fullName {
-			text = remoteBranchSortName(rb)
+			text = refview.RemoteBranchSortName(rb)
 		}
 		ui.Text(c, text).FontSize(12).TextColor(p.muted).SingleLine().Shrink(1).MinWidth(0)
 	})
@@ -370,7 +371,7 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		pick := a.refsView.pick
-		key := remoteBranchPickKey(rb.FullName)
+		key := refview.RemoteBranchPickKey(rb.FullName)
 		if !pick[key] {
 			// The right click landed outside the selection: the menu opens
 			// on this row alone, exactly as if the row had been clicked
@@ -379,8 +380,8 @@ func (a *app) remoteBranchRow(c *ui.Context, rb git.Branch, refs git.Refs, sorte
 			a.selectOnlySidebarRef(key)
 			pick = a.refsView.pick
 		}
-		if pick[key] && sidebarRemotePickCount(pick, sorted) >= 2 {
-			a.remoteBranchBatchMenuItems(m, pickedRemoteBranches(pick, refs, sorted))
+		if pick[key] && refview.RemotePickCount(pick, sorted) >= 2 {
+			a.remoteBranchBatchMenuItems(m, refview.PickedRemoteBranches(pick, refs, sorted))
 			return
 		}
 		a.remoteBranchCheckoutMenuItems(m, rb)

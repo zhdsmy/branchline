@@ -6,6 +6,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // quickLaunchStateOf returns the app's quick launch palette state.
@@ -203,7 +205,7 @@ func TestQuickLaunchLocalBranchReveal(t *testing.T) {
 		t.Fatalf("history selection = %q, want the feature-x tip %q", hv.sel, first)
 	}
 	pick := h.app.refsView.pick
-	if len(pick) != 1 || !pick[localBranchPickKey("feature-x")] {
+	if len(pick) != 1 || !pick[refview.LocalBranchPickKey("feature-x")] {
 		t.Fatalf("sidebar selection = %+v, want only feature-x", pick)
 	}
 	if hv.detailErr != nil {
@@ -279,7 +281,7 @@ func TestQuickLaunchRemoteBranchReveal(t *testing.T) {
 		t.Fatalf("history selection = %q, want the origin/remote-only tip %q", hv.sel, first)
 	}
 	pick := h.app.refsView.pick
-	if len(pick) != 1 || !pick[remoteBranchPickKey("refs/remotes/origin/remote-only")] {
+	if len(pick) != 1 || !pick[refview.RemoteBranchPickKey("refs/remotes/origin/remote-only")] {
 		t.Fatalf("sidebar selection = %+v, want only origin/remote-only", pick)
 	}
 	if got := strings.TrimSpace(repo.Git("rev-parse", "HEAD")); got != second {
@@ -334,7 +336,7 @@ func TestQuickLaunchBranchRevealAcrossPages(t *testing.T) {
 		t.Fatalf("pending reveal not cleared: %q", st.pendingRevealHash)
 	}
 	pick := h.app.refsView.pick
-	if len(pick) != 1 || !pick[localBranchPickKey("ancient-branch")] {
+	if len(pick) != 1 || !pick[refview.LocalBranchPickKey("ancient-branch")] {
 		t.Fatalf("sidebar selection = %+v, want only ancient-branch", pick)
 	}
 	h.drain()
@@ -653,7 +655,7 @@ func TestQuickLaunchBranchRevealFromChangesAndSearch(t *testing.T) {
 		t.Fatalf("history selection = %q after dismissing Search, want %q", h.app.historyView.sel, second)
 	}
 	pick := h.app.refsView.pick
-	if len(pick) != 1 || !pick[localBranchPickKey("main")] {
+	if len(pick) != 1 || !pick[refview.LocalBranchPickKey("main")] {
 		t.Fatalf("sidebar selection = %+v, want only main", pick)
 	}
 

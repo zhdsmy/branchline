@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // branchesSectionContextMenu is the context menu of the Branches section
@@ -38,7 +39,7 @@ func (a *app) showHiddenBranchesMenuItem(m *ui.Menu) {
 	count := hiddenRefCount(a.refsView.sidebarHidden, "refs/heads/", func(name string) bool { return existing[name] })
 	m.Separator()
 	if m.Item(fmt.Sprintf("Show Hidden Branches (%d)", count)).Checked(a.refsView.showHiddenBranches).Disabled(count == 0).Chosen() {
-		a.setSidebarShowHidden(sidebarRefLocalBranch, !a.refsView.showHiddenBranches)
+		a.setSidebarShowHidden(refview.RefLocalBranch, !a.refsView.showHiddenBranches)
 	}
 }
 
@@ -52,7 +53,7 @@ func (a *app) showHiddenTagsMenuItem(m *ui.Menu) {
 	count := hiddenRefCount(a.refsView.sidebarHidden, "refs/tags/", func(name string) bool { return existing[name] })
 	m.Separator()
 	if m.Item(fmt.Sprintf("Show Hidden Tags (%d)", count)).Checked(a.refsView.showHiddenTags).Disabled(count == 0).Chosen() {
-		a.setSidebarShowHidden(sidebarRefTag, !a.refsView.showHiddenTags)
+		a.setSidebarShowHidden(refview.RefTag, !a.refsView.showHiddenTags)
 	}
 }
 

@@ -18,84 +18,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/refview"
 )
-
-// refBatchRow is one row of the batch dialogs as it was captured when the
-// dialog opened, on the UI thread: the selection key the row came from, the
-// name the dialog lists, the commit the reference pointed at then — the
-// peeled commit for tags — and for remote branches the remote and branch
-// names the deletion sends. The worker re-verifies the repository against
-// every row before pushing or deleting anything.
-type refBatchRow struct {
-	key     sidebarPickKey
-	name    string
-	hash    string
-	remote  string
-	branch  string
-	checked bool
-}
-
-// refBatchRows captures the dialog rows of refs in the order given, every
-// one checked: the name, the commit the reference points at now, and for
-// remote branches the remote and branch parts. The branch part is the name
-// past its whole remote: a remote whose own name holds a slash, team/x,
-// would otherwise see its branches misread as x/… of the truncated team.
-func refBatchRows(refs []git.Branch) []refBatchRow {
-	rows := make([]refBatchRow, 0, len(refs))
-	for _, rb := range refs {
-		branch := strings.TrimPrefix(rb.Name, rb.Remote+"/")
-		rows = append(rows, refBatchRow{
-			key:     remoteBranchPickKey(rb.FullName),
-			name:    rb.Name,
-			hash:    rb.Hash,
-			remote:  rb.Remote,
-			branch:  branch,
-			checked: true,
-		})
-	}
-	return rows
-}
-
-// refBatchTagRows captures the dialog rows of tags in the order given: the
-// name and the object the tag peels to now — the commit of a commit tag,
-// however deeply nested, or the blob or tree a non-commit tag names — which
-// is what the push and delete workers re-verify.
-func refBatchTagRows(tags []git.Tag) []refBatchRow {
-	rows := make([]refBatchRow, 0, len(tags))
-	for _, tag := range tags {
-		rows = append(rows, refBatchRow{
-			key:     tagPickKey(tag.Name),
-			name:    tag.Name,
-			hash:    tag.Hash,
-			checked: true,
-		})
-	}
-	return rows
-}
-
-// refBatchCheckedCount is how many dialog rows are still checked.
-func refBatchCheckedCount(rows []refBatchRow) int {
-	n := 0
-	for _, r := range rows {
-		if r.checked {
-			n++
-		}
-	}
-	return n
-}
-
-// refBatchChecked returns the rows still checked, so the submit never reads
-// an unchecked one.
-func refBatchChecked(rows []refBatchRow) []refBatchRow {
-	var out []refBatchRow
-	for _, r := range rows {
-		if r.checked {
-			out = append(out, r)
-		}
-	}
-	return out
-}
 
 // batchCopy writes names to the clipboard through the frame's flush: the
 // menu build has no *ui.Context to write it with, so the text is recorded
@@ -181,7 +105,7 @@ func (a *app) tagBatchMenuItems(m *ui.Menu, tags []git.Tag) {
 // tracking reference points at: the lease the worker re-verifies and deletes
 // against.
 func (a *app) openRemoteBatchDeleteDialog(branches []git.Branch) {
-	rows := refBatchRows(branches)
+	rows := refview.BatchRows(branches)
 	if len(rows) == 0 {
 		return
 	}
@@ -204,42 +128,14 @@ func (a *app) closeRemoteBatchDeleteDialog() {
 // through the sync lifecycle.
 func (a *app) submitRemoteBatchDelete() {
 	st := &a.refsView
-	targets := refBatchChecked(st.rbdRows)
+	targets := refview.BatchChecked(st.rbdRows)
 	a.closeRemoteBatchDeleteDialog()
 	if len(targets) == 0 {
 		return
 	}
 	a.runBranchBatchAction(fmt.Sprintf("Deleting %d remote branches", len(targets)), func(repo *git.Repo) (string, error) {
-		return "", batchDeleteRemoteBranches(repo, targets)
+		return "", refview.BatchDeleteRemoteBranches(repo, targets)
 	}, nil)
-}
-
-// batchDeleteRemoteBranches re-verifies every checked remote branch before
-// deleting anything: its tracking reference must still exist and still point
-// at the commit the dialog captured. Any check failing refuses the whole
-// batch without touching the server — deleting some of the branches would
-// lose commits the user never saw listed. The verification is exactly what
-// the per-branch delete then re-checks on its own, so a branch moving
-// between the two still cannot be deleted: the lease on the verified commit
-// keeps every branch someone moved on the server.
-func batchDeleteRemoteBranches(repo *git.Repo, rows []refBatchRow) error {
-	if len(rows) == 0 {
-		return fmt.Errorf("cannot delete remote branches: no branch is checked")
-	}
-	for _, r := range rows {
-		fullRef := "refs/remotes/" + r.remote + "/" + r.branch
-		gotOID, err := repo.PathHash(fullRef + "^{commit}")
-		if err != nil || gotOID != r.hash {
-			return fmt.Errorf("cannot delete remote branches: %s/%s changed after the dialog opened; review the repository and try again", r.remote, r.branch)
-		}
-	}
-	var errs []error
-	for _, r := range rows {
-		if err := ops.DeleteRemoteBranchWithGuard(repo, r.remote, r.branch, r.hash); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // --- Push Tags ---
@@ -248,7 +144,7 @@ func batchDeleteRemoteBranches(repo *git.Repo, rows []refBatchRow) error {
 // over the selected tags, capturing on the UI thread the commit every tag
 // peels to: what the worker re-verifies before pushing anything.
 func (a *app) openTagBatchPushDialog(remote string, tags []git.Tag) {
-	rows := refBatchTagRows(tags)
+	rows := refview.BatchTagRows(tags)
 	if len(rows) == 0 {
 		return
 	}
@@ -271,14 +167,14 @@ func (a *app) closeTagBatchPushDialog() {
 // the dialog's remote through the sync lifecycle.
 func (a *app) submitTagBatchPush() {
 	st := &a.refsView
-	targets := refBatchChecked(st.ptRows)
+	targets := refview.BatchChecked(st.ptRows)
 	remote := st.ptRemote
 	a.closeTagBatchPushDialog()
 	if len(targets) == 0 || remote == "" {
 		return
 	}
 	a.runBranchBatchAction(fmt.Sprintf("Pushing %d tags", len(targets)), func(repo *git.Repo) (string, error) {
-		if err := batchVerifyTagCommits(repo, "cannot push tags", targets); err != nil {
+		if err := refview.BatchVerifyTagCommits(repo, "cannot push tags", targets); err != nil {
 			return "", err
 		}
 		var refs []string
@@ -286,7 +182,7 @@ func (a *app) submitTagBatchPush() {
 			// The full reference, never the bare name: a tag sharing its name
 			// with a branch — release/1.0 tagging the release/1.0 line — would
 			// otherwise push ambiguously or not at all.
-			refs = append(refs, "refs/tags/"+r.name)
+			refs = append(refs, "refs/tags/"+r.Name)
 		}
 		if err := repo.PushRefs(remote, refs); err != nil {
 			return "", errors.New(git.RedactText(err.Error()))
@@ -300,7 +196,7 @@ func (a *app) submitTagBatchPush() {
 // openTagBatchDeleteDialog opens the Delete Tags dialog over the selected
 // tags, the remote box unticked as it always starts.
 func (a *app) openTagBatchDeleteDialog(tags []git.Tag) {
-	rows := refBatchTagRows(tags)
+	rows := refview.BatchTagRows(tags)
 	if len(rows) == 0 {
 		return
 	}
@@ -325,7 +221,7 @@ func (a *app) closeTagBatchDeleteDialog() {
 // selection afterwards.
 func (a *app) submitTagBatchDelete() {
 	st := &a.refsView
-	targets := refBatchChecked(st.tdRows)
+	targets := refview.BatchChecked(st.tdRows)
 	var remotes []string
 	if st.tdRemote {
 		remotes = append([]string(nil), a.session.Snapshot().Refs.Remotes...)
@@ -335,12 +231,12 @@ func (a *app) submitTagBatchDelete() {
 		return
 	}
 	a.runBranchBatchAction(fmt.Sprintf("Deleting %d tags", len(targets)), func(repo *git.Repo) (string, error) {
-		if err := batchVerifyTagCommits(repo, "cannot delete tags", targets); err != nil {
+		if err := refview.BatchVerifyTagCommits(repo, "cannot delete tags", targets); err != nil {
 			return "", err
 		}
 		var names []string
 		for _, r := range targets {
-			names = append(names, r.name)
+			names = append(names, r.Name)
 		}
 		if err := repo.DeleteTags(names, remotes); err != nil {
 			return "", errors.New(git.RedactText(err.Error()))
@@ -351,41 +247,8 @@ func (a *app) submitTagBatchDelete() {
 		// unchecked answer for themselves: nothing of the selection survives
 		// the delete.
 		st.pick = nil
-		st.pickAnchor = sidebarPickKey{}
+		st.pickAnchor = refview.PickKey{}
 	})
-}
-
-// batchVerifyTagCommits re-reads every checked tag with the same
-// for-each-ref fields the snapshot captured Tag.Hash from, and refuses the
-// whole batch — without pushing or deleting anything — when one no longer
-// matches what the dialog captured. The comparison takes the peeled object
-// when there is one and the reference's own object otherwise, exactly the
-// capture's rule: the two readings agree whatever the running git's
-// peel depth is, while rev-parse ^{commit} or ^{} answer by rules of
-// their own — the commit-only one never matches a tag of a blob or tree
-// at all, and the fully peeling one diverges from the capture for a tag
-// of a tag on a git whose %(*objectname) peels one level. One command
-// reads the whole batch: over SSH every command is a round trip. prefix
-// is the operation's refusal lead, such as cannot push tags.
-func batchVerifyTagCommits(repo *git.Repo, prefix string, rows []refBatchRow) error {
-	if len(rows) == 0 {
-		return fmt.Errorf("%s: no tag is checked", prefix)
-	}
-	names := make([]string, 0, len(rows))
-	for _, r := range rows {
-		names = append(names, r.name)
-	}
-	objects, err := repo.TagObjectIDs(names)
-	if err != nil {
-		return fmt.Errorf("%s: reading the tags failed; review the repository and try again: %w", prefix, err)
-	}
-	for _, r := range rows {
-		object, ok := objects[r.name]
-		if !ok || object.Shown() != r.hash {
-			return fmt.Errorf("%s: %s changed after the dialog opened; review the repository and try again", prefix, r.name)
-		}
-	}
-	return nil
 }
 
 // --- The dialogs ---
@@ -402,12 +265,12 @@ func (a *app) refBatchDialogs(c *ui.Context) {
 
 // refBatchDialogRows renders the checkbox rows of one batch dialog, keyed by
 // the dialog's name so the same reference in two dialogs never collides.
-func refBatchDialogRows(c *ui.Context, key string, rows []refBatchRow) {
+func refBatchDialogRows(c *ui.Context, key string, rows []refview.BatchRow) {
 	ui.Column(c.Key(key + "-rows")).FillWidth().Gap(6).Children(func() {
 		for i := range rows {
 			row := &rows[i]
-			ui.Row(c.Key(key + "-row-" + row.key.name)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Checkbox(c.Key(key+"-"+row.key.name), &row.checked, row.name)
+			ui.Row(c.Key(key + "-row-" + row.Key.Name)).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Checkbox(c.Key(key+"-"+row.Key.Name), &row.Checked, row.Name)
 			})
 		}
 	})
@@ -416,8 +279,8 @@ func refBatchDialogRows(c *ui.Context, key string, rows []refBatchRow) {
 // refBatchSubmitReady reports whether a batch dialog's confirm button can
 // submit: at least one row checked, no write or sync in flight, and no
 // merge, rebase, cherry-pick or revert in progress.
-func (a *app) refBatchSubmitReady(rows []refBatchRow) bool {
-	return refBatchCheckedCount(rows) > 0 && !a.session.Busy() && a.session.Snapshot().Status.State == ""
+func (a *app) refBatchSubmitReady(rows []refview.BatchRow) bool {
+	return refview.BatchCheckedCount(rows) > 0 && !a.session.Busy() && a.session.Snapshot().Status.State == ""
 }
 
 // remoteBatchDeleteDialog is the Delete Remote Branches modal: every

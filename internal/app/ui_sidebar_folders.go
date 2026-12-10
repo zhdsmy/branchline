@@ -29,183 +29,13 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // sidebarFolderIndent is how many points one folder level indents the rows
 // under it.
 const sidebarFolderIndent = 12
-
-// sidebarFolderChild is one entry of a folder: a subfolder or a reference
-// leaf. The entries of a folder are in insertion order — the order the first
-// member of each sorts into the flat sorted list — so the flattened rows keep
-// exactly the order the sort settings chose.
-type sidebarFolderChild[T any] struct {
-	folder *sidebarFolderNode[T]
-	leaf   int // index into the sorted slice; valid when folder is nil
-}
-
-// sidebarFolderNode is one folder of the grouping tree: its segment — the
-// text its row shows — the slash-joined path from the tree's root that names
-// it for its accessible label and stable ID, and its children in insertion
-// order.
-type sidebarFolderNode[T any] struct {
-	seg      string
-	path     string
-	children []sidebarFolderChild[T]
-	// count is the number of references in the subtree, direct leaves and
-	// the leaves of every nested folder.
-	count int
-}
-
-// sidebarFolderItem is one row of the flattened tree: a folder row, or a
-// reference leaf with its index into the sorted slice it came from. Depth is
-// the nesting level of the row — 0 at the section's top level — and drives
-// the row's indentation.
-type sidebarFolderItem[T any] struct {
-	folder bool
-	leaf   int
-	depth  int
-	seg    string
-	path   string
-	count  int
-}
-
-// sidebarFolderChildOf inserts one reference path segment by segment into
-// node, creating folders as the path descends and appending every new entry
-// at the end of its parent, which is exactly the first-appearance order of
-// the sorted walk.
-func sidebarFolderInsert[T any](node *sidebarFolderNode[T], segments []string, leaf int) {
-	if len(segments) == 1 {
-		node.children = append(node.children, sidebarFolderChild[T]{leaf: leaf})
-		return
-	}
-	seg := segments[0]
-	for i := range node.children {
-		if child := node.children[i].folder; child != nil && child.seg == seg {
-			sidebarFolderInsert(child, segments[1:], leaf)
-			return
-		}
-	}
-	child := &sidebarFolderNode[T]{seg: seg}
-	if node.path == "" {
-		child.path = seg
-	} else {
-		child.path = node.path + "/" + seg
-	}
-	node.children = append(node.children, sidebarFolderChild[T]{folder: child})
-	sidebarFolderInsert(child, segments[1:], leaf)
-}
-
-// sidebarFolderCount fills every folder's count bottom-up: the references
-// directly inside it plus the counts of its subfolders. The count of the
-// tree's root is never read.
-func sidebarFolderCount[T any](node *sidebarFolderNode[T]) int {
-	count := 0
-	for i := range node.children {
-		if child := node.children[i].folder; child != nil {
-			count += sidebarFolderCount(child)
-		} else {
-			count++
-		}
-	}
-	node.count = count
-	return count
-}
-
-// sidebarFolderFlatten appends the rows of node to out: the node's own row,
-// then — only while the folder stays open — the rows of its children, leaf
-// references reporting through emit. Items is the flattened form the row
-// table builds from; the visible indexes collect the leaves of open folders
-// in display order, the list range selections and multi-select counts read.
-func sidebarFolderFlatten[T any](node *sidebarFolderNode[T], depth int, prefix string, closed map[string]bool,
-	items *[]sidebarFolderItem[T], visible *[]int, emit func(leaf, depth int)) {
-	*items = append(*items, sidebarFolderItem[T]{
-		folder: true, depth: depth, seg: node.seg, path: node.path, count: node.count,
-	})
-	if closed[prefix+node.path] {
-		return
-	}
-	for _, child := range node.children {
-		if child.folder != nil {
-			sidebarFolderFlatten(child.folder, depth+1, prefix, closed, items, visible, emit)
-		} else {
-			emit(child.leaf, depth+1)
-			*visible = append(*visible, child.leaf)
-		}
-	}
-}
-
-// sidebarGroupRefs flattens the sorted references into folder and leaf row
-// items. len(items) is the number of references — git.Branch or git.Tag —
-// and itemName is the name the tree groups: the short name for branches and
-// tags, the name without its remote for remote-tracking branches. The items
-// are the rows in display order, folder rows standing where their first
-// member sorts, collapsed folders cutting their subtree out of the leaf rows
-// but never out of the row list — the folder row itself always shows. The
-// second return value is the indexes of the visible references, in display
-// order: hidden references of collapsed folders are not in it.
-func sidebarGroupRefs[T any](items []T, itemName func(T) string, prefix string, closed map[string]bool) ([]sidebarFolderItem[T], []int) {
-	root := &sidebarFolderNode[T]{}
-	for i, item := range items {
-		segments := strings.Split(itemName(item), "/")
-		sidebarFolderInsert(root, segments, i)
-	}
-	sidebarFolderCount(root)
-	var rows []sidebarFolderItem[T]
-	var visible []int
-	emit := func(leaf, depth int) {
-		rows = append(rows, sidebarFolderItem[T]{leaf: leaf, depth: depth})
-	}
-	for _, child := range root.children {
-		if child.folder != nil {
-			sidebarFolderFlatten(child.folder, 0, prefix, closed, &rows, &visible, emit)
-		} else {
-			emit(child.leaf, 0)
-			visible = append(visible, child.leaf)
-		}
-	}
-	return rows, visible
-}
-
-// sidebarLastSegment is the text a reference row shows: the last slash
-// segment of the name. The full name stays the row's accessible label, and
-// the rows it shortened carry it as their tooltip, so the shortened text
-// never costs the row its identity.
-func sidebarLastSegment(name string) string {
-	if i := strings.LastIndexByte(name, '/'); i >= 0 {
-		return name[i+1:]
-	}
-	return name
-}
-
-// sidebarRefTooltip is the tooltip of a reference row: the full name when
-// the row's text is the shortened last segment, empty when the row already
-// shows the name whole — a tooltip repeating the visible text is noise.
-func sidebarRefTooltip(name string) string {
-	if sidebarLastSegment(name) != name {
-		return name
-	}
-	return ""
-}
-
-// sidebarFolderIDOf reads the folder path out of a stable folder ID and
-// reports the ID's prefix scope: "branches", "tags", or — with the remote
-// name split out as well — "remotes". Reference names never hold a colon, so
-// the scope prefix and, for remotes, the remote name split unambiguously.
-func sidebarFolderIDOf(id string) (scope, remote, path string) {
-	scope, rest, ok := strings.Cut(id, ":")
-	if !ok {
-		return "", "", ""
-	}
-	if scope != "remotes" {
-		return scope, "", rest
-	}
-	remote, path, ok = strings.Cut(rest, ":")
-	if !ok {
-		return "", "", ""
-	}
-	return scope, remote, path
-}
 
 // fallbackFolder is the original geometric folder glyph used on systems
 // without SF Symbols, stroked like the other fallback icons.
@@ -282,33 +112,33 @@ func (a *app) toggleSidebarFolder(id string) {
 // reaching hidden rows. The pick version steps only when something actually
 // left the selection.
 func (a *app) pruneSidebarFolderPicks(id string) {
-	scope, remote, path := sidebarFolderIDOf(id)
+	scope, remote, path := refview.FolderIDOf(id)
 	if path == "" {
 		return
 	}
-	var kind sidebarRefKind
+	var kind refview.RefKind
 	var base string
 	switch scope {
 	case "branches":
-		kind = sidebarRefLocalBranch
+		kind = refview.RefLocalBranch
 		base = path + "/"
 	case "tags":
-		kind = sidebarRefTag
+		kind = refview.RefTag
 		base = path + "/"
 	case "remotes":
-		kind = sidebarRefRemoteBranch
+		kind = refview.RefRemoteBranch
 		base = "refs/remotes/" + remote + "/" + path + "/"
 	default:
 		return
 	}
 	st := &a.refsView
 	changed := false
-	if st.pickAnchor.kind == kind && strings.HasPrefix(st.pickAnchor.name, base) {
-		st.pickAnchor = sidebarPickKey{}
+	if st.pickAnchor.Kind == kind && strings.HasPrefix(st.pickAnchor.Name, base) {
+		st.pickAnchor = refview.PickKey{}
 		changed = true
 	}
 	for key := range st.pick {
-		if key.kind == kind && strings.HasPrefix(key.name, base) {
+		if key.Kind == kind && strings.HasPrefix(key.Name, base) {
 			delete(st.pick, key)
 			changed = true
 		}

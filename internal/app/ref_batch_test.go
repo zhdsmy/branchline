@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // refBatchFixture builds a repository on refPickFixture with every branch
@@ -606,7 +608,7 @@ func TestRefBatchDeleteTags(t *testing.T) {
 	if len(h.app.refsView.pick) != 0 {
 		t.Fatalf("selection = %v after the delete, want empty", h.app.refsView.pick)
 	}
-	if got := h.app.refsView.pickAnchor; got.name != "" {
+	if got := h.app.refsView.pickAnchor; got.Name != "" {
 		t.Fatalf("pick anchor survived the delete: %+v", got)
 	}
 
@@ -695,7 +697,7 @@ func TestRefBatchCopyTagNamesFollowsDisplayOrder(t *testing.T) {
 
 	// Backward sorting flips the display, and the copy follows it: the same
 	// selection, which survived the reorder, copies in reverse.
-	settings.TagSort = refSortBackward
+	settings.TagSort = refview.SortBackward
 	if err := h.store.SetSettings(settings); err != nil {
 		t.Fatalf("save backward tag sort: %v", err)
 	}

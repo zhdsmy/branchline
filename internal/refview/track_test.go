@@ -1,10 +1,4 @@
-package app
-
-// Unit tests of the shared arrow count text and the upstream marker the
-// sidebar's row table computes for a local branch. The gone-with-counts
-// case cannot arise from a real for-each-ref scan — a gone upstream reports
-// no ahead or behind — but the computation's contract is the icon alone
-// there, and only a synthetic input can pin it.
+package refview
 
 import (
 	"testing"
@@ -25,19 +19,19 @@ func TestAheadBehindText(t *testing.T) {
 		{2, 3, "↓3 ↑2"},
 		{12, 34, "↓34 ↑12"},
 	} {
-		if got := aheadBehindText(tc.ahead, tc.behind); got != tc.want {
-			t.Errorf("aheadBehindText(%d, %d) = %q, want %q", tc.ahead, tc.behind, got, tc.want)
+		if got := AheadBehindText(tc.ahead, tc.behind); got != tc.want {
+			t.Errorf("AheadBehindText(%d, %d) = %q, want %q", tc.ahead, tc.behind, got, tc.want)
 		}
 	}
 }
 
-func TestSidebarBranchTrack(t *testing.T) {
+func TestBranchTrack(t *testing.T) {
 	// No upstream at all: no marker whatever the counts say.
-	if text, tip, gone := sidebarBranchTrack(git.Branch{Name: "main", Ahead: 2, Behind: 3}); text != "" || tip != "" || gone {
+	if text, tip, gone := BranchTrack(git.Branch{Name: "main", Ahead: 2, Behind: 3}); text != "" || tip != "" || gone {
 		t.Errorf("no upstream = (%q, %q, %v), want nothing", text, tip, gone)
 	}
 	// Level with the upstream: no marker.
-	if text, tip, gone := sidebarBranchTrack(git.Branch{Name: "main", Upstream: "origin/main"}); text != "" || tip != "" || gone {
+	if text, tip, gone := BranchTrack(git.Branch{Name: "main", Upstream: "origin/main"}); text != "" || tip != "" || gone {
 		t.Errorf("level = (%q, %q, %v), want nothing", text, tip, gone)
 	}
 	// Counts with the upstream present: the arrow text and the worded
@@ -50,24 +44,24 @@ func TestSidebarBranchTrack(t *testing.T) {
 		{0, 3, "↓3", "origin/main: 3 behind"},
 		{2, 3, "↓3 ↑2", "origin/main: 2 ahead, 3 behind"},
 	} {
-		text, tip, gone := sidebarBranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Ahead: tc.ahead, Behind: tc.behind})
+		text, tip, gone := BranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Ahead: tc.ahead, Behind: tc.behind})
 		if text != tc.text || tip != tc.tip || gone {
 			t.Errorf("ahead %d behind %d = (%q, %q, %v), want (%q, %q, false)", tc.ahead, tc.behind, text, tip, gone, tc.text, tc.tip)
 		}
 	}
 	// Gone upstream: the icon alone, its telling naming the upstream.
-	text, tip, gone := sidebarBranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Gone: true})
+	text, tip, gone := BranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Gone: true})
 	if text != "" || tip != "Upstream origin/main is gone" || !gone {
 		t.Errorf("gone = (%q, %q, %v), want the icon alone", text, tip, gone)
 	}
 	// The impossible synthetic scan — counts on a gone upstream — still
 	// shows the icon alone: a deleted upstream never carries a count.
-	text, tip, gone = sidebarBranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Gone: true, Ahead: 1, Behind: 1})
+	text, tip, gone = BranchTrack(git.Branch{Name: "main", Upstream: "origin/main", Gone: true, Ahead: 1, Behind: 1})
 	if text != "" || tip != "Upstream origin/main is gone" || !gone {
 		t.Errorf("gone with counts = (%q, %q, %v), want the icon alone", text, tip, gone)
 	}
 	// A gone upstream the configuration does not name reads without it.
-	if _, tip, _ := sidebarBranchTrack(git.Branch{Name: "main", Gone: true}); tip != "The upstream branch is gone" {
+	if _, tip, _ := BranchTrack(git.Branch{Name: "main", Gone: true}); tip != "The upstream branch is gone" {
 		t.Errorf("nameless gone tip = %q, want the generic sentence", tip)
 	}
 }

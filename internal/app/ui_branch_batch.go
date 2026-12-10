@@ -15,6 +15,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // batchDelRow is one branch of the Delete Branches dialog as it was captured
@@ -316,6 +317,6 @@ func (a *app) submitBatchDeleteBranches() {
 		// and the ones left unchecked answer for themselves: nothing of the
 		// selection survives the delete.
 		st.pick = nil
-		st.pickAnchor = sidebarPickKey{}
+		st.pickAnchor = refview.PickKey{}
 	})
 }

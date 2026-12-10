@@ -29,6 +29,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // sidebarFilterRow renders the filter box between the repository switcher
@@ -68,8 +69,8 @@ func sidebarFilterMatch(lowerName, filter string) bool {
 // sidebarRefFilterName is the lowercased matching form of one reference
 // row's name: the full name of a local branch or tag, the remote-included
 // short name of a remote-tracking branch.
-func sidebarRefFilterName(kind sidebarRefKind, name string) string {
-	if kind == sidebarRefRemoteBranch {
+func sidebarRefFilterName(kind refview.RefKind, name string) string {
+	if kind == refview.RefRemoteBranch {
 		name = strings.TrimPrefix(name, "refs/remotes/")
 	}
 	return strings.ToLower(name)
@@ -132,12 +133,12 @@ func (a *app) pruneSidebarFilterSelection(stashes []git.Stash, filter string) {
 		return
 	}
 	changed := false
-	if st.pickAnchor.name != "" && !sidebarFilterMatch(sidebarRefFilterName(st.pickAnchor.kind, st.pickAnchor.name), filter) {
-		st.pickAnchor = sidebarPickKey{}
+	if st.pickAnchor.Name != "" && !sidebarFilterMatch(sidebarRefFilterName(st.pickAnchor.Kind, st.pickAnchor.Name), filter) {
+		st.pickAnchor = refview.PickKey{}
 		changed = true
 	}
 	for key := range st.pick {
-		if !sidebarFilterMatch(sidebarRefFilterName(key.kind, key.name), filter) {
+		if !sidebarFilterMatch(sidebarRefFilterName(key.Kind, key.Name), filter) {
 			delete(st.pick, key)
 			changed = true
 		}

@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/refview"
 )
 
 // selectBranchesForBatch selects the named branch rows through real clicks:
@@ -547,7 +549,7 @@ func TestBranchBatchCopyNamesFollowsDisplayOrder(t *testing.T) {
 
 	// Backward sorting flips the display, and the copy follows it: the same
 	// selection, which survived the reorder, copies in reverse.
-	settings.LocalBranchSort = refSortBackward
+	settings.LocalBranchSort = refview.SortBackward
 	if err := h.store.SetSettings(settings); err != nil {
 		t.Fatalf("save backward sort: %v", err)
 	}

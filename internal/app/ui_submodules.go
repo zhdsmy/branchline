@@ -32,6 +32,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -117,7 +118,7 @@ func submoduleStatePieces(s git.SubmoduleState) []string {
 	}
 	var out []string
 	if s.Recorded != "" && s.Recorded != s.Head {
-		if arrows := aheadBehindText(s.Ahead, s.Behind); arrows != "" {
+		if arrows := refview.AheadBehindText(s.Ahead, s.Behind); arrows != "" {
 			out = append(out, arrows)
 		} else {
 			out = append(out, "Different commit")
