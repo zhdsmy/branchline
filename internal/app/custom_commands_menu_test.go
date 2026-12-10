@@ -3,11 +3,11 @@ package app
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -40,17 +40,17 @@ func TestCustomCommandMenuPresenceOrderAndUnsupported(t *testing.T) {
 		{Name: "Dialog one", Command: "log", Kind: "git", Target: "commit", UI: &store.CommandUI{Title: "Ask"}},
 		{Name: "Branch one", Command: "tag b-${branch}", Kind: "git", Target: "branch"},
 	}
-	got := customCommandsForTarget(cmds, "commit")
+	got := customcmd.ForTarget(cmds, "commit")
 	if len(got) != 2 || got[0].Name != "Zulu" || got[1].Name != "Alpha" {
 		names := []string{}
 		for _, cmd := range got {
 			names = append(names, cmd.Name)
 		}
-		t.Fatalf("customCommandsForTarget(commit) = %v, want [Zulu Alpha]", names)
+		t.Fatalf("customcmd.ForTarget(commit) = %v, want [Zulu Alpha]", names)
 	}
-	got = customCommandsForTarget(cmds, "branch")
+	got = customcmd.ForTarget(cmds, "branch")
 	if len(got) != 1 || got[0].Name != "Branch one" {
-		t.Fatalf("customCommandsForTarget(branch) = %+v, want only Branch one", got)
+		t.Fatalf("customcmd.ForTarget(branch) = %+v, want only Branch one", got)
 	}
 
 	repo, first, _ := customCommandsFixture(t, "cc-menu")
@@ -450,28 +450,6 @@ func TestCustomCommandRunDeletedBeforeRun(t *testing.T) {
 	}
 }
 
-// The display rendering of a shell or Git command substitutes every
-// placeholder with its value in a single pass, so a value containing another
-// placeholder's spelling (such as a branch named x${sha}) is never expanded
-// a second time.
-func TestCustomCommandDisplaySubstitution(t *testing.T) {
-	values := [][2]string{
-		{"branch", "x${sha}"},
-		{"ref", "refs/heads/x${sha}"},
-		{"sha", "abc123"},
-		{"repo", "/tmp/r${branch}"},
-	}
-	got := substituteForDisplay(`printf '%s' "${branch}" ${sha} ${repo}`, values)
-	want := `printf '%s' "x${sha}" abc123 /tmp/r${branch}`
-	if got != want {
-		t.Fatalf("substituteForDisplay = %q, want %q", got, want)
-	}
-	gitCmd := store.CustomCommand{Name: "Tag", Command: "tag cc-${branch} ${sha}", Kind: "git", Target: "branch"}
-	if gotGit := customCommandDisplayText(gitCmd, values); gotGit != "git tag 'cc-x${sha}' abc123" {
-		t.Fatalf("customCommandDisplayText(git) = %q, want %q", gotGit, "git tag 'cc-x${sha}' abc123")
-	}
-}
-
 // A legal Git branch whose name contains another placeholder token (x${sha})
 // reaches both the confirmation dialog and the real execution unchanged: the
 // Git command tags cc-x${sha} and the shell command writes literal x${sha}.
@@ -768,22 +746,5 @@ printf '%s' "${repo}" > out-repo.txt
 		"out-repo.txt":   repo.Path(),
 	} {
 		assertFileBytes(t, repo, file, want)
-	}
-}
-
-// customCommandsForTarget keeps the order of the settings.
-func TestCustomCommandsForTargetOrder(t *testing.T) {
-	cmds := []store.CustomCommand{
-		{Name: "one", Command: "a", Kind: "git", Target: "branch"},
-		{Name: "two", Command: "b", Kind: "git", Target: "branch"},
-		{Name: "three", Command: "c", Kind: "git", Target: "branch"},
-	}
-	got := customCommandsForTarget(cmds, "branch")
-	names := []string{}
-	for _, cmd := range got {
-		names = append(names, cmd.Name)
-	}
-	if !reflect.DeepEqual(names, []string{"one", "two", "three"}) {
-		t.Fatalf("order = %v, want the settings order", names)
 	}
 }

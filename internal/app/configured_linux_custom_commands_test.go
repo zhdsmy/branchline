@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -104,7 +105,7 @@ printf '%s' "${repo}" > out-repo.txt
 	if !hasExactText(h.ui, `Run "Write vars"?`) {
 		t.Fatalf("confirm dialog missing; texts=%q", h.ui.Texts())
 	}
-	wantDisplay := substituteForDisplay(script, customCommandValues("branch", moved, branchName, "refs/heads/"+branchName, tip))
+	wantDisplay := customcmd.SubstituteForDisplay(script, customcmd.Values("branch", moved, branchName, "refs/heads/"+branchName, tip))
 	if !hasExactText(h.ui, wantDisplay) {
 		t.Fatalf("confirm dialog misses rendered script %q; texts=%q", wantDisplay, h.ui.Texts())
 	}

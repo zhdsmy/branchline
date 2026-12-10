@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/command"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -268,7 +269,7 @@ func appendQuickLaunchCommands(items []command.Item, cmdSnap commandEnableSnap) 
 // the command up by, since the run resolves the first command of the name
 // either way.
 func appendQuickLaunchCustomCommands(items []command.Item, cmds []store.CustomCommand, enabled bool) []command.Item {
-	supported := customCommandsForTarget(cmds, "repository")
+	supported := customcmd.ForTarget(cmds, "repository")
 	for i, cmd := range supported {
 		items = append(items, command.Item{
 			ID:       "custom:" + strconv.Itoa(i) + ":" + cmd.Name,
@@ -324,7 +325,7 @@ func (a *app) chooseQuickLaunch(id string) {
 		if name == "" || !a.customCommandsMenuEnabled() || framedDialogs != 0 {
 			return
 		}
-		values := customCommandValues("repository", a.session.Meta().Path, "", "", "")
+		values := customcmd.Values("repository", a.session.Meta().Path, "", "", "")
 		a.customCommandChosen("repository", name, values)
 		a.redraw()
 		return

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -279,7 +280,7 @@ func openRecentMenuItem(getApp func() *app, entries []recentRepoEntry) *mygo.Men
 func customCommandsMenuItem(getApp func() *app) *mygo.MenuItem {
 	var cmds []store.CustomCommand
 	if a := getApp(); a != nil && a.store != nil {
-		cmds = customCommandsForTarget(a.store.Settings().Commands, "repository")
+		cmds = customcmd.ForTarget(a.store.Settings().Commands, "repository")
 	}
 	items := make([]*mygo.MenuItem, 0, len(cmds)+1)
 	if len(cmds) == 0 {
@@ -320,7 +321,7 @@ func (a *app) menuCustomCommandChosen(name string) {
 	if a.dialogOpen || !a.customCommandsMenuEnabled() {
 		return
 	}
-	values := customCommandValues("repository", a.session.Meta().Path, "", "", "")
+	values := customcmd.Values("repository", a.session.Meta().Path, "", "", "")
 	a.customCommandChosen("repository", name, values)
 	a.redraw()
 }

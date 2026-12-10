@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -122,37 +123,14 @@ func displayCommandKind(wire string) string {
 	return "Git"
 }
 
-// commandSupported reports whether this step can edit and run the command:
-// the Git and shell kinds against the repository, a commit or a branch,
-// without a dialog of their own, a repository scope or a Windows
-// restriction. Commands read from a hand-written settings file that fail any
-// of these list as unsupported: they can be deleted but not edited, and no
-// menu offers them.
-func commandSupported(cmd store.CustomCommand) bool {
-	if cmd.Shared {
-		return false
-	}
-	switch commandKindOf(cmd.Kind) {
-	case "git", "bash":
-	default:
-		return false
-	}
-	switch commandTargetOf(cmd.Target) {
-	case "repository", "commit", "branch", "tag", "stash":
-	default:
-		return false
-	}
-	return cmd.UI == nil && cmd.Scope == "" && cmd.OS != "windows"
-}
-
 // commandDescription is the row's one-line explanation of a command: target
 // and kind for the ones this step supports, the plain unsupported note for
 // the rest.
 func commandDescription(cmd store.CustomCommand) string {
-	if !commandSupported(cmd) {
+	if !customcmd.Supported(cmd) {
 		return "Not supported yet"
 	}
-	return displayCommandTarget(commandTargetOf(cmd.Target)) + " · " + displayCommandKind(commandKindOf(cmd.Kind))
+	return displayCommandTarget(customcmd.TargetOf(cmd.Target)) + " · " + displayCommandKind(customcmd.KindOf(cmd.Kind))
 }
 
 // openCommandsSettings primes the page when the window opens on it or a
@@ -206,7 +184,7 @@ func (a *app) commandRowView(c *ui.Context, p palette, i int, cmd store.CustomCo
 			ui.Text(c, cmd.Name).FontSize(13).TextColor(p.text).SingleLine()
 			ui.Text(c, commandDescription(cmd)).FontSize(11).TextColor(p.faint).SingleLine()
 		})
-		if commandSupported(cmd) {
+		if customcmd.Supported(cmd) {
 			if ui.Button(c.Key("command-edit-"+strconv.Itoa(i)), "Edit…").Label("Edit " + cmd.Name).Clicked() {
 				a.openEditCommandForm(cmd)
 			}
@@ -242,8 +220,8 @@ func (a *app) openEditCommandForm(cmd store.CustomCommand) {
 	st.editing = true
 	st.editOriginal = store.CloneCommand(cmd)
 	st.name = cmd.Name
-	st.target = displayCommandTarget(commandTargetOf(cmd.Target))
-	st.kind = displayCommandKind(commandKindOf(cmd.Kind))
+	st.target = displayCommandTarget(customcmd.TargetOf(cmd.Target))
+	st.kind = displayCommandKind(customcmd.KindOf(cmd.Kind))
 	st.command = cmd.Command
 	st.confirm = cmd.Confirm
 	st.showOutput = cmd.ShowOutput
@@ -264,11 +242,11 @@ func validateCommandDraft(draft store.CustomCommand, cmds []store.CustomCommand,
 	if strings.TrimSpace(draft.Command) == "" {
 		return errors.New("enter the command to run")
 	}
-	if unknown := unknownPlaceholders(draft.Target, draft.Kind, draft.Command); len(unknown) > 0 {
+	if unknown := customcmd.UnknownPlaceholders(draft.Target, draft.Kind, draft.Command); len(unknown) > 0 {
 		return fmt.Errorf("the %s target has no %s placeholder", displayCommandTarget(draft.Target), unknown[0])
 	}
-	if commandKindOf(draft.Kind) == "git" {
-		if _, err := splitGitArgs(draft.Command); err != nil {
+	if customcmd.KindOf(draft.Kind) == "git" {
+		if _, err := customcmd.SplitGitArgs(draft.Command); err != nil {
 			return fmt.Errorf("the quotes of the Git arguments do not pair up: %s", err)
 		}
 	}
@@ -276,7 +254,7 @@ func validateCommandDraft(draft store.CustomCommand, cmds []store.CustomCommand,
 		if original != nil && store.SameCommand(other, *original) {
 			continue
 		}
-		if commandTargetOf(other.Target) == draft.Target && other.Name == draft.Name {
+		if customcmd.TargetOf(other.Target) == draft.Target && other.Name == draft.Name {
 			return fmt.Errorf("another command of the %s target is already named %q", displayCommandTarget(draft.Target), draft.Name)
 		}
 	}
@@ -395,7 +373,7 @@ func (a *app) commandFormView(c *ui.Context, p palette, st *settingsCommandsStat
 				}
 			})
 		})
-		if help := placeholderHelp(wireCommandTarget(st.target)); help != "" {
+		if help := customcmd.PlaceholderHelp(wireCommandTarget(st.target)); help != "" {
 			ui.Text(c, help).FontSize(11).TextColor(p.muted).Selectable()
 		}
 		ui.Checkbox(c.Key("command-form-confirm"), &st.confirm, "Ask before running").Label("Ask before running")
