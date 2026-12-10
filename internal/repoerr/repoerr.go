@@ -337,3 +337,17 @@ func IsMissingRepo(kind store.Kind, err error) bool {
 	}
 	return false
 }
+
+// ExplainCloneSSH writes a failed server clone for the dialog. What
+// failed at connecting — the transport, the authentication, the host key —
+// gets the guidance Add SSH Repository explains it with; everything else,
+// such as the target folder git refused, reads as the connection message
+// does, with credentials redacted either way.
+func ExplainCloneSSH(err error) string {
+	if git.ExitCode(err) == 255 ||
+		IsSSHAuthFailure(err) ||
+		ClassifySSHHostKey(err) != SSHHostKeyNone {
+		return ExplainSSH(err)
+	}
+	return git.RedactText(git.ConnectionMessage(err))
+}

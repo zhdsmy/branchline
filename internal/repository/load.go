@@ -1,5 +1,6 @@
 // Package repository coordinates repository reads without depending on the UI,
-// persisted preferences, or a particular local/SSH transport.
+// persisted preferences, or a particular local/SSH transport. It also holds
+// the rule of which folders the file watch of the automatic refresh ignores.
 package repository
 
 import (

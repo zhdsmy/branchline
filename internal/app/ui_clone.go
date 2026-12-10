@@ -454,7 +454,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 				return
 			}
 			if err != nil {
-				st.err = explainCloneSSHError(err)
+				st.err = repoerr.ExplainCloneSSH(err)
 				return
 			}
 			lastCloneSSHFolder = folderInput
@@ -471,18 +471,4 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 			})
 		})
 	})
-}
-
-// explainCloneSSHError writes a failed server clone for the dialog. What
-// failed at connecting — the transport, the authentication, the host key —
-// gets the guidance Add SSH Repository explains it with; everything else,
-// such as the target folder git refused, reads as the connection message
-// does, with credentials redacted either way.
-func explainCloneSSHError(err error) string {
-	if git.ExitCode(err) == 255 ||
-		repoerr.IsSSHAuthFailure(err) ||
-		repoerr.ClassifySSHHostKey(err) != repoerr.SSHHostKeyNone {
-		return repoerr.ExplainSSH(err)
-	}
-	return git.RedactText(git.ConnectionMessage(err))
 }

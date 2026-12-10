@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -37,15 +36,8 @@ func mygoWatchFactory(ctx context.Context, path string) (autoRefreshWatcher, err
 		HintsOnly: true,
 		Debounce:  100 * time.Millisecond,
 		MaxDelay:  500 * time.Millisecond,
-		Ignore:    watchIgnoreGitDir,
+		Ignore:    repository.WatchIgnoreGitDir,
 	})
-}
-
-// watchIgnoreGitDir keeps any directory named .git out of the watch, at the
-// top or inside a nested tree; a plain .gitignore file or a .github directory
-// is still watched.
-func watchIgnoreGitDir(rel string, isDir bool) bool {
-	return isDir && (rel == ".git" || strings.HasSuffix(rel, "/.git"))
 }
 
 // autoRefreshWiring is the automatic refresh's window-wide part, mounted

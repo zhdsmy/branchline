@@ -192,10 +192,10 @@ func (a *app) executeCustomCommand(cmd store.CustomCommand, showOutput bool, val
 		cmdCopy := cmd
 		vals := append([][2]string(nil), values...)
 		session.Read(a.session, customCommandStashVerifyScope, func(repo *git.Repo) (struct{}, error) {
-			return struct{}{}, verifyStashPositionUnmoved(repo, vals)
+			return struct{}{}, customcmd.VerifyStashPositionUnmoved(repo, vals)
 		}, func(_ struct{}, err error) {
 			if err != nil {
-				a.toast = errStashPositionMoved.Error()
+				a.toast = customcmd.ErrStashPositionMoved.Error()
 				// The list the user sees moves with the position: the same
 				// refresh a write's completion would run.
 				a.session.Reload()
@@ -224,7 +224,7 @@ func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool
 	res := &customCommandResult{}
 	if !a.session.DoThen(name, func(repo *git.Repo) error {
 		if target == "stash" {
-			if err := verifyStashPositionUnmoved(repo, vals); err != nil {
+			if err := customcmd.VerifyStashPositionUnmoved(repo, vals); err != nil {
 				return err
 			}
 		}
@@ -241,8 +241,8 @@ func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool
 		res.stdout = out
 		return runErr
 	}, func(err error) {
-		if errors.Is(err, errStashPositionMoved) {
-			a.toast = errStashPositionMoved.Error()
+		if errors.Is(err, customcmd.ErrStashPositionMoved) {
+			a.toast = customcmd.ErrStashPositionMoved.Error()
 			return
 		}
 		if showOutput {
@@ -323,37 +323,6 @@ func stderrOfError(err error) string {
 		return strings.TrimSpace(ge.Stderr)
 	}
 	return ""
-}
-
-// errStashPositionMoved is the refusal of a stash command whose reflog
-// position no longer resolves to the entry the menu captured: the stash list
-// moved after the menu opened, and running the values of the old entry
-// against the new one would act on something the user never chose.
-var errStashPositionMoved = errors.New("The stash list changed after the menu opened. Choose the command again.")
-
-// verifyStashPositionUnmoved re-reads the reflog position the values were
-// captured at and refuses the run when it no longer names the same entry.
-// A failed read means the position is unverifiable, which is a move the
-// command must not run behind either.
-func verifyStashPositionUnmoved(repo *git.Repo, values [][2]string) error {
-	stash := ""
-	sha := ""
-	for _, v := range values {
-		switch v[0] {
-		case "stash":
-			stash = v[1]
-		case "sha":
-			sha = v[1]
-		}
-	}
-	if stash == "" || sha == "" {
-		return errStashPositionMoved
-	}
-	out, err := repo.Output("rev-parse", "--verify", stash)
-	if err != nil || strings.TrimSpace(out) != sha {
-		return errStashPositionMoved
-	}
-	return nil
 }
 
 // customCommandModals mounts the confirmation and output dialogs of the

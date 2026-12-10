@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -172,7 +173,7 @@ func isCustomCommandScriptWith(marker string) func(args []string) bool {
 	}
 }
 
-// isStashVerifyRevParse recognizes verifyStashPositionUnmoved's reflog lookup
+// isStashVerifyRevParse recognizes customcmd.VerifyStashPositionUnmoved's reflog lookup
 // for the given stash position.
 func isStashVerifyRevParse(stash string) func(args []string) bool {
 	return func(args []string) bool {
@@ -226,8 +227,8 @@ func TestCustomCommandStashMovedBetweenVerifyAndWriteRefuses(t *testing.T) {
 	if !hasToastAccessNode(h.ui, stashRefusalSentence) {
 		t.Fatalf("the refusal toast status node is missing; texts=%q", h.ui.Texts())
 	}
-	if !errors.Is(h.app.session.ActionErr(), errStashPositionMoved) {
-		t.Fatalf("ActionErr = %v, want errStashPositionMoved", h.app.session.ActionErr())
+	if !errors.Is(h.app.session.ActionErr(), customcmd.ErrStashPositionMoved) {
+		t.Fatalf("ActionErr = %v, want customcmd.ErrStashPositionMoved", h.app.session.ActionErr())
 	}
 }
 

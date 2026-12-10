@@ -10,6 +10,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -243,7 +244,7 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 			st.busy = false
 			if err != nil {
 				if onServer {
-					st.err = explainCloneSSHError(err)
+					st.err = repoerr.ExplainCloneSSH(err)
 				} else {
 					st.err = git.RedactText(git.ConnectionMessage(err))
 				}
@@ -334,7 +335,7 @@ func (a *app) initNewRepoHere(st *reposUIState) {
 			st.notGitBusy = false
 			if err != nil {
 				if onServer {
-					st.notGitErr = explainCloneSSHError(err)
+					st.notGitErr = repoerr.ExplainCloneSSH(err)
 				} else {
 					st.notGitErr = git.RedactText(git.ConnectionMessage(err))
 				}

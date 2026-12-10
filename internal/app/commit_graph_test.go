@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -475,7 +476,7 @@ func TestSessionCommitGraphAutoRefreshNoLoop(t *testing.T) {
 	lowerCommitGraphThreshold(t, 200)
 	fixture := commitGraphFixture(t, "cg-watch-noloop", 600)
 
-	if !watchIgnoreGitDir(".git", true) {
+	if !repository.WatchIgnoreGitDir(".git", true) {
 		t.Fatal("production watch does not ignore .git")
 	}
 
