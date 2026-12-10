@@ -19,33 +19,6 @@ func pinUpdateClock(h *testHarness, start time.Time) *time.Time {
 
 var updateCheckT0 = time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
 
-// The scheduling rule in isolation: disabled never checks, never-checked
-// always does, inside twenty-four hours does not, at or past them does.
-func TestUpdateCheckDueRule(t *testing.T) {
-	last := updateCheckT0
-	cases := []struct {
-		name     string
-		now      time.Time
-		last     time.Time
-		disabled bool
-		want     bool
-	}{
-		{"never checked", updateCheckT0, time.Time{}, false, true},
-		{"disabled never checked", updateCheckT0, time.Time{}, true, false},
-		{"disabled past interval", updateCheckT0.Add(48 * time.Hour), last, true, false},
-		{"one hour ago", last.Add(time.Hour), last, false, false},
-		{"just under a day", last.Add(24*time.Hour - time.Minute), last, false, false},
-		{"exactly a day", last.Add(24 * time.Hour), last, false, true},
-		{"past a day", last.Add(25 * time.Hour), last, false, true},
-		{"clock jumped back", last.Add(-time.Hour), last, false, false},
-	}
-	for _, tc := range cases {
-		if got := updateCheckDue(tc.now, tc.last, tc.disabled); got != tc.want {
-			t.Errorf("%s: updateCheckDue() = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 // autoUpdateFixture is the harness of the automatic check tests: the clock
 // pinned, the app's fetch pointed at the fixture server.
 func autoUpdateFixture(t *testing.T, status int, body string) (*testHarness, *time.Time, *atomic.Int32) {

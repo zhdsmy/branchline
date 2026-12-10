@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/sshkey"
 )
 
 // The tests of this file drive the Enter key, the destructive marking and
@@ -535,10 +537,10 @@ func TestDialogRemoteRefOpenKeyPickerCapturedOnUIThread(t *testing.T) {
 	drainSettings(t, h, tt)
 
 	prefs := h.store.Settings()
-	if len(prefs.SSHKeyFiles) == 0 || !containsKeyPath(prefs.SSHKeyFiles, first.Path) {
+	if len(prefs.SSHKeyFiles) == 0 || !sshkey.ContainsPath(prefs.SSHKeyFiles, first.Path) {
 		t.Fatalf("stored files = %q, want the key the picker captured at the click, %q", prefs.SSHKeyFiles, first.Path)
 	}
-	if containsKeyPath(prefs.SSHKeyFiles, second.Path) {
+	if sshkey.ContainsPath(prefs.SSHKeyFiles, second.Path) {
 		t.Fatalf("stored files = %q hold the key of the picker exchanged after the click — the worker read the state itself", prefs.SSHKeyFiles)
 	}
 }

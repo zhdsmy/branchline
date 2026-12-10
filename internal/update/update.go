@@ -3,7 +3,8 @@
 // with exactly two headers — Accept and a User-Agent of Branchline/<version>
 // — never a token, a cookie or any other identifying header, and a strict
 // semver ordering written here because the project carries no semver
-// dependency.
+// dependency. It also holds the daily rule deciding when the automatic
+// check is due.
 package update
 
 import (
@@ -294,4 +295,20 @@ func fetchReleases(ctx context.Context, client *http.Client, base, current strin
 		return nil, fmt.Errorf("the releases response is not a list of releases")
 	}
 	return entries, nil
+}
+
+// CheckDue is the scheduling rule of the automatic check, a pure
+// decision over exactly its three inputs: the moment, when the last check
+// completed — the zero time meaning never — and whether the user switched
+// the automatic check off. Disabled never checks; never-checked checks at
+// once; afterwards a check is due once twenty-four hours passed since the
+// last one, so a check by hand counts toward the same daily budget.
+func CheckDue(now, last time.Time, disabled bool) bool {
+	if disabled {
+		return false
+	}
+	if last.IsZero() {
+		return true
+	}
+	return !now.Before(last.Add(24 * time.Hour))
 }

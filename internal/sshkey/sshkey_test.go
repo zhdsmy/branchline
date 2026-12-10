@@ -456,3 +456,16 @@ func TestSSHKeyDir(t *testing.T) {
 		t.Errorf("Dir is %q, want %q", dir, filepath.Join(home, ".ssh"))
 	}
 }
+
+// DefaultName returns the base name instead of looping forever when the SSH
+// folder cannot be queried (for example when a regular file sits at the
+// folder path).
+func TestDefaultNameOnUnreadableDir(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), ".ssh")
+	if err := os.WriteFile(notADir, []byte("not a folder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := DefaultName(notADir); got != "id_ed25519" {
+		t.Fatalf("DefaultName on non-directory = %q, want id_ed25519", got)
+	}
+}

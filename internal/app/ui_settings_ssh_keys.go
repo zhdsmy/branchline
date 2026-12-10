@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo"
@@ -140,32 +139,6 @@ func (st *settingsSSHKeysState) showInFolder(path string) {
 	mygo.Shell.ShowItemInFolder(path)
 }
 
-// sameKeyPath reports whether two paths name the same key file, as far as
-// their spelling tells: the settings store canonical absolute paths, so a
-// cleaned comparison is what deduplication needs.
-func sameKeyPath(a, b string) bool {
-	return filepath.Clean(a) == filepath.Clean(b)
-}
-
-func containsKeyPath(paths []string, path string) bool {
-	for _, p := range paths {
-		if sameKeyPath(p, path) {
-			return true
-		}
-	}
-	return false
-}
-
-func dropKeyPath(paths []string, path string) []string {
-	out := paths[:0]
-	for _, p := range paths {
-		if !sameKeyPath(p, path) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // openSSHKeysSettings primes the page when the window opens on it or a click
 // selects its tab: the key list reads fresh from disk, and whatever a
 // previous visit left open or failing closes and clears.
@@ -248,7 +221,7 @@ func (a *app) reloadSSHKeys() {
 	if st.selected != "" {
 		found := false
 		for _, r := range st.rows {
-			if !r.broken && sameKeyPath(r.key.Path, st.selected) {
+			if !r.broken && sshkey.SamePath(r.key.Path, st.selected) {
 				found = true
 				break
 			}
@@ -299,7 +272,7 @@ func (a *app) savePendingSSHKeyUse(st *settingsSSHKeysState) {
 			}
 		}
 		for _, rr := range st.rows {
-			if !rr.broken && rr.shown && !containsKeyPath(keys, rr.key.Path) {
+			if !rr.broken && rr.shown && !sshkey.ContainsPath(keys, rr.key.Path) {
 				keys = append(keys, rr.key.Path)
 			}
 		}
@@ -404,7 +377,7 @@ func (a *app) sshKeyRowView(c *ui.Context, p palette, st *settingsSSHKeysState, 
 			AlignItems(ui.Center).
 			Justify(ui.Start).
 			Label(k.Name)
-		if sameKeyPath(st.selected, k.Path) {
+		if sshkey.SamePath(st.selected, k.Path) {
 			b.Background(p.selected)
 		} else if b.Hovered() {
 			b.Background(p.hover)
@@ -434,7 +407,7 @@ func (a *app) sshKeyDetailView(c *ui.Context, p palette, st *settingsSSHKeysStat
 	}
 	var sel *sshKeyRow
 	for i := range st.rows {
-		if !st.rows[i].broken && sameKeyPath(st.rows[i].key.Path, st.selected) {
+		if !st.rows[i].broken && sshkey.SamePath(st.rows[i].key.Path, st.selected) {
 			sel = &st.rows[i]
 			break
 		}
@@ -467,37 +440,14 @@ func (a *app) sshKeyDetailView(c *ui.Context, p palette, st *settingsSSHKeysStat
 func (a *app) removeSSHKeyFile(path string) {
 	st := sshKeysStateOf(a)
 	prefs := a.store.Settings()
-	prefs.SSHKeyFiles = dropKeyPath(prefs.SSHKeyFiles, path)
-	prefs.SSHKeys = dropKeyPath(prefs.SSHKeys, path)
+	prefs.SSHKeyFiles = sshkey.DropPath(prefs.SSHKeyFiles, path)
+	prefs.SSHKeys = sshkey.DropPath(prefs.SSHKeys, path)
 	if err := a.saveSSHKeySettings(prefs); err != nil {
 		st.saveErr = err.Error()
 		return
 	}
 	st.saveErr = ""
 	a.reloadSSHKeys()
-}
-
-// defaultSSHKeyName is the file name the New SSH Key dialog starts with:
-// id_ed25519, numbered up while a file of that name — either half of the
-// pair — already sits in the SSH folder. If dir cannot be queried (for
-// example due to permissions or a non-directory path), it stops and returns
-// the base name so generation surfaces the real filesystem error.
-func defaultSSHKeyName(dir string) string {
-	for i := 0; ; i++ {
-		name := "id_ed25519"
-		if i > 0 {
-			name = "id_ed25519_" + strconv.Itoa(i)
-		}
-		priv := filepath.Join(dir, name)
-		_, errPriv := os.Lstat(priv)
-		_, errPub := os.Lstat(priv + ".pub")
-		if errors.Is(errPriv, fs.ErrNotExist) && errors.Is(errPub, fs.ErrNotExist) {
-			return name
-		}
-		if (errPriv != nil && !errors.Is(errPriv, fs.ErrNotExist)) || (errPub != nil && !errors.Is(errPub, fs.ErrNotExist)) {
-			return "id_ed25519"
-		}
-	}
 }
 
 // openNewSSHKeyDialog opens the New SSH Key dialog with a fresh draft: the
@@ -509,7 +459,7 @@ func (a *app) openNewSSHKeyDialog() {
 	dir, err := sshkey.Dir()
 	name := "id_ed25519"
 	if err == nil {
-		name = defaultSSHKeyName(dir)
+		name = sshkey.DefaultName(dir)
 	}
 	st.newOpen = true
 	st.newName = name
@@ -573,7 +523,7 @@ func (a *app) generateSSHKey() {
 func (a *app) finishNewSSHKey(key sshkey.Key) {
 	st := sshKeysStateOf(a)
 	prefs := a.store.Settings()
-	if !containsKeyPath(prefs.SSHKeys, key.Path) {
+	if !sshkey.ContainsPath(prefs.SSHKeys, key.Path) {
 		prefs.SSHKeys = append(prefs.SSHKeys, key.Path)
 	}
 	if err := a.saveSSHKeySettings(prefs); err != nil {
@@ -643,10 +593,10 @@ func (a *app) finishOpenSSHKey(key sshkey.Key) {
 	if dir, err := sshkey.Dir(); err == nil {
 		inside = filepath.Dir(key.Path) == filepath.Clean(dir)
 	}
-	if !inside && !containsKeyPath(prefs.SSHKeyFiles, key.Path) {
+	if !inside && !sshkey.ContainsPath(prefs.SSHKeyFiles, key.Path) {
 		prefs.SSHKeyFiles = append(prefs.SSHKeyFiles, key.Path)
 	}
-	if !containsKeyPath(prefs.SSHKeys, key.Path) {
+	if !sshkey.ContainsPath(prefs.SSHKeys, key.Path) {
 		prefs.SSHKeys = append(prefs.SSHKeys, key.Path)
 	}
 	if err := a.saveSSHKeySettings(prefs); err != nil {

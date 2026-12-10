@@ -508,3 +508,31 @@ func TestCompareVersions(t *testing.T) {
 		}
 	}
 }
+
+// The scheduling rule in isolation: disabled never checks, never-checked
+// always does, inside twenty-four hours does not, at or past them does.
+func TestCheckDueRule(t *testing.T) {
+	t0 := time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC)
+	last := t0
+	cases := []struct {
+		name     string
+		now      time.Time
+		last     time.Time
+		disabled bool
+		want     bool
+	}{
+		{"never checked", t0, time.Time{}, false, true},
+		{"disabled never checked", t0, time.Time{}, true, false},
+		{"disabled past interval", t0.Add(48 * time.Hour), last, true, false},
+		{"one hour ago", last.Add(time.Hour), last, false, false},
+		{"just under a day", last.Add(24*time.Hour - time.Minute), last, false, false},
+		{"exactly a day", last.Add(24 * time.Hour), last, false, true},
+		{"past a day", last.Add(25 * time.Hour), last, false, true},
+		{"clock jumped back", last.Add(-time.Hour), last, false, false},
+	}
+	for _, tc := range cases {
+		if got := CheckDue(tc.now, tc.last, tc.disabled); got != tc.want {
+			t.Errorf("%s: CheckDue() = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

@@ -186,22 +186,6 @@ func (a *app) finishAutomaticCheck(res *update.Release, err error) {
 	st.pendingAvailable = true
 }
 
-// updateCheckDue is the scheduling rule of the automatic check, a pure
-// decision over exactly its three inputs: the moment, when the last check
-// completed — the zero time meaning never — and whether the user switched
-// the automatic check off. Disabled never checks; never-checked checks at
-// once; afterwards a check is due once twenty-four hours passed since the
-// last one, so a check by hand counts toward the same daily budget.
-func updateCheckDue(now, last time.Time, disabled bool) bool {
-	if disabled {
-		return false
-	}
-	if last.IsZero() {
-		return true
-	}
-	return !now.Before(last.Add(24 * time.Hour))
-}
-
 // updateCheckTick is one beat of the automatic check's schedule, run on the
 // UI thread: the production timers hand it one after startup and one a
 // minute, tests drive it directly. The setting is re-read every time, so
@@ -212,7 +196,7 @@ func updateCheckTick(a *app) {
 		return
 	}
 	checkedAt, _ := a.store.UpdateCheck()
-	if !updateCheckDue(a.updateNow(), checkedAt, a.store.Settings().DisableUpdateCheck) {
+	if !update.CheckDue(a.updateNow(), checkedAt, a.store.Settings().DisableUpdateCheck) {
 		return
 	}
 	a.startUpdateCheck()

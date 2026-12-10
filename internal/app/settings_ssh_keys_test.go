@@ -553,7 +553,7 @@ func TestSettingsSSHKeysOpenExistingKey(t *testing.T) {
 	if len(prefs.SSHKeyFiles) != 1 {
 		t.Fatalf("the listed key joined the stored files: %q", prefs.SSHKeyFiles)
 	}
-	if len(prefs.SSHKeys) != 2 || !containsKeyPath(prefs.SSHKeys, listed.Path) {
+	if len(prefs.SSHKeys) != 2 || !sshkey.ContainsPath(prefs.SSHKeys, listed.Path) {
 		t.Fatalf("active keys = %q, want the listed key added", prefs.SSHKeys)
 	}
 	if box, ok := tt.AccessByRole(ui.RoleCheckBox, "Use homekey"); !ok || !box.Checked {
@@ -729,20 +729,6 @@ func TestSettingsSSHKeysAccessibility(t *testing.T) {
 	a11yFocusTab(t, tt, ui.RoleButton, "Show in Finder")
 	a11yFocusTab(t, tt, ui.RoleButton, "New SSH Key")
 	a11yFocusTab(t, tt, ui.RoleButton, "Open Existing Key")
-}
-
-// defaultSSHKeyName returns the base name instead of looping forever when
-// the SSH folder cannot be queried (for example when a regular file sits at
-// the folder path).
-func TestSettingsSSHKeysDefaultNameOnUnreadableDir(t *testing.T) {
-	home := isolateSSHKeysTest(t)
-	notADir := filepath.Join(home, ".ssh")
-	if err := os.WriteFile(notADir, []byte("not a folder"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if got := defaultSSHKeyName(notADir); got != "id_ed25519" {
-		t.Fatalf("defaultSSHKeyName on non-directory = %q, want id_ed25519", got)
-	}
 }
 
 // recordingSSHArgvShim writes a fake ssh that records each argv element on

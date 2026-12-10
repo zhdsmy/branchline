@@ -1,5 +1,6 @@
-// Package sshkey lists, reads and generates SSH key pairs in a folder.
-// It is the base for choosing and creating the keys offered to SSH remotes.
+// Package sshkey lists, reads and generates SSH key pairs in a folder,
+// names a new pair, and compares the key paths the settings keep. It is the
+// base for choosing and creating the keys offered to SSH remotes.
 package sshkey
 
 import (
@@ -18,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -307,4 +309,57 @@ func blobType(blob []byte) string {
 func fingerprintBlob(blob []byte) string {
 	sum := sha256.Sum256(blob)
 	return "SHA256:" + base64.StdEncoding.WithPadding(base64.NoPadding).EncodeToString(sum[:])
+}
+
+// SamePath reports whether two paths name the same key file, as far as
+// their spelling tells: the settings store canonical absolute paths, so a
+// cleaned comparison is what deduplication needs.
+func SamePath(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+// ContainsPath reports whether paths holds a path naming the same key file
+// as path.
+func ContainsPath(paths []string, path string) bool {
+	for _, p := range paths {
+		if SamePath(p, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// DropPath removes every path naming the same key file as path, reusing
+// the backing array of paths.
+func DropPath(paths []string, path string) []string {
+	out := paths[:0]
+	for _, p := range paths {
+		if !SamePath(p, path) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// DefaultName is the file name the New SSH Key dialog starts with:
+// id_ed25519, numbered up while a file of that name — either half of the
+// pair — already sits in the SSH folder. If dir cannot be queried (for
+// example due to permissions or a non-directory path), it stops and returns
+// the base name so generation surfaces the real filesystem error.
+func DefaultName(dir string) string {
+	for i := 0; ; i++ {
+		name := "id_ed25519"
+		if i > 0 {
+			name = "id_ed25519_" + strconv.Itoa(i)
+		}
+		priv := filepath.Join(dir, name)
+		_, errPriv := os.Lstat(priv)
+		_, errPub := os.Lstat(priv + ".pub")
+		if errors.Is(errPriv, fs.ErrNotExist) && errors.Is(errPub, fs.ErrNotExist) {
+			return name
+		}
+		if (errPriv != nil && !errors.Is(errPriv, fs.ErrNotExist)) || (errPub != nil && !errors.Is(errPub, fs.ErrNotExist)) {
+			return "id_ed25519"
+		}
+	}
 }
