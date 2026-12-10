@@ -33,6 +33,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -236,7 +237,7 @@ func (a *app) submoduleStatesTick() {
 	if st.collapsed || !a.session.Loaded() {
 		return
 	}
-	if sameBackingSlice(st.input, snap.Submodules) {
+	if sliceid.Same(st.input, snap.Submodules) {
 		return
 	}
 	input := snap.Submodules

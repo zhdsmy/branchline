@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // The width of an empty graph is one, as the scan computes it: the graph
@@ -82,7 +83,7 @@ func TestHistoryGraphWidthCacheUsedByFrame(t *testing.T) {
 	if !cache.valid {
 		t.Fatal("graph width cache empty after rendering the history page")
 	}
-	if !sameBackingSlice(cache.src, h.app.session.Snapshot().Graph) {
+	if !sliceid.Same(cache.src, h.app.session.Snapshot().Graph) {
 		t.Fatal("graph width cache keyed on a slice other than the snapshot's graph rows")
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -426,7 +427,7 @@ func TestWorktreeSidebarRowCacheTracksWorktrees(t *testing.T) {
 	// Unchanged inputs answer with the cached rows: the very slice the
 	// table was built with comes back.
 	h.ui.Frame()
-	if rows := h.app.refsView.sidebarRows.rows; !sameBackingSlice(before, rows) {
+	if rows := h.app.refsView.sidebarRows.rows; !sliceid.Same(before, rows) {
 		t.Fatal("an unchanged frame rebuilt the row table")
 	}
 
@@ -442,7 +443,7 @@ func TestWorktreeSidebarRowCacheTracksWorktrees(t *testing.T) {
 	h.app.session.SetSnapshotForTest(trimmed)
 	h.ui.Frame()
 	rows := h.app.refsView.sidebarRows.rows
-	if sameBackingSlice(before, rows) {
+	if sliceid.Same(before, rows) {
 		t.Fatal("the row table did not rebuild when the worktree list changed")
 	}
 	if _, ok := sidebarSectionEntry(h, "Worktrees"); ok {

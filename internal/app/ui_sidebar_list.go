@@ -24,6 +24,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // sidebarRowKind is the class of one row of the sidebar's virtual list.
@@ -194,13 +195,13 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 	pickVersion uint64, pickLen int, stashSelKey string, pinsRev uint64, filter string,
 ) bool {
 	return rc.valid &&
-		sameBackingSlice(rc.localSorted, localSorted) &&
-		sameBackingSlice(rc.remoteSorted, remoteSorted) &&
-		sameBackingSlice(rc.tagSorted, tagSorted) &&
-		sameBackingSlice(rc.remotes, remotes) &&
-		sameBackingSlice(rc.stashes, stashes) &&
-		sameBackingSlice(rc.worktrees, worktrees) &&
-		sameBackingSlice(rc.submodules, submodules) &&
+		sliceid.Same(rc.localSorted, localSorted) &&
+		sliceid.Same(rc.remoteSorted, remoteSorted) &&
+		sliceid.Same(rc.tagSorted, tagSorted) &&
+		sliceid.Same(rc.remotes, remotes) &&
+		sliceid.Same(rc.stashes, stashes) &&
+		sliceid.Same(rc.worktrees, worktrees) &&
+		sliceid.Same(rc.submodules, submodules) &&
 		rc.subStateRev == subStateRev &&
 		rc.branchesColl == branchesColl &&
 		rc.remotesColl == remotesColl &&

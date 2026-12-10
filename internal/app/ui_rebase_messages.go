@@ -9,6 +9,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -85,7 +86,7 @@ type irDerivedCache struct {
 // derives nothing.
 func (st *interactiveRebaseUIState) irDerived(ms *interactiveRebaseMessagesState) *irDerivedCache {
 	c := &st.derived
-	if c.valid && c.planVersion == st.planVersion && c.msgVersion == ms.version && sameBackingSlice(c.rows, st.rows) {
+	if c.valid && c.planVersion == st.planVersion && c.msgVersion == ms.version && sliceid.Same(c.rows, st.rows) {
 		return c
 	}
 	rows := st.rows

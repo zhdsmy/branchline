@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // changedFileList renders the files of a commit or a comparison as a
@@ -90,7 +91,7 @@ type fileRowKey struct {
 func fileRowKeys(files []git.FileChange) []any {
 	fileRowKeyMemo.mu.Lock()
 	defer fileRowKeyMemo.mu.Unlock()
-	if fileRowKeyMemo.valid && sameBackingSlice(fileRowKeyMemo.src, files) {
+	if fileRowKeyMemo.valid && sliceid.Same(fileRowKeyMemo.src, files) {
 		return fileRowKeyMemo.keys
 	}
 	keys := deriveFileRowKeys(files)

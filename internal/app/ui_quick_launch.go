@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -96,9 +97,9 @@ func (st *quickLaunchState) quickLaunchCacheHit(repoRev, settingsRev uint64, act
 		st.keyHasRepo == hasRepo &&
 		st.keyCustomEnabled == customEnabled &&
 		st.keyBranch == branch &&
-		sameBackingSlice(st.keyLocal, localSorted) &&
-		sameBackingSlice(st.keyRemote, remoteSorted) &&
-		sameBackingSlice(st.keyRemotes, remotes)
+		sliceid.Same(st.keyLocal, localSorted) &&
+		sliceid.Same(st.keyRemote, remoteSorted) &&
+		sliceid.Same(st.keyRemotes, remotes)
 }
 
 // quickLaunchItems is the palette's item list: repositories in the

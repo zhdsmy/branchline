@@ -10,6 +10,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // historyCompareLocalState is the commit-to-working-tree comparison state of
@@ -178,7 +179,7 @@ func (a *app) maybeRefreshHistoryCompareLocal(snap repository.Snapshot) {
 	if hv.mode != historyCompareLocal || cl.commit.Hash == "" {
 		return
 	}
-	if sameBackingSlice(cl.snapKey, snap.Commits) {
+	if sliceid.Same(cl.snapKey, snap.Commits) {
 		return
 	}
 	cl.snapKey = snap.Commits

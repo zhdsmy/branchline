@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // laneColors color the lanes of the commit graph, one set per theme
@@ -210,7 +211,7 @@ type graphWidthCache struct {
 // scans and replaces the entry. Retaining the source in the cache keeps its
 // backing array alive, so a new graph can never reuse its address.
 func historyGraphWidth(c *graphWidthCache, rows []git.GraphRow) int {
-	if c.valid && sameBackingSlice(c.src, rows) {
+	if c.valid && sliceid.Same(c.src, rows) {
 		return c.width
 	}
 	width := 1

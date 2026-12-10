@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // historyDisplayRow is one row of the History list: either a commit of the
@@ -117,7 +118,7 @@ func deriveHistoryDisplayRows(c *historyRowsCache, commits []git.Commit, graph [
 // are not in the list, derives the input itself exactly as before.
 func deriveHistoryRowsCollapsed(c *historyRowsCache, commits []git.Commit, graph []git.GraphRow, stashes []git.Stash, hide, firstParent bool, collapsed map[string]bool, collapseRev uint64) historyRowsResult {
 	if c.valid && c.hide == hide && c.firstParent == firstParent && c.collapseRev == collapseRev &&
-		sameBackingSlice(c.commits, commits) && sameBackingSlice(c.stashes, stashes) {
+		sliceid.Same(c.commits, commits) && sliceid.Same(c.stashes, stashes) {
 		return c.result
 	}
 	res := historyRowsResult{n: len(commits), graph: graph}

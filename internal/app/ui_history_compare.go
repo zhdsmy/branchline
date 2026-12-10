@@ -9,6 +9,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // historyCompare is the two-commit comparison state of the History page.
@@ -98,10 +99,10 @@ func historySelectionKeysMatch(sel *ui.Selection[string], keys map[string]struct
 // selection keeps its one stash row and steady frames of it still hit the
 // cache.
 func deriveHistorySelectionKeeping(c *historySelectionCache, sel *ui.Selection[string], commits []git.Commit, keepKey string) bool {
-	if c.valid && c.keepKey == keepKey && sameBackingSlice(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
+	if c.valid && c.keepKey == keepKey && sliceid.Same(c.src, commits) && historySelectionKeysMatch(sel, c.keys) {
 		return false
 	}
-	if !c.valid || !sameBackingSlice(c.src, commits) {
+	if !c.valid || !sliceid.Same(c.src, commits) {
 		if c.index == nil {
 			c.index = make(map[string]int, len(commits))
 		} else {

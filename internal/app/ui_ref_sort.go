@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // The stored values of the reference sort orders. The zero value of a
@@ -205,15 +206,6 @@ func sortTags(tags []git.Tag, order string) []git.Tag {
 	return sortKeyedRef(tags, order, func(tag git.Tag) string { return tag.Name })
 }
 
-// sameBackingSlice reports whether x and y share one backing array and
-// length — the identity of the immutable snapshot slice, not just equal
-// contents. Two empty slices count as the same: both sort to nothing.
-// Retaining the source in the cache keeps its backing array alive, so a
-// new snapshot can never reuse the address of the cached one.
-func sameBackingSlice[T any](x, y []T) bool {
-	return len(x) == len(y) && (len(x) == 0 || &x[0] == &y[0])
-}
-
 // refSortCache is the one-entry cache of a sorted reference list: the
 // snapshot slice and the order it was sorted from, and the sorted copy.
 // A hit returns the very slice the first sort produced, so repeated frames
@@ -228,7 +220,7 @@ type refSortCache[T any] struct {
 // lookup returns the cached sorted copy when it was made from this very
 // snapshot slice and this order.
 func (c *refSortCache[T]) lookup(src []T, order string) ([]T, bool) {
-	if c.valid && c.order == order && sameBackingSlice(c.src, src) {
+	if c.valid && c.order == order && sliceid.Same(c.src, src) {
 		return c.out, true
 	}
 	return nil, false

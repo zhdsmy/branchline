@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // historyTreeCache derives the rows of one changed-file tree from its file
@@ -36,7 +37,7 @@ type historyTreeCache struct {
 // direction, collapsing a folder and retrying a failed read each recompute
 // the rows once; the frames in between reuse them without allocating.
 func (c *historyTreeCache) lookup(listID string, files []git.FileChange, collapseRev uint64, collapsed map[string]bool) *historyTreeCache {
-	if c.valid && c.listID == listID && sameBackingSlice(c.files, files) && c.collapseRev == collapseRev {
+	if c.valid && c.listID == listID && sliceid.Same(c.files, files) && c.collapseRev == collapseRev {
 		return c
 	}
 	c.valid = true

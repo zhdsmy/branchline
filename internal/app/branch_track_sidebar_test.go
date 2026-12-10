@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // branchTrackFixture builds a repository whose local branches cover every
@@ -416,7 +418,7 @@ func TestBranchTrackSidebarAutoRefresh(t *testing.T) {
 	repo.CommitFile("ext.txt", "ext\n", "external commit")
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
-	if sameBackingSlice(beforeRows, h.app.refsView.sidebarRows.rows) {
+	if sliceid.Same(beforeRows, h.app.refsView.sidebarRows.rows) {
 		t.Fatal("sidebar row cache did not rebuild after an external commit")
 	}
 	wantBranchTrackRow(t, h, "trackme", "origin/trackme: 1 ahead", "")
@@ -431,7 +433,7 @@ func TestBranchTrackSidebarAutoRefresh(t *testing.T) {
 	repo.Git("fetch", "-q", "origin")
 	rig.clock.advance(61 * time.Second)
 	tickAutoRefresh(t, h)
-	if sameBackingSlice(afterCommitRows, h.app.refsView.sidebarRows.rows) {
+	if sliceid.Same(afterCommitRows, h.app.refsView.sidebarRows.rows) {
 		t.Fatal("sidebar row cache did not rebuild after an external fetch")
 	}
 	wantBranchTrackRow(t, h, "clean0", "origin/clean0: 1 behind", "")

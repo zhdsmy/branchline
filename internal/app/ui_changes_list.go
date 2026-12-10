@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // changesRowKind distinguishes the rows of the single virtual list the
@@ -120,9 +121,9 @@ func (c *changesListCache) invalidate() {
 func (c *changesListCache) lookup(st git.Status) *changesListCache {
 	if c.valid &&
 		c.head == st.Head &&
-		sameBackingSlice(c.unstaged, st.Unstaged) &&
-		sameBackingSlice(c.staged, st.Staged) &&
-		sameBackingSlice(c.conflicts, st.Conflicts) {
+		sliceid.Same(c.unstaged, st.Unstaged) &&
+		sliceid.Same(c.staged, st.Staged) &&
+		sliceid.Same(c.conflicts, st.Conflicts) {
 		return c
 	}
 	c.build(st, c.filter, c.tree, c.collapseRev, c.collapsedUnstaged, c.collapsedStaged)
