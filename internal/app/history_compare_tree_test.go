@@ -73,7 +73,7 @@ func TestHistoryCompareTreeToggleAppliesEverywhereAndPersists(t *testing.T) {
 		t.Fatal("the single-child folder chain did not merge into chain/deep/down")
 	}
 	var order []string
-	for _, r := range h.app.historyView.compare.tree.treeRows.rows {
+	for _, r := range h.app.historyView.compare.tree.treeRows.Rows {
 		if r.Folder {
 			order = append(order, "folder:"+r.FullPath)
 		} else {
@@ -712,7 +712,7 @@ func TestHistoryCompareTreeLocalRefreshFocus(t *testing.T) {
 
 	// Folders sort before the root file in the compare-local tree.
 	var order []string
-	for _, r := range hv.compareLocal.tree.treeRows.rows {
+	for _, r := range hv.compareLocal.tree.treeRows.Rows {
 		if r.Folder {
 			order = append(order, "folder:"+r.FullPath)
 		} else {

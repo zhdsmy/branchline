@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -823,7 +824,7 @@ func (a *app) fileHistoryCommitRow(c *ui.Context, p palette, emphasized bool, cm
 			ui.Text(c, cm.Subject).FontSize(12.5).TextColor(subjectColor).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0).Grow(1)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
-			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
+			ui.Text(c, historyview.RelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
 		})
 }
 

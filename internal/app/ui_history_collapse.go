@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/repository"
 )
 
@@ -39,9 +40,9 @@ func (h *historyState) mergeButtonLabel(cm git.Commit, collapsed bool) string {
 // exact inputs — the snapshot slices, the two filters and the collapse
 // set's revision — so calling it again inside one frame, as the selection
 // sync does after the list itself, is the cache hit, never a recomputation.
-func (a *app) historyDisplayRows(snap repository.Snapshot) historyRowsResult {
+func (a *app) historyDisplayRows(snap repository.Snapshot) historyview.RowsResult {
 	hv := &a.historyView
-	return deriveHistoryRowsCollapsed(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
+	return historyview.DeriveRowsCollapsed(&hv.rowsCache, snap.Commits, snap.Graph, snap.Stashes,
 		a.session.HistoryHideStashes(), a.session.HistoryFirstParent(),
 		hv.collapsedMerges, hv.mergeCollapseRev)
 }
@@ -71,13 +72,13 @@ func (a *app) toggleHistoryMergeCollapse(cm git.Commit) {
 	cursorKey := ""
 	if hv.listSel >= 0 {
 		before := a.historyDisplayRows(snap)
-		if hv.listSel < before.count() {
-			dr := before.row(hv.listSel)
+		if hv.listSel < before.Count() {
+			dr := before.Row(hv.listSel)
 			switch {
-			case dr.stash >= 0 && dr.stash < len(snap.Stashes):
-				cursorKey = snap.Stashes[dr.stash].Name
-			case dr.commit >= 0 && dr.commit < len(snap.Commits):
-				cursorKey = snap.Commits[dr.commit].Hash
+			case dr.Stash >= 0 && dr.Stash < len(snap.Stashes):
+				cursorKey = snap.Stashes[dr.Stash].Name
+			case dr.Commit >= 0 && dr.Commit < len(snap.Commits):
+				cursorKey = snap.Commits[dr.Commit].Hash
 			}
 		}
 	}
@@ -91,9 +92,9 @@ func (a *app) toggleHistoryMergeCollapse(cm git.Commit) {
 	}
 	hiddenRow := func(key string) bool {
 		if i, ok := index[key]; ok {
-			return rows.commitRowAt(i) == -1
+			return rows.CommitRowAt(i) == -1
 		}
-		return !rows.stashNames[key]
+		return !rows.StashNames[key]
 	}
 
 	// The keys of hidden rows — both commits of the side chain and stash
@@ -115,7 +116,7 @@ func (a *app) toggleHistoryMergeCollapse(cm git.Commit) {
 	// the stash row anchored on one — moves onto the merge's own row.
 	if cursorKey != "" && cursorKey != cm.Hash && hiddenRow(cursorKey) {
 		if i, ok := index[cm.Hash]; ok {
-			hv.listSel = rows.commitRowAt(i)
+			hv.listSel = rows.CommitRowAt(i)
 		}
 	}
 
@@ -145,10 +146,10 @@ func (a *app) expandAllHistoryMerges() {
 // exist. The derivation is the cache hit of the list's own when nothing
 // had to expand.
 func (a *app) historyRevealRowExpanding(snap repository.Snapshot, ci int) int {
-	row := a.historyDisplayRows(snap).commitRowAt(ci)
+	row := a.historyDisplayRows(snap).CommitRowAt(ci)
 	if row < 0 {
 		a.expandAllHistoryMerges()
-		row = a.historyDisplayRows(snap).commitRowAt(ci)
+		row = a.historyDisplayRows(snap).CommitRowAt(ci)
 	}
 	return row
 }

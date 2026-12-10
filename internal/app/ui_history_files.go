@@ -1,15 +1,12 @@
 package app
 
 import (
-	"path"
-	"sort"
 	"strconv"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
-	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -28,143 +25,6 @@ const (
 	historyFilesChangesView = iota
 	historyFilesAllView
 )
-
-// historyContentKind is what the right pane of the all-files view shows for
-// the selected file: its text lines, or the reason there is nothing to
-// display as lines.
-type historyContentKind uint8
-
-const (
-	historyContentText historyContentKind = iota
-	historyContentEmpty
-	historyContentBinary
-	historyContentTooLarge
-	historyContentSubmodule
-	historyContentSymlink
-)
-
-// historyFilesRow is one row of the all-files tree of a commit: either a
-// folder row or an entry row. Depth counts rows, not path segments, so the
-// children of a folder are exactly one level deeper than it.
-type historyFilesRow struct {
-	depth int
-	// folder is set on a folder row, whose display is its bare name.
-	folder  bool
-	display string
-	// fullPath is the row's complete path inside the repository, which the
-	// expansion state keys on and the row identity derives from.
-	fullPath string
-	// entry is the tree entry of a file row.
-	entry git.TreeEntry
-}
-
-// historyFilesFolder is the mutable tree buildHistoryFilesIndex assembles
-// before the rows derive from it: the entries of the folder itself and its
-// subfolders by their next segment.
-type historyFilesFolder struct {
-	entries []git.TreeEntry
-	folders map[string]*historyFilesFolder
-	order   []string
-}
-
-func (f *historyFilesFolder) child(segment string) *historyFilesFolder {
-	if f.folders == nil {
-		f.folders = make(map[string]*historyFilesFolder)
-	}
-	sub, ok := f.folders[segment]
-	if !ok {
-		sub = &historyFilesFolder{}
-		f.folders[segment] = sub
-		f.order = append(f.order, segment)
-	}
-	return sub
-}
-
-// historyFilesIndex is the nested folder index of one commit's tree entries.
-// It is built once, inside the background read of the tree, and treated as
-// immutable afterwards: the UI thread derives rows from it and looks entries
-// up by path without ever scanning or sorting the entries again.
-type historyFilesIndex struct {
-	root   *historyFilesFolder
-	byPath map[string]git.TreeEntry
-}
-
-// lookup returns the entry of one full path: the blob hash, mode and size a
-// file of the tree carries in the index's commit. Folders are not entries,
-// so a folder's path answers false.
-func (x *historyFilesIndex) lookup(path string) (git.TreeEntry, bool) {
-	entry, ok := x.byPath[path]
-	return entry, ok
-}
-
-// buildHistoryFilesIndex files every entry of the tree under the folder its
-// path names and records it by its full path. Entries are treated as opaque:
-// paths with spaces, tabs, newlines or non-ASCII names split on slashes like
-// any other, and submodule or symlink entries file exactly where blobs do.
-func buildHistoryFilesIndex(entries []git.TreeEntry) *historyFilesIndex {
-	index := &historyFilesIndex{
-		root:   &historyFilesFolder{},
-		byPath: make(map[string]git.TreeEntry, len(entries)),
-	}
-	for _, e := range entries {
-		segments := changesview.SplitSlash(e.Path)
-		folder := index.root
-		for _, segment := range segments[:len(segments)-1] {
-			folder = folder.child(segment)
-		}
-		folder.entries = append(folder.entries, e)
-		index.byPath[e.Path] = e
-	}
-	return index
-}
-
-// flattenHistoryFilesRows derives the rows of the tree for one expansion
-// set: folder rows before file rows inside every folder, each ordered
-// byte-wise by name, one row per folder level without merging single-child
-// chains so every level of the path stays visible. Folders are collapsed by
-// default: only the root's rows show until a folder's full path enters the
-// expansion set, and expansion paths the tree does not have are ignored.
-func flattenHistoryFilesRows(index *historyFilesIndex, expanded map[string]bool) []historyFilesRow {
-	var rows []historyFilesRow
-	flattenHistoryFilesFolder(index.root, "", 0, expanded, &rows)
-	return rows
-}
-
-// flattenHistoryFilesFolder appends the rows of folder, already at depth, in
-// display order: subfolders first byte-ordered by their bare segment, then
-// the folder's own entries byte-ordered by path. An expanded subfolder's
-// rows follow its row recursively; a collapsed one stops at its own row.
-func flattenHistoryFilesFolder(folder *historyFilesFolder, prefix string, depth int, expanded map[string]bool, rows *[]historyFilesRow) {
-	segments := append([]string(nil), folder.order...)
-	sort.Strings(segments)
-	for _, segment := range segments {
-		sub := folder.folders[segment]
-		full := segment
-		if prefix != "" {
-			full = prefix + "/" + segment
-		}
-		*rows = append(*rows, historyFilesRow{
-			depth:    depth,
-			folder:   true,
-			display:  segment,
-			fullPath: full,
-		})
-		if expanded[full] {
-			flattenHistoryFilesFolder(sub, full, depth+1, expanded, rows)
-		}
-	}
-
-	sorted := append([]git.TreeEntry(nil), folder.entries...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Path < sorted[j].Path })
-	for _, e := range sorted {
-		*rows = append(*rows, historyFilesRow{
-			depth:    depth,
-			display:  path.Base(e.Path),
-			fullPath: e.Path,
-			entry:    e,
-		})
-	}
-}
 
 // historyFilesView is the state of the all-files view of one commit: the
 // tree of the repository at the commit in the left pane, the content of the
@@ -186,7 +46,7 @@ type historyFilesView struct {
 	// dropped.
 	treeCommit    string
 	treeReqCommit string
-	treeIndex     *historyFilesIndex
+	treeIndex     *historyview.FilesIndex
 	treeLoading   bool
 	treeErr       error
 
@@ -199,7 +59,7 @@ type historyFilesView struct {
 
 	// flat is the cached row derivation, valid for one tree index and one
 	// expansion revision.
-	flat historyFilesFlatCache
+	flat historyview.FilesFlatCache
 
 	// selFile is the path of the file the content pane shows, "" for none.
 	// focusFolder is the folder row the selection rests on, "" while it
@@ -216,7 +76,7 @@ type historyFilesView struct {
 	// are none — and stays empty while the read is in flight.
 	contentPath    string
 	contentCommit  string
-	contentKind    historyContentKind
+	contentKind    historyview.ContentKind
 	contentLines   []string
 	contentTarget  string
 	contentLoading bool
@@ -229,40 +89,6 @@ type historyFilesView struct {
 	// receives one.
 	clipboard    string
 	hasClipboard bool
-}
-
-// historyFilesFlatCache is the one-entry cache of the flattened rows: the
-// tree index and expansion revision they were derived from, the rows, and
-// the row lookups by path. Frames of an unchanged tree and expansion reuse
-// the rows; expanding a folder or loading another commit's tree rebuilds
-// them once.
-type historyFilesFlatCache struct {
-	index       *historyFilesIndex
-	rev         uint64
-	rows        []historyFilesRow
-	rowByFolder map[string]int
-	rowByFile   map[string]int
-}
-
-// lookup returns the derivation for the state's tree index and expansion
-// revision, building it when either moved on.
-func (c *historyFilesFlatCache) lookup(index *historyFilesIndex, rev uint64, expanded map[string]bool) *historyFilesFlatCache {
-	if c.index == index && c.rev == rev {
-		return c
-	}
-	c.index = index
-	c.rev = rev
-	c.rows = flattenHistoryFilesRows(index, expanded)
-	c.rowByFolder = make(map[string]int)
-	c.rowByFile = make(map[string]int)
-	for i, r := range c.rows {
-		if r.folder {
-			c.rowByFolder[r.fullPath] = i
-		} else {
-			c.rowByFile[r.fullPath] = i
-		}
-	}
-	return c
 }
 
 // historyFilesRowKey is the stable identity of one tree row: the folder's or
@@ -282,7 +108,7 @@ func (st *historyFilesView) clearTree() {
 	st.treeIndex = nil
 	st.treeLoading = false
 	st.treeErr = nil
-	st.flat = historyFilesFlatCache{}
+	st.flat = historyview.FilesFlatCache{}
 	st.focusFolder = ""
 	st.treeRowSel = -1
 	st.treeList = ui.ListState{}
@@ -293,7 +119,7 @@ func (st *historyFilesView) clearTree() {
 func (st *historyFilesView) clearContent() {
 	st.contentPath = ""
 	st.contentCommit = ""
-	st.contentKind = historyContentText
+	st.contentKind = historyview.ContentText
 	st.contentLines = nil
 	st.contentTarget = ""
 	st.contentLoading = false
@@ -358,13 +184,13 @@ func (a *app) startHistoryFilesTreeRead(hash string) {
 	st.treeReqCommit = hash
 	st.treeLoading = true
 	st.treeErr = nil
-	started := session.Read(a.session, historyFilesTreeScope, func(repo *git.Repo) (*historyFilesIndex, error) {
+	started := session.Read(a.session, historyFilesTreeScope, func(repo *git.Repo) (*historyview.FilesIndex, error) {
 		entries, err := repo.Tree(hash)
 		if err != nil {
 			return nil, err
 		}
-		return buildHistoryFilesIndex(entries), nil
-	}, func(index *historyFilesIndex, err error) {
+		return historyview.BuildFilesIndex(entries), nil
+	}, func(index *historyview.FilesIndex, err error) {
 		if st.treeReqCommit != hash || hv.sel != hash {
 			// The selection moved on without starting another tree read:
 			// this result is stale no matter what the sequence says.
@@ -380,11 +206,11 @@ func (a *app) startHistoryFilesTreeRead(hash string) {
 		st.treeErr = nil
 		st.treeIndex = index
 		st.treeCommit = hash
-		st.flat = historyFilesFlatCache{}
+		st.flat = historyview.FilesFlatCache{}
 		// The selection survives the commit switch only while the new tree
 		// still has the file; its content is re-read for this commit.
 		if st.selFile != "" {
-			if entry, ok := index.lookup(st.selFile); ok {
+			if entry, ok := index.Lookup(st.selFile); ok {
 				a.selectHistoryFilesEntry(entry)
 			} else {
 				st.selFile = ""
@@ -417,21 +243,21 @@ func (a *app) selectHistoryFilesEntry(entry git.TreeEntry) {
 	switch {
 	case entry.Mode == "160000":
 		a.session.CancelRead(historyFilesContentScope)
-		st.contentKind = historyContentSubmodule
+		st.contentKind = historyview.ContentSubmodule
 		st.contentPath, st.contentCommit = path, commit
 	case entry.Size > defaultMaxDiffBytes:
 		a.session.CancelRead(historyFilesContentScope)
-		st.contentKind = historyContentTooLarge
+		st.contentKind = historyview.ContentTooLarge
 		st.contentPath, st.contentCommit = path, commit
 	default:
 		st.contentLoading = true
-		started := session.Read(a.session, historyFilesContentScope, func(repo *git.Repo) (historyFilesContentResult, error) {
+		started := session.Read(a.session, historyFilesContentScope, func(repo *git.Repo) (historyview.FilesContentResult, error) {
 			data, err := repo.Blob(entry.Hash)
 			if err != nil {
-				return historyFilesContentResult{}, err
+				return historyview.FilesContentResult{}, err
 			}
-			return classifyHistoryFilesContent(entry, data), nil
-		}, func(res historyFilesContentResult, err error) {
+			return historyview.ClassifyFilesContent(entry, data), nil
+		}, func(res historyview.FilesContentResult, err error) {
 			if st.selFile != path || hv.sel != commit {
 				// The selection moved on: a newer file's read or the eager
 				// clear owns the pane now.
@@ -444,58 +270,15 @@ func (a *app) selectHistoryFilesEntry(entry git.TreeEntry) {
 				return
 			}
 			st.contentErr = nil
-			st.contentKind = res.kind
-			st.contentLines = res.lines
-			st.contentTarget = res.target
+			st.contentKind = res.Kind
+			st.contentLines = res.Lines
+			st.contentTarget = res.Target
 			st.contentPath, st.contentCommit = path, commit
 		})
 		if !started {
 			st.contentLoading = false
 		}
 	}
-}
-
-// historyFilesContentResult is the background-worker payload of one blob
-// read: the classification the pane shows, with the text lines already
-// split and cleaned so the UI thread never scans the content again.
-type historyFilesContentResult struct {
-	kind   historyContentKind
-	lines  []string
-	target string
-}
-
-// classifyHistoryFilesContent decides what the blob of one entry is: a
-// symlink's target, an empty file, a binary file — a NUL within the first
-// 8000 bytes — or text. Text lines split on line feeds with nothing after a
-// trailing one counting as a line, the carriage return of a CRLF ending
-// stripped, and bytes that are not valid UTF-8 replaced by the replacement
-// character.
-func classifyHistoryFilesContent(entry git.TreeEntry, data []byte) historyFilesContentResult {
-	if entry.Mode == "120000" {
-		return historyFilesContentResult{kind: historyContentSymlink, target: string(data)}
-	}
-	if len(data) == 0 {
-		return historyFilesContentResult{kind: historyContentEmpty}
-	}
-	probe := data
-	if len(probe) > 8000 {
-		probe = probe[:8000]
-	}
-	for _, b := range probe {
-		if b == 0 {
-			return historyFilesContentResult{kind: historyContentBinary}
-		}
-	}
-	text := strings.ToValidUTF8(string(data), "�")
-	parts := strings.Split(text, "\n")
-	if parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	lines := make([]string, len(parts))
-	for i, line := range parts {
-		lines[i] = strings.TrimSuffix(line, "\r")
-	}
-	return historyFilesContentResult{kind: historyContentText, lines: lines}
 }
 
 // setHistoryFilesFolderExpanded records the expansion choice of one folder
@@ -535,7 +318,7 @@ func (a *app) historyAllFilesTree(c *ui.Context, p palette) {
 		ui.Row(c.Key("history-files-tree-loading")).Padding(8, 14).FillWidth().Shrink(0).Children(func() {
 			ui.Text(c, "Loading files…").FontSize(11.5).TextColor(p.faint).SingleLine()
 		})
-	case len(st.treeIndex.byPath) == 0:
+	case len(st.treeIndex.ByPath) == 0:
 		ui.Row(c.Key("history-files-tree-empty")).Padding(8, 14).FillWidth().Shrink(0).Children(func() {
 			ui.Text(c, "No files").FontSize(11.5).TextColor(p.faint).SingleLine()
 		})
@@ -554,31 +337,31 @@ func (a *app) historyAllFilesTree(c *ui.Context, p palette) {
 func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 	hv := &a.historyView
 	st := &hv.filesView
-	cache := st.flat.lookup(st.treeIndex, st.expandRev, st.expanded)
+	cache := st.flat.Lookup(st.treeIndex, st.expandRev, st.expanded)
 
 	desired := -1
 	if st.focusFolder != "" {
-		if row, ok := cache.rowByFolder[st.focusFolder]; ok {
+		if row, ok := cache.RowByFolder[st.focusFolder]; ok {
 			desired = row
 		} else {
 			st.focusFolder = ""
 		}
 	}
 	if desired < 0 && st.selFile != "" {
-		if row, ok := cache.rowByFile[st.selFile]; ok {
+		if row, ok := cache.RowByFile[st.selFile]; ok {
 			desired = row
 		}
 	}
 	st.treeList.Key = func(row int) any {
-		r := cache.rows[row]
-		return historyFilesRowKey{folder: r.folder, path: r.fullPath}
+		r := cache.Rows[row]
+		return historyFilesRowKey{folder: r.Folder, path: r.FullPath}
 	}
 	st.treeList.Label = func(row int) string {
-		r := cache.rows[row]
-		if r.folder {
-			return r.fullPath
+		r := cache.Rows[row]
+		if r.Folder {
+			return r.FullPath
 		}
-		return "File " + r.fullPath
+		return "File " + r.FullPath
 	}
 	st.treeList.Selected = &st.treeRowSel
 	// Choose rather than a bare write: the selection is derived fresh every
@@ -592,23 +375,23 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 	ui.Themed(c.Key("history-all-files-theme"), &listTheme).
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
-			list := ui.List(c.Key("history-all-files-scroll"), &st.treeList, len(cache.rows)).
+			list := ui.List(c.Key("history-all-files-scroll"), &st.treeList, len(cache.Rows)).
 				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
-					a.historyAllFilesRow(r.Context, r.Hovered(), p, cache.rows[r.Index], r.Selected())
+					a.historyAllFilesRow(r.Context, r.Hovered(), p, cache.Rows[r.Index], r.Selected())
 				})
-			if list.Changed() && st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
-				a.historyAllFilesRowChosen(cache.rows[st.treeRowSel])
+			if list.Changed() && st.treeRowSel >= 0 && st.treeRowSel < len(cache.Rows) {
+				a.historyAllFilesRowChosen(cache.Rows[st.treeRowSel])
 			}
-			if st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
-				if row := cache.rows[st.treeRowSel]; row.folder {
-					expanded := st.expanded[row.fullPath]
+			if st.treeRowSel >= 0 && st.treeRowSel < len(cache.Rows) {
+				if row := cache.Rows[st.treeRowSel]; row.Folder {
+					expanded := st.expanded[row.FullPath]
 					if expanded {
 						if st.treeList.Shortcut(c, 0, ui.KeyLeft) {
-							a.setHistoryFilesFolderExpanded(row.fullPath, false)
+							a.setHistoryFilesFolderExpanded(row.FullPath, false)
 						}
 					} else if st.treeList.Shortcut(c, 0, ui.KeyRight) {
-						a.setHistoryFilesFolderExpanded(row.fullPath, true)
+						a.setHistoryFilesFolderExpanded(row.FullPath, true)
 					}
 				}
 			}
@@ -618,11 +401,11 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 			// rests on the list for file rows or on a folder button inside
 			// it, so the list stays in the focus chain and its non-yielding
 			// shortcut always receives Space.
-			if st.treeList.Shortcut(c, 0, ui.KeySpace) && st.treeRowSel >= 0 && st.treeRowSel < len(cache.rows) {
-				if row := cache.rows[st.treeRowSel]; row.folder {
+			if st.treeList.Shortcut(c, 0, ui.KeySpace) && st.treeRowSel >= 0 && st.treeRowSel < len(cache.Rows) {
+				if row := cache.Rows[st.treeRowSel]; row.Folder {
 					a.activateHistoryAllFilesFolder(row)
 				} else {
-					a.quickLookFileRow(historyAllFilesOpenTarget(a, row.entry))
+					a.quickLookFileRow(historyAllFilesOpenTarget(a, row.Entry))
 				}
 			}
 		})
@@ -631,20 +414,20 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 // historyAllFilesRowChosen applies a selection the list reports: a file row
 // becomes the selected file and its content loads; a folder row moves only
 // the focus, the content of the file chosen before keeps showing.
-func (a *app) historyAllFilesRowChosen(row historyFilesRow) {
+func (a *app) historyAllFilesRowChosen(row historyview.FilesRow) {
 	st := &a.historyView.filesView
-	if row.folder {
-		st.focusFolder = row.fullPath
+	if row.Folder {
+		st.focusFolder = row.FullPath
 		return
 	}
 	st.focusFolder = ""
-	a.selectHistoryFilesEntry(row.entry)
+	a.selectHistoryFilesEntry(row.Entry)
 }
 
 // historyAllFilesRow builds one row of the tree, dispatching on the row
 // kind.
-func (a *app) historyAllFilesRow(c *ui.Context, hovered bool, p palette, row historyFilesRow, selected bool) {
-	if row.folder {
+func (a *app) historyAllFilesRow(c *ui.Context, hovered bool, p palette, row historyview.FilesRow, selected bool) {
+	if row.Folder {
 		a.historyAllFilesFolderRow(c, hovered, p, row, selected)
 		return
 	}
@@ -655,20 +438,20 @@ func (a *app) historyAllFilesRow(c *ui.Context, hovered bool, p palette, row his
 // the expansion arrow and the bare name. Clicking the row, or pressing space
 // or enter on it, toggles the expansion and rests the selection on the row.
 // The row paints the selection the list hands it.
-func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, row historyFilesRow, selected bool) {
+func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, row historyview.FilesRow, selected bool) {
 	st := &a.historyView.filesView
-	expanded := st.expanded[row.fullPath]
+	expanded := st.expanded[row.FullPath]
 
-	b := ui.ButtonBase(c.Key("history-all-folder-" + row.fullPath)).
+	b := ui.ButtonBase(c.Key("history-all-folder-" + row.FullPath)).
 		FillWidth().
 		MinWidth(0).
 		Height(24).
-		PaddingStart(14 + changesTreeIndent*float32(row.depth)).
+		PaddingStart(14 + changesTreeIndent*float32(row.Depth)).
 		PaddingEnd(14).
 		Gap(4).
 		AlignItems(ui.Center).
 		Justify(ui.Start).
-		Label("Folder " + row.fullPath).
+		Label("Folder " + row.FullPath).
 		Expanded(expanded).
 		FocusRing(false)
 	bg := ui.Transparent
@@ -687,10 +470,10 @@ func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, r
 			}
 			symbolIcon(c, icon, fb, 10, p.faint)
 		})
-		ui.Text(c, row.display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c, row.Display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 	b.ContextMenu(func(m *ui.Menu) {
-		a.historyAllFilesFolderMenu(m, row.fullPath)
+		a.historyAllFilesFolderMenu(m, row.FullPath)
 	})
 	if b.Clicked() {
 		a.activateHistoryAllFilesFolder(row)
@@ -701,21 +484,21 @@ func (a *app) historyAllFilesFolderRow(c *ui.Context, hovered bool, p palette, r
 // all-files tree: the focus rests on it and its expansion toggles. The
 // row's click and the Space the selection reaches it through share the one
 // act.
-func (a *app) activateHistoryAllFilesFolder(row historyFilesRow) {
+func (a *app) activateHistoryAllFilesFolder(row historyview.FilesRow) {
 	st := &a.historyView.filesView
-	st.focusFolder = row.fullPath
-	a.setHistoryFilesFolderExpanded(row.fullPath, !st.expanded[row.fullPath])
+	st.focusFolder = row.FullPath
+	a.setHistoryFilesFolderExpanded(row.FullPath, !st.expanded[row.FullPath])
 }
 
 // historyAllFilesFileRow renders one entry of the tree: an icon for the
 // entry's kind — submodule and symlink rows read apart from plain files —
 // and the bare name, indented by depth. The list the row is in owns the
 // interaction; the row only draws and carries the entry's context menu.
-func (a *app) historyAllFilesFileRow(c *ui.Context, hovered bool, p palette, row historyFilesRow, selected bool) {
+func (a *app) historyAllFilesFileRow(c *ui.Context, hovered bool, p palette, row historyview.FilesRow, selected bool) {
 	r := ui.Row(c).
 		Height(24).
 		FillWidth().
-		PaddingStart(14 + changesTreeIndent*float32(row.depth)).
+		PaddingStart(14 + changesTreeIndent*float32(row.Depth)).
 		PaddingEnd(14).
 		Gap(5).
 		AlignItems(ui.Center)
@@ -725,7 +508,7 @@ func (a *app) historyAllFilesFileRow(c *ui.Context, hovered bool, p palette, row
 	case hovered:
 		r.Background(p.hover)
 	}
-	entry := row.entry
+	entry := row.Entry
 	r.ContextMenu(func(m *ui.Menu) {
 		a.historyAllFilesFileMenu(m, entry)
 	})
@@ -740,7 +523,7 @@ func (a *app) historyAllFilesFileRow(c *ui.Context, hovered bool, p palette, row
 		ui.Box(c).Width(14).Shrink(0).Center().Children(func() {
 			symbolIcon(c, icon, fb, 10, p.faint)
 		})
-		ui.Text(c, row.display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		ui.Text(c, row.Display).FontSize(11.5).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 	})
 }
 
@@ -769,7 +552,7 @@ func (a *app) historyFileContentPane(c *ui.Context, p palette) {
 	// header shows nothing for it.
 	var entry git.TreeEntry
 	if st.treeIndex != nil {
-		entry, _ = st.treeIndex.lookup(st.selFile)
+		entry, _ = st.treeIndex.Lookup(st.selFile)
 	}
 	ui.Column(c.Key("history-file-content")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Row(c.Key("history-file-content-header")).Height(30).FillWidth().PaddingX(12).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
@@ -800,15 +583,15 @@ func (a *app) historyFileContentPane(c *ui.Context, p palette) {
 func (a *app) historyFileContentBody(c *ui.Context, p palette, entry git.TreeEntry) {
 	st := &a.historyView.filesView
 	switch st.contentKind {
-	case historyContentSubmodule:
+	case historyview.ContentSubmodule:
 		placeholderCard(c, "Submodule at "+diffShortHash(entry.Hash), st.selFile, "", p)
-	case historyContentTooLarge:
+	case historyview.ContentTooLarge:
 		placeholderCard(c, "This file is too large to show.", st.selFile, "", p)
-	case historyContentSymlink:
+	case historyview.ContentSymlink:
 		placeholderCard(c, "Symbolic link to "+st.contentTarget, st.selFile, "", p)
-	case historyContentEmpty:
+	case historyview.ContentEmpty:
 		placeholderCard(c, "Empty file", st.selFile, "", p)
-	case historyContentBinary:
+	case historyview.ContentBinary:
 		placeholderCard(c, "Binary file", st.selFile, "", p)
 	default:
 		a.historyFileContentLines(c, p)

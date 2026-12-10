@@ -13,6 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -357,9 +358,9 @@ func assertNoSaturatedPixelsOverAuthor(t *testing.T, h *testHarness, nodes []ui.
 }
 
 // refBadgeDateText is the date text of a fixture commit in the list, as
-// historyRelDate formats it for its spaced timestamps.
+// historyview.RelDate formats it for its spaced timestamps.
 func refBadgeDateText(stamp int64) string {
-	return historyRelDate(time.Unix(stamp, 0))
+	return historyview.RelDate(time.Unix(stamp, 0))
 }
 
 // openRefBadgeHistory builds the fixture and opens the History page of a
@@ -976,28 +977,4 @@ func TestHistoryRefBadgesStableTenFramesAtVeryNarrow(t *testing.T) {
 	openSearchView(t, h)
 	submitSearchQuery(t, h, "commit")
 	checkStable("search", h, builds, searchRowLabel(hash, refBadgeSubject), labels)
-}
-
-// refBadgeFold folds nothing before a width is measured (avail <= 0), handles
-// empty badge lists, and always keeps at least the first badge however narrow
-// the column gets.
-func TestRefBadgeFoldBounds(t *testing.T) {
-	if got := refBadgeFold(0, 100); got != 0 {
-		t.Errorf("refBadgeFold(0, 100) = %d, want 0", got)
-	}
-	if got := refBadgeFold(5, 0); got != 5 {
-		t.Errorf("refBadgeFold(5, 0) = %d, want 5 (unmeasured first frame must not fold)", got)
-	}
-	if got := refBadgeFold(5, -10); got != 5 {
-		t.Errorf("refBadgeFold(5, -10) = %d, want 5", got)
-	}
-	if got := refBadgeFold(5, 10); got != 1 {
-		t.Errorf("refBadgeFold(5, 10) = %d, want 1 (first badge must always stay)", got)
-	}
-	if got := refBadgeFold(5, 50); got != 1 {
-		t.Errorf("refBadgeFold(5, 50) = %d, want 1", got)
-	}
-	if got := refBadgeFold(5, 250); got != 5 {
-		t.Errorf("refBadgeFold(5, 250) = %d, want 5 (all minimum widths fit)", got)
-	}
 }

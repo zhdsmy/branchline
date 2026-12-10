@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/graphtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -218,39 +219,6 @@ func TestHistoryFilterFirstParent(t *testing.T) {
 	}
 }
 
-// assertNoDanglingGraphLanes verifies every lane the graph rows open is
-// closed again by the commit it waits for: a lane a bottom segment opens
-// toward a commit the walk never lists would hang without an end — exactly
-// what the first-parent layout exists to prevent. The simulation reads only
-// the segments: a row's SegmentTop lines close every lane merging into the
-// row's commit, and each SegmentBottom opens the lane its line continues
-// toward. Closing lanes are deleted before the row's bottoms open so a lane
-// reused for another commit in the same row tracks the new one.
-func assertNoDanglingGraphLanes(t *testing.T, graph []git.GraphRow) {
-	t.Helper()
-	open := map[int]bool{}
-	for _, row := range graph {
-		delete(open, row.Lane)
-		for _, s := range row.Segments {
-			if s.Kind == git.SegmentTop {
-				delete(open, s.From)
-			}
-		}
-		for _, s := range row.Segments {
-			if s.Kind == git.SegmentBottom {
-				open[s.To] = true
-			}
-		}
-	}
-	if len(open) != 0 {
-		lanes := []int{}
-		for lane := range open {
-			lanes = append(lanes, lane)
-		}
-		t.Fatalf("graph lanes %v never close: lines hang toward commits the walk does not list", lanes)
-	}
-}
-
 // TestHistoryFilterFirstParentAllBranches checks the All Branches +
 // First Parent combination with the merged-in branch still alive: the
 // branch's tip starts its own first-parent chain, so its commits stay in the
@@ -313,7 +281,7 @@ func TestHistoryFilterFirstParentAllBranches(t *testing.T) {
 	if len(snap.Graph) != len(snap.Commits) {
 		t.Fatalf("graph rows = %d, commits = %d, want equal", len(snap.Graph), len(snap.Commits))
 	}
-	assertNoDanglingGraphLanes(t, snap.Graph)
+	graphtest.AssertNoDanglingLanes(t, snap.Graph)
 
 	// The control is still git's own --first-parent: both chains of the
 	// fixture are linear, so the list holds every commit the unfiltered walk

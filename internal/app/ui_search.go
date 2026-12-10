@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -432,17 +433,17 @@ func (a *app) selectSearchResult(cm git.Commit) {
 func (a *app) startSearchDetailLoad(cm git.Commit) {
 	st := a.searchUI()
 	hash := cm.Hash
-	session.Read(a.session, "search-detail", func(repo *git.Repo) (historyDetailResult, error) {
+	session.Read(a.session, "search-detail", func(repo *git.Repo) (historyview.DetailResult, error) {
 		d, err := repo.Detail(cm.Hash)
 		if err != nil {
-			return historyDetailResult{}, err
+			return historyview.DetailResult{}, err
 		}
 		files, err := repo.CommitFiles(cm)
 		if err != nil {
-			return historyDetailResult{}, err
+			return historyview.DetailResult{}, err
 		}
-		return historyDetailResult{detail: d, files: files}, nil
-	}, func(res historyDetailResult, err error) {
+		return historyview.DetailResult{Detail: d, Files: files}, nil
+	}, func(res historyview.DetailResult, err error) {
 		if st.selHash != hash {
 			return
 		}
@@ -456,10 +457,10 @@ func (a *app) startSearchDetailLoad(cm git.Commit) {
 			st.diff.Clear(a.session, "search-diff")
 			return
 		}
-		st.detail = res.detail
-		st.files = res.files
+		st.detail = res.Detail
+		st.files = res.Files
 		st.detailErr = nil
-		if len(res.files) == 0 {
+		if len(res.Files) == 0 {
 			st.fileSel = -1
 			st.fileList = ui.ListState{}
 			st.diff.Clear(a.session, "search-diff")
@@ -467,7 +468,7 @@ func (a *app) startSearchDetailLoad(cm git.Commit) {
 		}
 		st.fileSel = 0
 		st.fileList = ui.ListState{}
-		st.diff.Load(a.session, "search-diff", commitFileDiffRequest(st.commit, res.files[0]))
+		st.diff.Load(a.session, "search-diff", commitFileDiffRequest(st.commit, res.Files[0]))
 	})
 }
 
@@ -622,7 +623,7 @@ func (a *app) searchResultRow(c *ui.Context, p palette, emphasized bool, cm git.
 			historySubjectColumn(c, cm, p, emphasized, 400, 0)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
-			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
+			ui.Text(c, historyview.RelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
 		})
 }
 

@@ -10,7 +10,7 @@ import (
 // it, an amend, and the round trip through a side branch — the six entries
 // a recovery goes looking for, in the dialog's order. Every operation
 // carries a pinned committer date, which the reflog entries adopt as their
-// own time, and every date sits in 2020: historyRelDate reads them in the
+// own time, and every date sits in 2020: historyview.RelDate reads them in the
 // other-year form on whatever day the test runs, so the capture never
 // moves with it.
 func setupScreenshotReflogDialog(t *testing.T) *testHarness {

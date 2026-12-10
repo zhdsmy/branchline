@@ -45,13 +45,13 @@ func frameCostHistoryFilesTreeHarness(t *testing.T, scale string, small, large i
 	clickHistoryFilesView(t, h, "All Files")
 	h.drain()
 	st := &h.app.historyView.filesView
-	if len(st.treeIndex.byPath) < n {
-		t.Fatalf("fixture: tree entries = %d, want at least the %d files", len(st.treeIndex.byPath), n)
+	if len(st.treeIndex.ByPath) < n {
+		t.Fatalf("fixture: tree entries = %d, want at least the %d files", len(st.treeIndex.ByPath), n)
 	}
 	// Expand the big folder: every file of it is a row now.
 	mustClick(t, h, "Folder big")
 	h.ui.Frame()
-	rows := len(st.flat.rows)
+	rows := len(st.flat.Rows)
 	if rows < n {
 		t.Fatalf("fixture: rows = %d, want at least the %d files", rows, n)
 	}

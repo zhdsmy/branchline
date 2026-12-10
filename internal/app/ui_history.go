@@ -3,13 +3,12 @@ package app
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
-	"github.com/zhdsmy/branchline/internal/sliceid"
 )
 
 // laneColors color the lanes of the commit graph, one set per theme
@@ -49,17 +48,6 @@ const (
 	// lines connect seamlessly across rows.
 	historyGraphPad = 3.0
 )
-
-// historyDetailResult is the background-worker payload of one commit-detail
-// read: the full commit metadata and the files it changes.
-type historyDetailResult struct {
-	detail git.CommitDetail
-	files  []git.FileChange
-	// untrackedFrom is the index the untracked files of a stash start at in
-	// files; it is len(files) for a commit or a stash without untracked
-	// files.
-	untrackedFrom int
-}
 
 // historyPaneMode is what the detail pane shows for the current selection:
 // nothing, one commit's details, a two-commit comparison, a comparison of
@@ -115,13 +103,13 @@ type historyState struct {
 	// never scans them again. The key self-invalidates when a load replaces
 	// the slice, and a repository switch drops the entry with the rest of
 	// the state.
-	graphWidth graphWidthCache
+	graphWidth historyview.GraphWidthCache
 
 	// rowsCache is the one-entry cache of the list's display rows: the
 	// commits plus one row per stash anchored in the loaded walk, derived
 	// once per snapshot, stash list and filter choice. A repository switch
 	// drops it with the rest of the state.
-	rowsCache historyRowsCache
+	rowsCache historyview.RowsCache
 
 	// collapsedMerges are the hashes of the merges whose merged-in commits
 	// the list hides, built on first use, and mergeCollapseRev is its
@@ -190,38 +178,6 @@ type historyState struct {
 func (h *historyState) resetForRepo(gen uint64) {
 	split := h.splitSize
 	*h = historyState{repoGen: gen, splitSize: split, listSel: -1}
-}
-
-// graphWidthCache is the one-entry cache of the widest lane count of a
-// commit graph's rows: the rows slice the width was scanned from, and the
-// width. The snapshot's graph rows are regenerated whole on every load, so
-// the identity of the slice is the identity of its contents: while the same
-// backing array and length arrive, the scan cannot have a different answer.
-type graphWidthCache struct {
-	src   []git.GraphRow
-	width int
-	valid bool
-}
-
-// historyGraphWidth is the widest lane count of the graph rows, at least one
-// so the graph column keeps room for the dot of a lane-less row. Scanning
-// every row of a long history on every frame costs real time once Load More
-// deepens the walk, so the answer is cached on the slice itself: a hit —
-// the very slice a previous scan answered for — skips the scan, a miss
-// scans and replaces the entry. Retaining the source in the cache keeps its
-// backing array alive, so a new graph can never reuse its address.
-func historyGraphWidth(c *graphWidthCache, rows []git.GraphRow) int {
-	if c.valid && sliceid.Same(c.src, rows) {
-		return c.width
-	}
-	width := 1
-	for _, r := range rows {
-		width = max(width, r.Width)
-	}
-	c.src = rows
-	c.width = width
-	c.valid = true
-	return width
 }
 
 // historyPage renders the History page: a branch-graph commit
@@ -443,23 +399,23 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 	// what it always did.
 	rows := a.historyDisplayRows(snap)
 
-	graphW := historyGraphWidth(&hv.graphWidth, rows.graph)
+	graphW := historyview.GraphWidth(&hv.graphWidth, rows.Graph)
 	graphW = min(graphW, historyMaxLanes)
 	graphColW := float32(graphW)*historyLaneWidth + 10
 
 	hv.list.Key = func(row int) any {
-		dr := rows.row(row)
-		if dr.stash >= 0 {
-			return snap.Stashes[dr.stash].Name
+		dr := rows.Row(row)
+		if dr.Stash >= 0 {
+			return snap.Stashes[dr.Stash].Name
 		}
-		return snap.Commits[dr.commit].Hash
+		return snap.Commits[dr.Commit].Hash
 	}
 	hv.list.Label = func(row int) string {
-		dr := rows.row(row)
-		if dr.stash >= 0 {
-			return historyStashRowLabel(snap.Stashes[dr.stash])
+		dr := rows.Row(row)
+		if dr.Stash >= 0 {
+			return historyStashRowLabel(snap.Stashes[dr.Stash])
 		}
-		cm := snap.Commits[dr.commit]
+		cm := snap.Commits[dr.Commit]
 		return "Commit " + cm.Short() + " " + cm.Subject
 	}
 	hv.list.Selected = &hv.listSel
@@ -508,15 +464,15 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 		ui.Themed(c.Key("history-list-theme"), &listTheme).
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
-				list := ui.List(c.Key("history-scroll"), &hv.list, rows.count()).
+				list := ui.List(c.Key("history-scroll"), &hv.list, rows.Count()).
 					Grow(1).FillWidth().MinHeight(0).Label("Commit History").
 					Rows(func(r ui.ListRow) {
-						dr := rows.row(r.Index)
-						if dr.stash >= 0 {
-							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.stash], rows.graph, graphColW)
+						dr := rows.Row(r.Index)
+						if dr.Stash >= 0 {
+							a.historyStashRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), snap.Stashes[dr.Stash], rows.Graph, graphColW)
 						} else {
-							cm := snap.Commits[dr.commit]
-							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), cm, rows.graph, head, graphColW, firstParent, rows.hiddenLabels[cm.Hash])
+							cm := snap.Commits[dr.Commit]
+							a.historyCommitRow(r.Context, p, r.Index, r.Selected(), r.Emphasized(), cm, rows.Graph, head, graphColW, firstParent, rows.HiddenLabels[cm.Hash])
 						}
 					})
 				if list.Changed() {
@@ -535,10 +491,10 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 				// one, and either on a plain row or under the first-parent
 				// filter are never claimed — so the arrow keys keep
 				// whatever other meaning they have there.
-				if !firstParent && hv.listSel >= 0 && hv.listSel < rows.count() {
-					dr := rows.row(hv.listSel)
-					if dr.stash < 0 && dr.commit >= 0 && dr.commit < len(snap.Commits) {
-						cm := snap.Commits[dr.commit]
+				if !firstParent && hv.listSel >= 0 && hv.listSel < rows.Count() {
+					dr := rows.Row(hv.listSel)
+					if dr.Stash < 0 && dr.Commit >= 0 && dr.Commit < len(snap.Commits) {
+						cm := snap.Commits[dr.Commit]
 						if len(cm.Parents) > 1 {
 							if hv.collapsedMerges[cm.Hash] {
 								if hv.list.Shortcut(c, 0, ui.KeyRight) {
@@ -628,7 +584,7 @@ func (a *app) historyCommitRow(c *ui.Context, p palette, i int, selected, emphas
 			historySubjectColumn(c, cm, p, emphasized, weight, graphColW)
 			a.authorCell(c, cm.Author, metaColor)
 			ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(metaColor).SingleLine().Width(64).Shrink(0)
-			ui.Text(c, historyRelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
+			ui.Text(c, historyview.RelDate(cm.Date)).FontSize(11.5).TextColor(metaColor).SingleLine().Width(104).Shrink(0)
 		})
 	row.ContextMenu(func(m *ui.Menu) {
 		a.commitContextMenu(m, cm)
@@ -723,14 +679,14 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 	hv := &a.historyView
 	hash := cm.Hash
 	untrackedHash := hv.stashUntracked
-	session.Read(a.session, "history-detail", func(repo *git.Repo) (historyDetailResult, error) {
+	session.Read(a.session, "history-detail", func(repo *git.Repo) (historyview.DetailResult, error) {
 		d, err := repo.Detail(cm.Hash)
 		if err != nil {
-			return historyDetailResult{}, err
+			return historyview.DetailResult{}, err
 		}
 		files, err := repo.CommitFiles(cm)
 		if err != nil {
-			return historyDetailResult{}, err
+			return historyview.DetailResult{}, err
 		}
 		// A stash selected in the list carries its untracked files in the
 		// third parent, a root commit of its own: comparing it against the
@@ -740,12 +696,12 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 		if untrackedHash != "" {
 			untracked, err := repo.CommitFiles(git.Commit{Hash: untrackedHash})
 			if err != nil {
-				return historyDetailResult{}, err
+				return historyview.DetailResult{}, err
 			}
 			files = append(files, untracked...)
 		}
-		return historyDetailResult{detail: d, files: files, untrackedFrom: untrackedFrom}, nil
-	}, func(res historyDetailResult, err error) {
+		return historyview.DetailResult{Detail: d, Files: files, UntrackedFrom: untrackedFrom}, nil
+	}, func(res historyview.DetailResult, err error) {
 		if hv.sel != hash {
 			return
 		}
@@ -760,11 +716,11 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 			hv.diff.Clear(a.session, "history-diff")
 			return
 		}
-		hv.detail = res.detail
-		hv.files = res.files
-		hv.stashUntrackedFrom = res.untrackedFrom
+		hv.detail = res.Detail
+		hv.files = res.Files
+		hv.stashUntrackedFrom = res.UntrackedFrom
 		hv.detailErr = nil
-		if len(res.files) == 0 {
+		if len(res.Files) == 0 {
 			hv.fileSel = -1
 			hv.fileList = ui.ListState{}
 			hv.diff.Clear(a.session, "history-diff")
@@ -772,7 +728,7 @@ func (a *app) startHistoryDetailLoad(cm git.Commit) {
 		}
 		hv.fileSel = 0
 		hv.fileList = ui.ListState{}
-		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(0), res.files[0]))
+		hv.diff.Load(a.session, "history-diff", commitFileDiffRequest(a.historyDetailDiffCommit(0), res.Files[0]))
 	})
 }
 
@@ -798,7 +754,7 @@ func (a *app) historyDetailFileCommit(f git.FileChange) git.Commit {
 	if hv.stashUntracked == "" {
 		return hv.commit
 	}
-	return a.historyDetailDiffCommit(historyDetailFileIndex(hv.files, f))
+	return a.historyDetailDiffCommit(historyview.DetailFileIndex(hv.files, f))
 }
 
 // historyDetailPane renders the bottom split: commit metadata plus the list
@@ -1057,20 +1013,6 @@ const (
 	// refBadgePadX is the horizontal padding on each side of a badge box,
 	// matching Padding(1, 5) so natural width measurement matches layout.
 	refBadgePadX = 5.0
-	// refBadgeMinWidth is the least width one ref badge shrinks to: the 10
-	// DIP of its horizontal padding leave 26 DIP of text, two to three
-	// glyphs and the ellipsis, which is as far as a badge can shrink and
-	// still read as one. Badges narrower than this would cut mid-word
-	// without saying anything, so the row folds the ones that no longer
-	// fit behind a "+N" pill instead.
-	refBadgeMinWidth = 36.0
-	// refBadgeFoldReserve is the room the fold reserves for the "+N" pill
-	// itself — its text, padding and surrounding gaps — when counting how
-	// many badges stay visible.
-	refBadgeFoldReserve = 40.0
-	// refBadgeGap is the gap of the subject column the badges sit in, which
-	// the fold arithmetic and natural width check account for.
-	refBadgeGap = 5.0
 	// refBadgeFontSize and refBadgeFontWeight match the text style inside
 	// each badge so MeasureText computes the same width as flex layout.
 	refBadgeFontSize   = 10.0
@@ -1103,7 +1045,7 @@ type refBadgeWidthState struct {
 // shrinks, badges then shrink with an ellipsis down to their minimum width,
 // and badges that cannot fit even so fold behind a "+N" pill.
 func historySubjectColumn(c *ui.Context, cm git.Commit, p palette, emphasized bool, weight int, graphColW float32) {
-	row := ui.Row(c).Gap(refBadgeGap).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).ClipX()
+	row := ui.Row(c).Gap(historyview.RefBadgeGap).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).ClipX()
 	row.Children(func() {
 		avail := float32(0)
 		if len(cm.Refs) > 0 {
@@ -1147,23 +1089,6 @@ func badgeSubjectColor(p palette, emphasized bool) ui.Color {
 	return p.text
 }
 
-// refBadgeFold counts how many of the leading badges stay visible in avail
-// DIP: all of them while even their minimum widths fit, and otherwise as
-// many as fit their minimum widths next to the reserve the "+N" pill needs —
-// at least the first, which is the HEAD badge of the commit the user most
-// likely looks for. A zero avail — the column's first frame, whose previous
-// width is not known yet — folds nothing.
-func refBadgeFold(count int, avail float32) int {
-	if avail <= 0 || count == 0 {
-		return count
-	}
-	if float32(count)*refBadgeMinWidth+float32(count)*refBadgeGap <= avail {
-		return count
-	}
-	keep := int((avail - refBadgeFoldReserve + refBadgeGap) / (refBadgeMinWidth + refBadgeGap))
-	return max(keep, 1)
-}
-
 // refBadgeFoldColors picks the pill and text colors of the "+N" overflow
 // badge: a muted translucent tint on ordinary rows, and a high-contrast
 // frosted pill matching selectedRefBadgeColors on an emphasized selection
@@ -1193,8 +1118,8 @@ func refBadgeFoldColors(p palette, emphasized bool) (bg, fg ui.Color) {
 // shortage before any badge ellipsizes; once the badges themselves exceed
 // avail, the caller collapses the subject to zero width while keeping it in
 // the accessibility tree, the badges shrink with an ellipsis down to
-// refBadgeMinWidth (the leading badge shrinking more slowly), and trailing
-// badges past refBadgeFold collapse into one "+N" pill that names them all
+// historyview.RefBadgeMinWidth (the leading badge shrinking more slowly), and trailing
+// badges past historyview.RefBadgeFold collapse into one "+N" pill that names them all
 // to assistive technology.
 func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool, avail float32) (collapseSubject bool) {
 	if len(refs) == 0 {
@@ -1244,20 +1169,20 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool,
 	keep := len(badges)
 	badgesShrink := false
 	if avail > 0 {
-		allNat := float32(len(badges)) * refBadgeGap
+		allNat := float32(len(badges)) * historyview.RefBadgeGap
 		for _, b := range badges {
 			nw := measureBadge(b.label)
 			natWidths = append(natWidths, nw)
 			allNat += nw
 		}
 		if allNat+refBadgeFitSlack > avail {
-			keep = refBadgeFold(len(badges), avail)
-			shownNat := float32(keep) * refBadgeGap
+			keep = historyview.RefBadgeFold(len(badges), avail)
+			shownNat := float32(keep) * historyview.RefBadgeGap
 			for i := 0; i < keep; i++ {
 				shownNat += natWidths[i]
 			}
 			if foldedN := len(badges) - keep; foldedN > 0 {
-				shownNat += measureBadge(fmt.Sprintf("+%d", foldedN)) + refBadgeGap
+				shownNat += measureBadge(fmt.Sprintf("+%d", foldedN)) + historyview.RefBadgeGap
 			}
 			if shownNat+refBadgeFitSlack > avail {
 				badgesShrink = true
@@ -1277,7 +1202,7 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool,
 			if i == 0 {
 				shrink = refBadgeLeadShrink
 			}
-			box.Shrink(shrink).MinWidth(min(natWidths[i], refBadgeMinWidth))
+			box.Shrink(shrink).MinWidth(min(natWidths[i], historyview.RefBadgeMinWidth))
 			box.Children(func() {
 				ui.Text(c, b.label).FontSize(refBadgeFontSize).FontWeight(refBadgeFontWeight).TextColor(fg).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 			})
@@ -1342,19 +1267,4 @@ func restOfMessage(s string) string {
 		return ""
 	}
 	return strings.TrimSpace(rest)
-}
-
-// historyRelDate formats a commit time compactly for the commit list.
-func historyRelDate(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	now := time.Now()
-	if t.Year() == now.Year() && t.YearDay() == now.YearDay() {
-		return t.Format("15:04")
-	}
-	if t.Year() == now.Year() {
-		return t.Format("Jan 2 15:04")
-	}
-	return t.Format("Jan 2, 2006")
 }

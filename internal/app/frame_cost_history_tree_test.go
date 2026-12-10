@@ -59,7 +59,7 @@ func frameCostHistoryTreeHarness(t *testing.T, scale string, small, large int) *
 	}
 	mustClick(t, h, "Show as Tree")
 	h.ui.Frame()
-	rows := len(h.app.historyView.treeRows.rows)
+	rows := len(h.app.historyView.treeRows.Rows)
 	if rows < n {
 		t.Fatalf("fixture: rows = %d, want at least the %d files", rows, n)
 	}

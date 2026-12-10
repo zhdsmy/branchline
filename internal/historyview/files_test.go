@@ -1,4 +1,4 @@
-package app
+package historyview
 
 import (
 	"strings"
@@ -7,32 +7,32 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
-// historyFilesRowText renders one row of the flattened all-files tree as a
+// filesRowText renders one row of the flattened all-files tree as a
 // compact assertion string: "F<depth>:<path>" for a folder row,
 // "<depth>:<path>" for a file row, with the entry's mode appended when it is
 // not the plain file mode so submodule and symlink rows read apart.
-func historyFilesRowText(r historyFilesRow) string {
-	if r.folder {
-		return "F" + strings.Repeat(">", r.depth) + ":" + r.fullPath
+func filesRowText(r FilesRow) string {
+	if r.Folder {
+		return "F" + strings.Repeat(">", r.Depth) + ":" + r.FullPath
 	}
 	suffix := ""
-	switch r.entry.Mode {
+	switch r.Entry.Mode {
 	case "160000":
 		suffix = " [submodule]"
 	case "120000":
 		suffix = " [symlink]"
 	}
-	return strings.Repeat(">", r.depth) + ":" + r.fullPath + suffix
+	return strings.Repeat(">", r.Depth) + ":" + r.FullPath + suffix
 }
 
-// historyFilesRowsText flattens the index of entries with the expansion set
+// filesRowsText flattens the index of entries with the expansion set
 // and joins the row assertion strings.
-func historyFilesRowsText(entries []git.TreeEntry, expanded map[string]bool) string {
-	index := buildHistoryFilesIndex(entries)
-	rows := flattenHistoryFilesRows(index, expanded)
+func filesRowsText(entries []git.TreeEntry, expanded map[string]bool) string {
+	index := BuildFilesIndex(entries)
+	rows := flattenFilesRows(index, expanded)
 	var lines []string
 	for _, r := range rows {
-		lines = append(lines, historyFilesRowText(r))
+		lines = append(lines, filesRowText(r))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -44,7 +44,7 @@ func fileEntry(path string) git.TreeEntry {
 // The tree of a commit's whole repository groups entries into nested folder
 // rows ahead of the file rows of every folder, ordered byte-wise, one row per
 // folder level without merging single-child chains.
-func TestHistoryFilesFlattenTable(t *testing.T) {
+func TestFilesFlattenTable(t *testing.T) {
 	cases := []struct {
 		name     string
 		entries  []git.TreeEntry
@@ -188,7 +188,7 @@ func TestHistoryFilesFlattenTable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := historyFilesRowsText(tc.entries, tc.expanded)
+			got := filesRowsText(tc.entries, tc.expanded)
 			if got != tc.want {
 				t.Fatalf("rows =\n%s\nwant\n%s", got, tc.want)
 			}
@@ -199,13 +199,13 @@ func TestHistoryFilesFlattenTable(t *testing.T) {
 // The index answers the entry of a full path, so a selection surviving a
 // commit switch can re-read the file's entry — its blob hash and mode — in
 // the commit the tree belongs to.
-func TestHistoryFilesIndexLookup(t *testing.T) {
+func TestFilesIndexLookup(t *testing.T) {
 	sub := git.TreeEntry{Path: "libs/sub", Hash: strings.Repeat("b", 40), Mode: "160000", Size: 0}
 	link := git.TreeEntry{Path: "link.txt", Hash: strings.Repeat("c", 40), Mode: "120000", Size: 4}
 	plain := git.TreeEntry{Path: "dir/plain.txt", Hash: strings.Repeat("a", 40), Mode: "100644", Size: 12}
-	index := buildHistoryFilesIndex([]git.TreeEntry{sub, link, plain})
+	index := BuildFilesIndex([]git.TreeEntry{sub, link, plain})
 	for _, want := range []git.TreeEntry{sub, link, plain} {
-		got, ok := index.lookup(want.Path)
+		got, ok := index.Lookup(want.Path)
 		if !ok {
 			t.Fatalf("lookup %q missing", want.Path)
 		}
@@ -213,10 +213,10 @@ func TestHistoryFilesIndexLookup(t *testing.T) {
 			t.Fatalf("lookup %q = %+v, want %+v", want.Path, got, want)
 		}
 	}
-	if _, ok := index.lookup("ghost.txt"); ok {
+	if _, ok := index.Lookup("ghost.txt"); ok {
 		t.Fatal("lookup answered a path the tree does not have")
 	}
-	if _, ok := index.lookup("dir"); ok {
+	if _, ok := index.Lookup("dir"); ok {
 		t.Fatal("lookup answered a folder path: only entries count")
 	}
 }

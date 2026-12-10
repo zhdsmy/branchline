@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/sliceid"
@@ -179,8 +180,8 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	// cursorCommit is the commit index of the row the cursor rests on, -1
 	// when there is no cursor or it rests on a stash row.
 	cursorCommit := -1
-	if hv.listSel >= 0 && hv.listSel < rows.count() {
-		cursorCommit = rows.row(hv.listSel).commit
+	if hv.listSel >= 0 && hv.listSel < rows.Count() {
+		cursorCommit = rows.Row(hv.listSel).Commit
 	}
 
 	// Stash rows never join a multi-selection: compare, squash, drop and
@@ -192,9 +193,9 @@ func (a *app) syncHistorySelection(snap repository.Snapshot) {
 	// rows and falls back to the commits alone, and a stash key whose row
 	// the filter hid or whose entry is gone leaves as well.
 	keepStash := ""
-	if len(rows.stashNames) > 0 && hv.selection.Len() == 1 {
+	if len(rows.StashNames) > 0 && hv.selection.Len() == 1 {
 		for k := range hv.selection.All() {
-			if rows.stashNames[k] {
+			if rows.StashNames[k] {
 				keepStash = k
 			}
 		}
@@ -435,7 +436,7 @@ func (a *app) historyCompareCommitRow(c *ui.Context, p palette, cm git.Commit, h
 		ui.Text(c, cm.Short()).Font("monospace").FontSize(11).TextColor(hashColor).SingleLine().Shrink(0)
 		ui.Text(c, cm.Subject).FontSize(11.5).FontWeight(500).TextColor(p.text).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
 		ui.Text(c, cm.Author).FontSize(10.5).TextColor(p.faint).SingleLine().Width(64).Shrink(0).Ellipsis("…")
-		ui.Text(c, historyRelDate(cm.Date)).FontSize(10.5).TextColor(p.faint).SingleLine().Width(72).Shrink(0)
+		ui.Text(c, historyview.RelDate(cm.Date)).FontSize(10.5).TextColor(p.faint).SingleLine().Width(72).Shrink(0)
 	})
 }
 

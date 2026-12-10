@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 )
 
 // openAllFilesAtCommit opens the fixture repository on the History page,
@@ -122,7 +123,7 @@ func TestHistoryAllFilesContentTooLargeNeverReads(t *testing.T) {
 		t.Fatalf("cat-file invocations = %d, want 0: a file past the limit must never read its blob", got)
 	}
 	st := &h.app.historyView.filesView
-	if st.contentKind != historyContentTooLarge {
+	if st.contentKind != historyview.ContentTooLarge {
 		t.Fatalf("content kind = %v, want too large", st.contentKind)
 	}
 }

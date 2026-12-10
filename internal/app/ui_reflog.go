@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -120,7 +121,7 @@ func (a *app) startReflogRead(st *reflogUIState, skip int) {
 		}
 		for _, e := range entries {
 			cur.entries = append(cur.entries, e)
-			cur.dates = append(cur.dates, historyRelDate(e.Time))
+			cur.dates = append(cur.dates, historyview.RelDate(e.Time))
 			cur.labels = append(cur.labels, reflogEntryRowLabel(e))
 		}
 		cur.more = hasMore

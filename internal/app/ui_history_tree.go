@@ -2,83 +2,13 @@ package app
 
 import (
 	"fmt"
-	"path"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
-	"github.com/zhdsmy/branchline/internal/sliceid"
+	"github.com/zhdsmy/branchline/internal/historyview"
 )
-
-// historyTreeCache derives the rows of one changed-file tree from its file
-// list and the collapse state, exactly as changesview.ListCache does for Local
-// Changes: the derivation is valid only for the exact files slice it was
-// built from, which the loads replace wholesale rather than mutate, so
-// sharing a backing array and length proves the contents unchanged. The
-// collapse set enters by revision: comparing the map every frame would cost
-// what the tree saves. The indexes below are built once with the rows and
-// answer the per-frame selection and click lookups without scanning the
-// list.
-type historyTreeCache struct {
-	valid       bool
-	listID      string
-	files       []git.FileChange
-	collapseRev uint64
-
-	rows        []changesview.TreeRow
-	rowByFile   map[string]int
-	rowByFolder map[string]int
-	flatByPath  map[string]int
-}
-
-// lookup returns the derivation for the list's files at collapseRev,
-// building it when the identity, the slice or the revision moved on since
-// the last build. Choosing another commit, swapping a comparison's
-// direction, collapsing a folder and retrying a failed read each recompute
-// the rows once; the frames in between reuse them without allocating.
-func (c *historyTreeCache) lookup(listID string, files []git.FileChange, collapseRev uint64, collapsed map[string]bool) *historyTreeCache {
-	if c.valid && c.listID == listID && sliceid.Same(c.files, files) && c.collapseRev == collapseRev {
-		return c
-	}
-	c.valid = true
-	c.listID = listID
-	c.files = files
-	c.collapseRev = collapseRev
-	c.rows = changesview.BuildTree(files, collapsed, false)
-	c.rowByFile = make(map[string]int, len(files))
-	c.rowByFolder = make(map[string]int)
-	for i, r := range c.rows {
-		if r.Folder {
-			c.rowByFolder[r.FullPath] = i
-		} else {
-			c.rowByFile[r.File.Path] = i
-		}
-	}
-	c.flatByPath = make(map[string]int, len(files))
-	for i, f := range files {
-		c.flatByPath[f.Path] = i
-	}
-	return c
-}
-
-// rowOfFile is the row the selection rests on while file is the chosen one:
-// its own row when it shows, the nearest collapsed ancestor folder when it
-// is hidden inside one, or -1 when it is nowhere. The first ancestor found
-// walking the path upward is the nearest one visible: an expanded ancestor
-// would show everything above it, so no folder closer to the file can sit
-// in the rows.
-func (c *historyTreeCache) rowOfFile(filePath string) int {
-	if row, ok := c.rowByFile[filePath]; ok {
-		return row
-	}
-	for dir := path.Dir(filePath); dir != "." && dir != "/"; dir = path.Dir(dir) {
-		if row, ok := c.rowByFolder[dir]; ok {
-			return row
-		}
-	}
-	return -1
-}
 
 // historyTreeRowKey is the stable identity of one tree row: the folder's
 // merged path or the file's path, distinguished by kind so a file never
@@ -100,7 +30,7 @@ type historyTreeRowKey struct {
 type historyTreeView struct {
 	// treeRows is the cached derivation of the tree rows, valid for one
 	// list's files and one collapse revision.
-	treeRows historyTreeCache
+	treeRows historyview.TreeCache
 	// treeRowSel is the selected row of the tree, a row index rather than
 	// the file index the flat list's selection is.
 	treeRowSel int
@@ -218,7 +148,7 @@ func (a *app) historyFileTree(c *ui.Context, p palette) {
 // a click does.
 func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView, listID string, files []git.FileChange, fileSel *int, fileList *ui.ListState, menu func(m *ui.Menu, f git.FileChange), loadDiff func(f git.FileChange), resolve fileOpenResolver) {
 	hv := &a.historyView
-	cache := tv.treeRows.lookup(listID, files, hv.treeCollapseRev, hv.treeCollapsed)
+	cache := tv.treeRows.Lookup(listID, files, hv.treeCollapseRev, hv.treeCollapsed)
 	if tv.treeListID != listID {
 		tv.treeListID = listID
 		tv.treeFocus = ""
@@ -226,21 +156,21 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 
 	desired := -1
 	if tv.treeFocus != "" {
-		if row, ok := cache.rowByFolder[tv.treeFocus]; ok {
+		if row, ok := cache.RowByFolder[tv.treeFocus]; ok {
 			desired = row
 		} else {
 			tv.treeFocus = ""
 		}
 	}
 	if desired < 0 && *fileSel >= 0 && *fileSel < len(files) {
-		desired = cache.rowOfFile(files[*fileSel].Path)
+		desired = cache.RowOfFile(files[*fileSel].Path)
 	}
 	fileList.Key = func(row int) any {
-		r := cache.rows[row]
+		r := cache.Rows[row]
 		return historyTreeRowKey{folder: r.Folder, path: rowKeyPath(r)}
 	}
 	fileList.Label = func(row int) string {
-		r := cache.rows[row]
+		r := cache.Rows[row]
 		if r.Folder {
 			return historyTreeFolderLabel(r)
 		}
@@ -265,20 +195,20 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 	ui.Themed(c.Key("files-theme"), &listTheme).
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
-			list := ui.List(c.Key("files-scroll"), fileList, len(cache.rows)).
+			list := ui.List(c.Key("files-scroll"), fileList, len(cache.Rows)).
 				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
-					a.historyTreeRow(r.Context, r.Hovered(), p, tv, cache.rows[r.Index], r.Selected(), menu)
+					a.historyTreeRow(r.Context, r.Hovered(), p, tv, cache.Rows[r.Index], r.Selected(), menu)
 				})
-			if list.Changed() && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
+			if list.Changed() && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.Rows) {
 				a.historyTreeRowChosen(tv, cache, tv.treeRowSel, fileSel, loadDiff)
 			}
 			// Right expands a collapsed folder row and Left collapses an open
 			// one, on the row the selection rests on. A file row answers
 			// neither: the keys move rows in an outline, but the tree rows
 			// here carry no nesting of their own under a file.
-			if tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
-				if row := cache.rows[tv.treeRowSel]; row.Folder {
+			if tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.Rows) {
+				if row := cache.Rows[tv.treeRowSel]; row.Folder {
 					collapsed := hv.treeCollapsed[row.FullPath]
 					if collapsed {
 						if fileList.Shortcut(c, 0, ui.KeyRight) {
@@ -294,8 +224,8 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 			// Look menu entry does. Focus rests on the list for file rows or
 			// on a folder button inside it, so the list stays in the focus
 			// chain and its non-yielding shortcut always receives Space.
-			if resolve != nil && fileList.Shortcut(c, 0, ui.KeySpace) && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.rows) {
-				if row := cache.rows[tv.treeRowSel]; row.Folder {
+			if resolve != nil && fileList.Shortcut(c, 0, ui.KeySpace) && tv.treeRowSel >= 0 && tv.treeRowSel < len(cache.Rows) {
+				if row := cache.Rows[tv.treeRowSel]; row.Folder {
 					a.activateHistoryTreeFolder(tv, row)
 				} else {
 					a.quickLookFileRow(resolve(a, row.File))
@@ -326,14 +256,14 @@ func historyTreeFolderLabel(r changesview.TreeRow) string {
 // historyTreeRowChosen applies a selection the list reports: a file row
 // becomes the chosen file and its diff loads; a folder row moves only the
 // focus, the diff of the file chosen before keeps showing.
-func (a *app) historyTreeRowChosen(tv *historyTreeView, cache *historyTreeCache, row int, fileSel *int, loadDiff func(f git.FileChange)) {
-	r := cache.rows[row]
+func (a *app) historyTreeRowChosen(tv *historyTreeView, cache *historyview.TreeCache, row int, fileSel *int, loadDiff func(f git.FileChange)) {
+	r := cache.Rows[row]
 	if r.Folder {
 		tv.treeFocus = r.FullPath
 		return
 	}
 	tv.treeFocus = ""
-	if flat, ok := cache.flatByPath[r.File.Path]; ok {
+	if flat, ok := cache.FlatByPath[r.File.Path]; ok {
 		*fileSel = flat
 	}
 	loadDiff(r.File)

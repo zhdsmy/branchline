@@ -272,7 +272,7 @@ func TestHistoryStashRowsAppearAfterPaging(t *testing.T) {
 	// The display rows hold one row more than the commits — the stash —
 	// even though the virtual list has not mounted it yet: mounting it is
 	// what scrolling to the end of the list does next.
-	if got := h.app.historyView.rowsCache.result.count(); got != 601 {
+	if got := h.app.historyView.rowsCache.Result.Count(); got != 601 {
 		t.Fatalf("display rows after paging = %d, want 601 (600 commits plus the stash row)", got)
 	}
 	for step := 0; step < 200; step++ {
