@@ -7,6 +7,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/diffview"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -77,7 +78,7 @@ func (a *app) openLineHistory(start, end int) {
 	if !st.open {
 		return
 	}
-	at, _ := resolveBlameRevision(st.blameRev, a.session.Snapshot().Status.Head)
+	at, _ := historyview.ResolveBlameRevision(st.blameRev, a.session.Snapshot().Status.Head)
 	lines := &st.lines
 	same := lines.active && lines.rev == at && lines.start == start && lines.end == end
 	if !same {

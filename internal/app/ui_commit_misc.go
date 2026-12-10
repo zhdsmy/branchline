@@ -1,11 +1,10 @@
 package app
 
 import (
-	"strings"
-
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/ops"
 )
 
@@ -49,18 +48,6 @@ func (st *commitMiscUIState) clearCheckoutDraft() {
 	st.checkoutTarget = git.Commit{}
 }
 
-// commitInfo is the multi-line text Copy Commit Info puts on the clipboard:
-// the full hash, the author with their email, the author time formatted to
-// the minute — an empty line for a commit without one — and, separated by a
-// blank line, the subject.
-func commitInfo(cm git.Commit) string {
-	when := ""
-	if !cm.Date.IsZero() {
-		when = cm.Date.Format("2006-01-02 15:04")
-	}
-	return strings.Join([]string{cm.Hash, cm.Author + " <" + cm.AuthorEmail + ">", when, "", cm.Subject}, "\n")
-}
-
 // copyCommitMenuItems adds the copy items at the tail of the commit context
 // menu, behind a separator. They never disable: copying reads the commit the
 // menu was opened on, nothing of the repository's moving state.
@@ -82,7 +69,7 @@ func (a *app) copyCommitMenuItems(m *ui.Menu, cm git.Commit) {
 		st.hasPendingClipboard = true
 	}
 	if m.Item("Copy Commit Info").Chosen() {
-		st.pendingClipboard = commitInfo(cm)
+		st.pendingClipboard = historyview.CommitInfo(cm)
 		st.hasPendingClipboard = true
 	}
 }

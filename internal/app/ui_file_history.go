@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -297,59 +296,6 @@ type fileBlameBatch struct {
 	hunks   []git.BlameHunk
 }
 
-// splitBlameLines cuts the whole content of a file into lines exactly as the
-// lines of a blame read them: split at line feeds, the carriage return of a
-// CRLF line staying part of the line's text, and nothing after a trailing
-// line feed counting as a line. An empty file has no lines.
-func splitBlameLines(content []byte) []git.BlameLine {
-	if len(content) == 0 {
-		return []git.BlameLine{}
-	}
-	parts := strings.Split(string(content), "\n")
-	if parts[len(parts)-1] == "" {
-		parts = parts[:len(parts)-1]
-	}
-	lines := make([]git.BlameLine, len(parts))
-	for i, text := range parts {
-		lines[i] = git.BlameLine{Number: i + 1, Text: text}
-	}
-	return lines
-}
-
-// startFileBlameLoad begins the asynchronous read of the line-by-line blame
-// of the inspected file at st.blameRev. The one read first loads the file's
-// content at the revision and emits it whole, so the view shows the lines at
-// once; then the blame runs incrementally and its hunks fill the commit
-// cells in batches of at most one per fileBlameBatchWindow. An empty file
-// needs no blame: git blame of it annotates nothing, so the read ends after
-// the content without running the blame command.
-//
-// A revisionless blame — the Local Changes entries pass "HEAD" — pins itself
-// to the snapshot's HEAD commit here on the UI thread before the read
-// starts: the file's blame at one commit never changes, so the read runs at
-// the exact commit and its finished result caches under it, and a HEAD that
-// moved on since never poisons a later lookup. The badge keeps showing the
-// original "HEAD" either way. Only a snapshot without commits leaves the
-// revision unresolved: the read then runs at the literal HEAD and its result
-// is never cached.
-//
-// A cached finished blame of the same file at the same commit needs no read
-// at all: the inspector fills from the cache at once, with no progress row
-// and no git invocation.
-// resolveBlameRevision pins a revisionless or HEAD blame to head (the
-// snapshot's HEAD commit hash) when one exists. An empty head leaves the
-// revision as the literal HEAD and marks it uncacheable so it never caches
-// under a moving symbolic target.
-func resolveBlameRevision(rev, head string) (at string, cacheable bool) {
-	if rev == "" || rev == "HEAD" {
-		if head != "" {
-			return head, true
-		}
-		return "HEAD", false
-	}
-	return rev, true
-}
-
 func (a *app) startFileBlameLoad() {
 	st := a.fileInspectorUI()
 	if !st.open || !a.session.HasRepo() {
@@ -359,7 +305,7 @@ func (a *app) startFileBlameLoad() {
 
 	// Resolve the revision on the UI thread, where the snapshot is stable:
 	// the background worker never re-reads it.
-	at, cacheable := resolveBlameRevision(rev, a.session.Snapshot().Status.Head)
+	at, cacheable := historyview.ResolveBlameRevision(rev, a.session.Snapshot().Status.Head)
 
 	// A fresh read (or cached reload) replaces the file's lines: the choice
 	// of lines belongs to the content it was made in, so it does not survive
@@ -367,7 +313,7 @@ func (a *app) startFileBlameLoad() {
 	st.blameSelection.Clear()
 
 	if cacheable {
-		if lines, ok := a.fileBlameCache().get(at, path, a.session.Generation()); ok {
+		if lines, ok := a.fileBlameCache().Get(at, path, a.session.Generation()); ok {
 			st.blameLines = lines
 			st.blameCovered = len(lines)
 			st.blameLoading = false
@@ -387,7 +333,7 @@ func (a *app) startFileBlameLoad() {
 			if err != nil {
 				return struct{}{}, err
 			}
-			lines := splitBlameLines(content)
+			lines := historyview.SplitBlameLines(content)
 			emit(fileBlameBatch{content: lines})
 			if len(lines) == 0 {
 				return struct{}{}, nil
@@ -464,9 +410,9 @@ func (a *app) startFileBlameLoad() {
 			// Only a finished read — no error, every line covered — is worth
 			// caching, and only at a resolved commit: a read that still ran at
 			// the literal HEAD would cache its result under a moving target.
-			// fileBlameCache clones the slice on put and get.
+			// historyview.BlameCache clones the slice on put and get.
 			if cacheable {
-				a.fileBlameCache().put(at, path, st.blameLines, a.session.Generation())
+				a.fileBlameCache().Put(at, path, st.blameLines, a.session.Generation())
 			}
 		})
 	if !started {

@@ -1,6 +1,10 @@
 package historyview
 
-import "github.com/zhdsmy/branchline/internal/git"
+import (
+	"strings"
+
+	"github.com/zhdsmy/branchline/internal/git"
+)
 
 // DetailResult is the background-worker payload of one commit-detail
 // read: the full commit metadata and the files it changes.
@@ -29,4 +33,16 @@ func DetailFileIndex(files []git.FileChange, f git.FileChange) int {
 		}
 	}
 	return -1
+}
+
+// CommitInfo is the multi-line text Copy Commit Info puts on the clipboard:
+// the full hash, the author with their email, the author time formatted to
+// the minute — an empty line for a commit without one — and, separated by a
+// blank line, the subject.
+func CommitInfo(cm git.Commit) string {
+	when := ""
+	if !cm.Date.IsZero() {
+		when = cm.Date.Format("2006-01-02 15:04")
+	}
+	return strings.Join([]string{cm.Hash, cm.Author + " <" + cm.AuthorEmail + ">", when, "", cm.Subject}, "\n")
 }

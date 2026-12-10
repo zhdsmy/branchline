@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/historyview"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -20,13 +21,13 @@ import (
 // restoring the originals with the test's cleanup.
 func installBlameCacheCaps(t *testing.T, maxFiles, maxLines int) {
 	t.Helper()
-	prevFiles, prevLines := fileBlameCacheMaxFiles, fileBlameCacheMaxLines
+	prevFiles, prevLines := historyview.BlameCacheMaxFiles, historyview.BlameCacheMaxLines
 	t.Cleanup(func() {
-		fileBlameCacheMaxFiles = prevFiles
-		fileBlameCacheMaxLines = prevLines
+		historyview.BlameCacheMaxFiles = prevFiles
+		historyview.BlameCacheMaxLines = prevLines
 	})
-	fileBlameCacheMaxFiles = maxFiles
-	fileBlameCacheMaxLines = maxLines
+	historyview.BlameCacheMaxFiles = maxFiles
+	historyview.BlameCacheMaxLines = maxLines
 }
 
 // closeInspector closes the file inspector through its Close button and
@@ -552,7 +553,7 @@ func TestFileBlameCacheIsolatesStoredSlices(t *testing.T) {
 }
 
 // Total line cap evicts least-recently-used entries when multiple files
-// together exceed fileBlameCacheMaxLines even though the file cap still has
+// together exceed historyview.BlameCacheMaxLines even though the file cap still has
 // room.
 func TestFileBlameCacheLineCapEvictsLRU(t *testing.T) {
 	installBlameCacheCaps(t, 16, 6)
@@ -611,15 +612,15 @@ func TestFileBlameCacheLineCapEvictsLRU(t *testing.T) {
 // an empty snapshot HEAD leaves the blame revision as literal HEAD and marks
 // it uncacheable.
 func TestFileBlameCacheEmptyFileAndUnresolvedHead(t *testing.T) {
-	if at, ok := resolveBlameRevision("", ""); at != "HEAD" || ok {
-		t.Fatalf("resolveBlameRevision(\"\", \"\") = (%q, %v), want (\"HEAD\", false)", at, ok)
+	if at, ok := historyview.ResolveBlameRevision("", ""); at != "HEAD" || ok {
+		t.Fatalf("historyview.ResolveBlameRevision(\"\", \"\") = (%q, %v), want (\"HEAD\", false)", at, ok)
 	}
-	if at, ok := resolveBlameRevision("HEAD", ""); at != "HEAD" || ok {
-		t.Fatalf("resolveBlameRevision(\"HEAD\", \"\") = (%q, %v), want (\"HEAD\", false)", at, ok)
+	if at, ok := historyview.ResolveBlameRevision("HEAD", ""); at != "HEAD" || ok {
+		t.Fatalf("historyview.ResolveBlameRevision(\"HEAD\", \"\") = (%q, %v), want (\"HEAD\", false)", at, ok)
 	}
 	const fakeHead = "0123456789abcdef0123456789abcdef01234567"
-	if at, ok := resolveBlameRevision("HEAD", fakeHead); at != fakeHead || !ok {
-		t.Fatalf("resolveBlameRevision(\"HEAD\", head) = (%q, %v), want (%q, true)", at, ok, fakeHead)
+	if at, ok := historyview.ResolveBlameRevision("HEAD", fakeHead); at != fakeHead || !ok {
+		t.Fatalf("historyview.ResolveBlameRevision(\"HEAD\", head) = (%q, %v), want (%q, true)", at, ok, fakeHead)
 	}
 
 	repo := newGitRepo(t, "fbc-empty")
