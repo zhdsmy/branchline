@@ -46,27 +46,6 @@ func addSecondBareRemote(t *testing.T, repo *gitRepoFixture, remoteName string) 
 	return bareDir
 }
 
-// splitBranchUpstream resolves an upstream name against configured remotes,
-// preferring the longest remote prefix when one remote name is a prefix of
-// another.
-func TestBranchMenuPushSplitUpstreamLongestRemotePrefix(t *testing.T) {
-	remotes := []string{"origin", "origin/mirror", "upstream"}
-	rem, br, ok := splitBranchUpstream("origin/mirror/feature/x", remotes)
-	if !ok || rem != "origin/mirror" || br != "feature/x" {
-		t.Fatalf("split(origin/mirror/feature/x) = (%q, %q, %v), want (origin/mirror, feature/x, true)", rem, br, ok)
-	}
-	rem, br, ok = splitBranchUpstream("origin/main", remotes)
-	if !ok || rem != "origin" || br != "main" {
-		t.Fatalf("split(origin/main) = (%q, %q, %v), want (origin, main, true)", rem, br, ok)
-	}
-	if _, _, ok := splitBranchUpstream("origin/", remotes); ok {
-		t.Fatal("split(origin/) unexpectedly succeeded with empty branch name")
-	}
-	if _, _, ok := splitBranchUpstream("other/main", remotes); ok {
-		t.Fatal("split(other/main) unexpectedly matched unknown remote")
-	}
-}
-
 // The local branch context menu adapts Pull and Push to entries to currentness,
 // upstream state, remote count, in-progress operations, and busy writes.
 func TestBranchMenuPullAndPushMenuVisibilityAndDisabledStates(t *testing.T) {

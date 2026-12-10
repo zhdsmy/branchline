@@ -2,7 +2,6 @@ package app
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,12 +10,9 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
-
-// errPatchExportSuperseded marks a local write skipped because a newer export
-// targeting the same path superseded it before rename.
-var errPatchExportSuperseded = errors.New("patch export superseded")
 
 // patchExportUIState coordinates concurrent local writes of Save as Patch:
 // latest tracks the newest export sequence per cleaned destination path so a
@@ -156,7 +152,7 @@ func (a *app) copyPatchReader(read func(*git.Repo) (string, error)) {
 			a.toast = "Cannot copy patch: " + strings.TrimSpace(git.RedactText(err.Error()))
 			return
 		}
-		if len(patch) > patchFileSizeLimit {
+		if len(patch) > ops.PatchFileSizeLimit {
 			a.toast = "Cannot copy patch: it is larger than 16 MiB"
 			return
 		}
@@ -206,14 +202,14 @@ func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error
 			st.ioMu.Lock()
 			var writeErr error
 			if !st.isLatest(key, seq) {
-				writeErr = errPatchExportSuperseded
+				writeErr = ops.ErrPatchExportSuperseded
 			} else {
-				writeErr = writePatchFile(path, patch, func() bool {
+				writeErr = ops.WritePatchFile(path, patch, func() bool {
 					return st.isLatest(key, seq)
 				})
 			}
 			st.ioMu.Unlock()
-			if errors.Is(writeErr, errPatchExportSuperseded) {
+			if errors.Is(writeErr, ops.ErrPatchExportSuperseded) {
 				return
 			}
 			post(func() {
@@ -225,51 +221,4 @@ func (a *app) exportPatchReader(path string, read func(*git.Repo) (string, error
 			})
 		})
 	})
-}
-
-// writePatchFile writes patch to path atomically: the content goes to a
-// temporary file in the same directory first and is renamed over the target
-// only once it is complete, so a write failing halfway never leaves half a
-// patch behind and the target keeps its previous content until the rename.
-// Replacing an existing regular file keeps its permission bits instead of
-// widening them; a new file is created with mode 0644. Any failure or
-// superseding export removes the temporary file.
-func writePatchFile(path, patch string, stillCurrent func() bool) error {
-	dir := filepath.Dir(path)
-	perm := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-		perm = info.Mode().Perm()
-	}
-	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	// On any failure after this the temporary file is removed; a successful
-	// rename moves it to the target, where nothing removes it.
-	complete := false
-	defer func() {
-		if !complete {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if _, err := tmp.WriteString(patch); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if stillCurrent != nil && !stillCurrent() {
-		return errPatchExportSuperseded
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	complete = true
-	return nil
 }

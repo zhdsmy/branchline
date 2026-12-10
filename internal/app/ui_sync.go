@@ -1,7 +1,6 @@
 package app
 
 import (
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -359,7 +358,7 @@ func (a *app) syncRepo() (*git.Repo, uint64) {
 	if repo == nil || st.ask == nil {
 		return nil, a.session.Generation()
 	}
-	return repoWithAskPass(repo, st.ask, a.tokenCredentials()), a.session.Generation()
+	return ops.RepoWithAskPass(repo, st.ask, a.tokenCredentials()), a.session.Generation()
 }
 
 // silentSyncRepo returns a repository copy whose executor uses the
@@ -373,7 +372,7 @@ func (a *app) silentSyncRepo() (*git.Repo, uint64) {
 	if repo == nil || st.silentAsk == nil {
 		return nil, a.session.Generation()
 	}
-	return repoWithAskPass(repo, st.silentAsk, a.tokenCredentials()), a.session.Generation()
+	return ops.RepoWithAskPass(repo, st.silentAsk, a.tokenCredentials()), a.session.Generation()
 }
 
 // dropIfStale reports whether the completion arriving from a sync operation
@@ -464,98 +463,6 @@ func (a *app) syncPull() {
 	}
 }
 
-// pushTarget is the branch and remote a Push click sends. The worker resolves
-// it from live refs so the decision never depends on a stale snapshot. Every
-// target names its remote, its local branch and the branch it lands on, so
-// the push the user configured through push.default, remote.pushDefault or
-// branch.<name>.pushRemote can never redirect it.
-type pushTarget struct {
-	branch      string
-	remote      string
-	dest        string
-	setUpstream bool
-}
-
-// defaultRemoteOf is the repository's primary remote: origin when there is
-// one, otherwise the first remote.
-func defaultRemoteOf(refs git.Refs) string {
-	for _, r := range refs.Remotes {
-		if r == "origin" {
-			return r
-		}
-	}
-	if len(refs.Remotes) > 0 {
-		return refs.Remotes[0]
-	}
-	return ""
-}
-
-// Push pre-flight validation messages. The unborn-branch text is checked
-// first, so an empty repository or a not yet committed --orphan branch is
-// never misread as a detached HEAD.
-const (
-	errMsgPushDetached = "HEAD is detached: check out a branch to push it."
-	errMsgPushUnborn   = "Current branch has no commits yet: make a commit before pushing."
-	errMsgPushNoRemote = "The repository has no remote to push to."
-	errMsgPushNoBranch = "HEAD does not point to a local branch."
-)
-
-// snapshotHeadKind classifies the HEAD state from a loaded snapshot without
-// running git: the refs half decides a born branch, and the status half — read
-// in the same snapshot — separates an unborn branch (no head yet, but a branch
-// name) from a detached HEAD (a head but no branch). The second return value
-// is false for every inconsistent combination, so the caller falls through to
-// the worker's live probe instead of trusting a snapshot torn by a concurrent
-// checkout between its two reads.
-func snapshotHeadKind(refs git.Refs, status git.Status) (git.HEADKind, bool) {
-	if ops.CurrentBranchOf(refs) != nil {
-		return git.HEADBranch, true
-	}
-	if status.Head == "" {
-		if status.Branch != "" && status.Branch != "(unknown)" {
-			return git.HEADUnborn, true
-		}
-		return 0, false
-	}
-	if status.Branch == "" {
-		return git.HEADDetached, true
-	}
-	return 0, false
-}
-
-// resolvePushTarget applies the push decision to refs and the HEAD state,
-// sharing the Push dialog's defaults: the source side is validated before the
-// destination side, so an unborn branch reports before a missing remote
-// exactly like a detached HEAD does. A branch with a live upstream pushes to
-// the upstream's remote and the branch it tracks there; a branch without one
-// publishes to the default remote under its own name with upstream tracking —
-// the upstream that cannot be split against the configured remotes, because
-// its remote was deleted since the tracking was set up, counts as none. An
-// unborn branch, a detached HEAD, or a remoteless repository is a pre-flight
-// validation error. The resolved target always names its remote and branches
-// explicitly: the push never falls back to a bare git push, so neither
-// push.default nor the pushRemote configuration can redirect or widen it.
-func resolvePushTarget(refs git.Refs, headKind git.HEADKind) (pushTarget, error) {
-	switch headKind {
-	case git.HEADUnborn:
-		return pushTarget{}, errors.New(errMsgPushUnborn)
-	case git.HEADDetached:
-		return pushTarget{}, errors.New(errMsgPushDetached)
-	}
-	b := ops.CurrentBranchOf(refs)
-	if b == nil {
-		return pushTarget{}, errors.New(errMsgPushNoBranch)
-	}
-	if upRemote, upBranch, ok := liveUpstreamOf(*b, refs.Remotes); ok {
-		return pushTarget{branch: b.Name, remote: upRemote, dest: upBranch}, nil
-	}
-	remote := defaultRemoteOf(refs)
-	if remote == "" {
-		return pushTarget{}, errors.New(errMsgPushNoRemote)
-	}
-	return pushTarget{branch: b.Name, remote: remote, dest: b.Name, setUpstream: true}, nil
-}
-
 func (a *app) syncPush() {
 	if a.session.Busy() {
 		return
@@ -581,8 +488,8 @@ func (a *app) syncPush() {
 	// last snapshot still publishes correctly and never to the wrong upstream.
 	if a.session.Loaded() && a.session.LoadErr() == nil {
 		snap := a.session.Snapshot()
-		if headKind, ok := snapshotHeadKind(snap.Refs, snap.Status); ok {
-			if _, err := resolvePushTarget(snap.Refs, headKind); err != nil {
+		if headKind, ok := ops.SnapshotHeadKind(snap.Refs, snap.Status); ok {
+			if _, err := ops.ResolvePushTarget(snap.Refs, headKind); err != nil {
 				st.syncErr = err.Error()
 				return
 			}
@@ -618,14 +525,14 @@ func (a *app) syncPush() {
 				}
 			}
 		}
-		target, err := resolvePushTarget(refs, headKind)
+		target, err := ops.ResolvePushTarget(refs, headKind)
 		if err != nil {
 			return err
 		}
 		// Every resolved target carries an explicit remote, source branch and
 		// destination branch, so the push never delegates its choice of refs
 		// to the user's push.default or pushRemote configuration.
-		note, err := repo.PushNote(target.remote, target.branch, target.dest, target.setUpstream, false, false)
+		note, err := repo.PushNote(target.Remote, target.Branch, target.Dest, target.SetUpstream, false, false)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {

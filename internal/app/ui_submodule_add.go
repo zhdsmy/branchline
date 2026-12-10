@@ -19,7 +19,6 @@ package app
 // path of a URL is one of the server, and the server's git runs the clone.
 
 import (
-	"path"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -80,34 +79,6 @@ func (a *app) menuAddSubmoduleEnabled() bool {
 	return a.session.HasRepo() && !a.session.Busy()
 }
 
-// submoduleAddProblem says why the dialog's draft cannot be added, empty
-// when it can. The validation runs on the UI thread without a git command:
-// the URL needs something in it, and the folder — resolved against the URL
-// as the add resolves it — must stay inside the repository: not empty, not
-// the repository root itself, without a .. segment, and not starting with a
-// .git segment. Whether the folder exists or is already staged is git's
-// call, reported by the write.
-func submoduleAddProblem(url, folder string) string {
-	url = strings.TrimSpace(url)
-	if url == "" {
-		return "Enter a repository URL."
-	}
-	resolved := git.SubmoduleFolder(url, folder)
-	for _, seg := range strings.Split(resolved, "/") {
-		if seg == ".." {
-			return "The folder must not contain '..'."
-		}
-	}
-	clean := path.Clean(resolved)
-	switch {
-	case resolved == "" || clean == "" || clean == ".":
-		return "The folder must be a path inside the repository."
-	case clean == ".git" || strings.HasPrefix(clean, ".git/"):
-		return "The folder must not start with '.git'."
-	}
-	return ""
-}
-
 // submoduleAddCanSubmit reports whether the dialog's Add button is enabled:
 // a valid draft and no repository write running.
 func (a *app) submoduleAddCanSubmit() bool {
@@ -115,7 +86,7 @@ func (a *app) submoduleAddCanSubmit() bool {
 	if st.submitting || a.session.Busy() {
 		return false
 	}
-	return submoduleAddProblem(st.url, st.folder) == ""
+	return ops.SubmoduleAddProblem(st.url, st.folder) == ""
 }
 
 // submoduleAddFolderPlaceholder is what the empty Folder input shows: the
@@ -176,7 +147,7 @@ func (a *app) submoduleAddDialog(c *ui.Context) {
 			}
 		})
 		ui.Text(c, "Relative to the repository root. Leave empty to use the repository name.").FontSize(12).TextColor(p.faint).MaxWidth(424)
-		if problem := submoduleAddProblem(st.url, st.folder); problem != "" {
+		if problem := ops.SubmoduleAddProblem(st.url, st.folder); problem != "" {
 			ui.Text(c, problem).FontSize(12).TextColor(p.danger).MaxWidth(424)
 		}
 		ui.Checkbox(c.Key("submodule-add-recursive"), &st.recursive, "Also check out its submodules").Disabled(st.submitting)
@@ -216,7 +187,7 @@ func (a *app) submitSubmoduleAdd() {
 	url := strings.TrimSpace(st.url)
 	folder := strings.TrimSpace(st.folder)
 	recursive := st.recursive
-	if problem := submoduleAddProblem(url, folder); problem != "" {
+	if problem := ops.SubmoduleAddProblem(url, folder); problem != "" {
 		st.errText = problem
 		return
 	}

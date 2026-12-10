@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -276,13 +277,13 @@ func (a *app) runNewRepo(st *newRepoUIState) {
 func initNewInto(onServer bool, parentInput string, remote store.Repo, name, branch string, prefs store.Settings, ask *git.AskPass, creds []git.Credential) (string, error) {
 	var ex git.Executor
 	if onServer {
-		ex = repoWithAskPass(git.New(remote.ExecutorFor(prefs)), ask, nil).Exec
+		ex = ops.RepoWithAskPass(git.New(remote.ExecutorFor(prefs)), ask, nil).Exec
 	} else {
-		parent := expandCloneHome(parentInput)
+		parent := ops.ExpandCloneHome(parentInput)
 		if !filepath.IsAbs(parent) {
 			return "", fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
 		}
-		ex = repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)), ask, creds).Exec
+		ex = ops.RepoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)), ask, creds).Exec
 	}
 	return git.InitNew(ex, name, branch)
 }

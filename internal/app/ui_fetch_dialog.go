@@ -33,11 +33,11 @@ const errMsgFetchNoRemote = "The repository has no remote to fetch from."
 // default remote — origin when there is one, otherwise the first remote.
 func fetchDialogRemoteDefault(cur *git.Branch, remotes []string) string {
 	if cur != nil && cur.Upstream != "" {
-		if remote, _, ok := splitBranchUpstream(cur.Upstream, remotes); ok {
+		if remote, _, ok := ops.SplitBranchUpstream(cur.Upstream, remotes); ok {
 			return remote
 		}
 	}
-	return defaultRemoteOf(git.Refs{Remotes: remotes})
+	return ops.DefaultRemoteOf(git.Refs{Remotes: remotes})
 }
 
 // openFetchDialog opens the toolbar Fetch dialog. A busy session or a

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // chooseCopyAsPatch right-clicks the commit row and chooses Copy as Patch,
@@ -271,11 +273,11 @@ func TestPatchCopyOverLimitWritesNothing(t *testing.T) {
 	h := newTestApp(t)
 	openHistoryPage(t, h, repo.StoreRepo())
 
-	prev := patchFileSizeLimit
-	patchFileSizeLimit = 128
-	t.Cleanup(func() { patchFileSizeLimit = prev })
-	if got := len(gitShowEmail(t, repo.Path(), c1)); got <= int(patchFileSizeLimit) {
-		t.Fatalf("fixture: patch of %d bytes does not exceed the %d-byte test limit; the test proves nothing", got, patchFileSizeLimit)
+	prev := ops.PatchFileSizeLimit
+	ops.PatchFileSizeLimit = 128
+	t.Cleanup(func() { ops.PatchFileSizeLimit = prev })
+	if got := len(gitShowEmail(t, repo.Path(), c1)); got <= int(ops.PatchFileSizeLimit) {
+		t.Fatalf("fixture: patch of %d bytes does not exceed the %d-byte test limit; the test proves nothing", got, ops.PatchFileSizeLimit)
 	}
 
 	h.ui.SetClipboard("keep me")

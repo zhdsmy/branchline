@@ -3,6 +3,7 @@ package ops
 import (
 	"fmt"
 	"path"
+	"strings"
 
 	"github.com/zhdsmy/branchline/internal/git"
 )
@@ -160,4 +161,59 @@ func DeinitSubmoduleGuarded(repo *git.Repo, subPath string, shown git.SubmoduleS
 		return fmt.Errorf("cannot deinit submodule %s: its state changed after the dialog was confirmed, so nothing ran; review the submodule and open the menu again", subPath)
 	}
 	return repo.SubmoduleDeinit(subPath, force)
+}
+
+// SubmoduleAddProblem says why the dialog's draft cannot be added, empty
+// when it can. The validation runs on the UI thread without a git command:
+// the URL needs something in it, and the folder — resolved against the URL
+// as the add resolves it — must stay inside the repository: not empty, not
+// the repository root itself, without a .. segment, and not starting with a
+// .git segment. Whether the folder exists or is already staged is git's
+// call, reported by the write.
+func SubmoduleAddProblem(url, folder string) string {
+	url = strings.TrimSpace(url)
+	if url == "" {
+		return "Enter a repository URL."
+	}
+	resolved := git.SubmoduleFolder(url, folder)
+	for _, seg := range strings.Split(resolved, "/") {
+		if seg == ".." {
+			return "The folder must not contain '..'."
+		}
+	}
+	clean := path.Clean(resolved)
+	switch {
+	case resolved == "" || clean == "" || clean == ".":
+		return "The folder must be a path inside the repository."
+	case clean == ".git" || strings.HasPrefix(clean, ".git/"):
+		return "The folder must not start with '.git'."
+	}
+	return ""
+}
+
+// JoinSubmodulePath joins the repository's directory and the submodule's
+// path inside it. Both sides are slash paths — a server path is one always,
+// and the app runs where the local separator is the slash — so joining
+// never depends on where the repository is.
+func JoinSubmodulePath(base, rel string) string {
+	return path.Join(base, rel)
+}
+
+// ResolveSubmoduleTopLevel resolves the top level of the checked-out
+// submodule at subPath, through the executor the worktree resolution uses:
+// a copy rooted in the submodule's directory, so the answer is the real
+// path of the working tree on this machine or the server's.
+func ResolveSubmoduleTopLevel(repo *git.Repo, subPath string) (string, error) {
+	switch ex := repo.Exec.(type) {
+	case *git.LocalExecutor:
+		copy := *ex
+		copy.Dir = JoinSubmodulePath(ex.Dir, subPath)
+		return repo.WithExecutor(&copy).TopLevel()
+	case *git.SSHExecutor:
+		copy := *ex
+		copy.Dir = JoinSubmodulePath(ex.Dir, subPath)
+		return repo.WithExecutor(&copy).TopLevel()
+	default:
+		return "", fmt.Errorf("cannot resolve the submodule path for this connection")
+	}
 }

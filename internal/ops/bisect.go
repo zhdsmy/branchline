@@ -146,3 +146,29 @@ func EndBisectWithGuard(repo *git.Repo, captured BisectIdentity) error {
 	_, err = repo.Bisect("reset")
 	return err
 }
+
+// CaptureBisectIdentity snapshots the bisect the snapshot is showing.
+func CaptureBisectIdentity(p git.BisectProgress) BisectIdentity {
+	goodTerm, badTerm := BisectTermsOf(p)
+	return BisectIdentity{
+		Phase:    p.Phase,
+		Head:     p.FullHead,
+		Started:  p.Started,
+		GoodTerm: goodTerm,
+		BadTerm:  badTerm,
+	}
+}
+
+// BisectTermsOf reads the terms of the snapshot's bisect with the defaults
+// filled in, so a snapshot predating the terms fields still spells good and
+// bad.
+func BisectTermsOf(p git.BisectProgress) (goodTerm, badTerm string) {
+	goodTerm, badTerm = p.GoodTerm, p.BadTerm
+	if goodTerm == "" {
+		goodTerm = "good"
+	}
+	if badTerm == "" {
+		badTerm = "bad"
+	}
+	return goodTerm, badTerm
+}

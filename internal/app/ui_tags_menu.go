@@ -306,7 +306,7 @@ func (a *app) openTagRemoteDeleteDialog(name string) {
 	st := a.tagsMenuUI()
 	st.rdOpen = true
 	st.rdTag = name
-	st.rdRemote = defaultRemoteOf(refs)
+	st.rdRemote = ops.DefaultRemoteOf(refs)
 	a.startTagRemoteDeleteProbe(name, st.rdRemote)
 }
 

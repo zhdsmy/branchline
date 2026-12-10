@@ -44,18 +44,6 @@ func (st *bisectUIState) clearEnd() {
 	st.endTarget = ops.BisectIdentity{}
 }
 
-// captureBisectIdentity snapshots the bisect the snapshot is showing.
-func captureBisectIdentity(p git.BisectProgress) ops.BisectIdentity {
-	goodTerm, badTerm := bisectTermsOf(p)
-	return ops.BisectIdentity{
-		Phase:    p.Phase,
-		Head:     p.FullHead,
-		Started:  p.Started,
-		GoodTerm: goodTerm,
-		BadTerm:  badTerm,
-	}
-}
-
 // bisectTermTitle capitalizes a bisect term for a button or menu item: the
 // command line wants the word verbatim, the interface titles it.
 func bisectTermTitle(term string) string {
@@ -64,20 +52,6 @@ func bisectTermTitle(term string) string {
 	}
 	r, size := utf8.DecodeRuneInString(term)
 	return string(unicode.ToUpper(r)) + term[size:]
-}
-
-// bisectTermsOf reads the terms of the snapshot's bisect with the defaults
-// filled in, so a snapshot predating the terms fields still spells good and
-// bad.
-func bisectTermsOf(p git.BisectProgress) (goodTerm, badTerm string) {
-	goodTerm, badTerm = p.GoodTerm, p.BadTerm
-	if goodTerm == "" {
-		goodTerm = "good"
-	}
-	if badTerm == "" {
-		badTerm = "bad"
-	}
-	return goodTerm, badTerm
 }
 
 // bisectCountCopy composes the banner's left-to-test count: singular at one
@@ -123,7 +97,7 @@ func (a *app) commitBisectMenuItems(m *ui.Menu, cm git.Commit) {
 			}
 			return
 		}
-		goodTerm, badTerm := bisectTermsOf(snap.Bisect)
+		goodTerm, badTerm := ops.BisectTermsOf(snap.Bisect)
 		finished := snap.Bisect.Phase == git.BisectCompleted || snap.Bisect.Phase == git.BisectAmbiguous
 		disabled := a.session.Busy() || finished
 		if m.Item("Mark as " + bisectTermTitle(goodTerm)).Disabled(disabled).Chosen() {
@@ -164,7 +138,7 @@ func (a *app) markBisectCommit(cm git.Commit, term string) {
 	if a.session.Busy() {
 		return
 	}
-	goodTerm, badTerm := bisectTermsOf(a.session.Snapshot().Bisect)
+	goodTerm, badTerm := ops.BisectTermsOf(a.session.Snapshot().Bisect)
 	target := cm.Hash
 	a.session.Do("Marking bisect", func(repo *git.Repo) error {
 		return ops.MarkBisectCommitWithGuard(repo, term, target, goodTerm, badTerm)
@@ -197,7 +171,7 @@ func (a *app) commitBisectBanner(c *ui.Context, p palette) bool {
 func (a *app) bisectBanner(c *ui.Context, p palette) {
 	snap := a.session.Snapshot()
 	prog := snap.Bisect
-	goodTerm, badTerm := bisectTermsOf(prog)
+	goodTerm, badTerm := ops.BisectTermsOf(prog)
 	goodTitle := bisectTermTitle(goodTerm)
 	badTitle := bisectTermTitle(badTerm)
 	busy := a.session.Busy()
@@ -275,7 +249,7 @@ func bisectWaitingCopy(prog git.BisectProgress) string {
 	if prog.Started != "" {
 		intro = "Bisect started from " + prog.Started + "."
 	}
-	goodTerm, badTerm := bisectTermsOf(prog)
+	goodTerm, badTerm := ops.BisectTermsOf(prog)
 	switch {
 	case !prog.HasGood && !prog.HasBad:
 		return intro + " Mark a " + goodTerm + " and a " + badTerm + " commit to start testing."
@@ -294,7 +268,7 @@ func (a *app) markBisectHead(term string) {
 	if a.session.Busy() {
 		return
 	}
-	captured := captureBisectIdentity(a.session.Snapshot().Bisect)
+	captured := ops.CaptureBisectIdentity(a.session.Snapshot().Bisect)
 	a.session.Do("Marking bisect", func(repo *git.Repo) error {
 		return ops.MarkBisectHeadWithGuard(repo, term, captured)
 	})
@@ -322,7 +296,7 @@ func (a *app) askEndBisect() {
 	if a.session.Busy() {
 		return
 	}
-	captured := captureBisectIdentity(a.session.Snapshot().Bisect)
+	captured := ops.CaptureBisectIdentity(a.session.Snapshot().Bisect)
 	if captured.Phase == git.BisectWaiting || captured.Phase == git.BisectSearching {
 		st := bisectUI(a)
 		st.endOpen = true

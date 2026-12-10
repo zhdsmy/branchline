@@ -10,14 +10,6 @@ import (
 	"github.com/zhdsmy/branchline/internal/ops"
 )
 
-// The two points of a commit a changed file can be reset to: exactly the
-// state the commit left it in, or the state it had before the commit —
-// which undoes the commit's change to the file alone.
-const (
-	fileResetAt = iota
-	fileResetBefore
-)
-
 // fileResetUIState is the UI state of one app instance's file-reset
 // confirmation dialog. Every value the dialog or its write worker needs is
 // captured on the UI thread when the menu item is chosen: the revision to
@@ -88,10 +80,10 @@ func (a *app) historyFileResetMenuItems(m *ui.Menu, commit git.Commit, f git.Fil
 	disabled := a.session.Busy() || !a.session.HasRepo()
 	m.Separator()
 	if m.Item("Reset File to State at Commit…").ID("file-reset-at").Disabled(disabled).Chosen() {
-		a.openFileResetModal(fileResetAt, commit, f)
+		a.openFileResetModal(ops.FileResetAt, commit, f)
 	}
 	if m.Item("Reset File to State Before Commit…").ID("file-reset-before").Disabled(disabled).Chosen() {
-		a.openFileResetModal(fileResetBefore, commit, f)
+		a.openFileResetModal(ops.FileResetBefore, commit, f)
 	}
 }
 
@@ -102,25 +94,10 @@ func (a *app) historyFileResetMenuItems(m *ui.Menu, commit git.Commit, f git.Fil
 // it must not delete anything the commit never touched.
 func fileResetPaths(mode int, f git.FileChange) []string {
 	paths := []string{f.Path}
-	if mode == fileResetBefore && f.Status == 'R' && f.OrigPath != "" && f.OrigPath != f.Path {
+	if mode == ops.FileResetBefore && f.Status == 'R' && f.OrigPath != "" && f.OrigPath != f.Path {
 		paths = append(paths, f.OrigPath)
 	}
 	return paths
-}
-
-// fileResetTarget resolves where the reset takes the file: the revision it
-// is restored to, whether that revision is a commit the guard must still
-// find, and how the dialog names it. "At" is the commit itself; "before" is
-// its first parent — of a merge commit as of any other — or, for a root
-// commit, the empty tree read in the write worker.
-func fileResetTarget(mode int, commit git.Commit) (rev string, revIsCommit bool, revDesc string) {
-	if mode == fileResetAt {
-		return commit.Hash, true, ops.ShortChangesHash(commit.Hash)
-	}
-	if len(commit.Parents) > 0 {
-		return commit.Parents[0], true, ops.ShortChangesHash(commit.Parents[0])
-	}
-	return "", false, ""
 }
 
 // openFileResetModal opens the confirmation dialog of a file reset. The
@@ -132,7 +109,7 @@ func fileResetTarget(mode int, commit git.Commit) (rev string, revIsCommit bool,
 func (a *app) openFileResetModal(mode int, commit git.Commit, f git.FileChange) {
 	st := fileResetUI(a)
 	commit.Parents = append([]string(nil), commit.Parents...)
-	rev, revIsCommit, revDesc := fileResetTarget(mode, commit)
+	rev, revIsCommit, revDesc := ops.FileResetTarget(mode, commit)
 	paths := fileResetPaths(mode, f)
 	st.clear()
 	st.open = true
@@ -153,7 +130,7 @@ func (a *app) closeFileResetModal() {
 // fileResetTitle is the dialog's title: the menu item's text without the
 // ellipsis, as the item's ellipsis stands for exactly this confirmation.
 func fileResetTitle(mode int) string {
-	if mode == fileResetBefore {
+	if mode == ops.FileResetBefore {
 		return "Reset File to State Before Commit"
 	}
 	return "Reset File to State at Commit"
@@ -183,15 +160,15 @@ func fileResetBodyLines(st *fileResetUIState) []string {
 		}
 		switch st.file.Status {
 		case 'D':
-			return st.mode == fileResetBefore
+			return st.mode == ops.FileResetBefore
 		case 'A', 'C':
 			// A file the commit added or copied into being exists in it but
 			// not before it.
-			return st.mode == fileResetAt
+			return st.mode == ops.FileResetAt
 		case 'R':
 			// The new name of a rename exists in the commit; before the
 			// commit the file still went by its original name.
-			return st.mode == fileResetAt
+			return st.mode == ops.FileResetAt
 		default:
 			return true
 		}
@@ -202,29 +179,10 @@ func fileResetBodyLines(st *fileResetUIState) []string {
 	} else {
 		lines = append(lines, fmt.Sprintf("%s does not exist %s and will be deleted.", st.file.Path, where))
 	}
-	if st.mode == fileResetBefore && st.file.Status == 'R' && st.file.OrigPath != "" && st.file.OrigPath != st.file.Path {
+	if st.mode == ops.FileResetBefore && st.file.Status == 'R' && st.file.OrigPath != "" && st.file.OrigPath != st.file.Path {
 		lines = append(lines, fmt.Sprintf("%s will be reset to its state %s.", st.file.OrigPath, where))
 	}
 	return lines
-}
-
-// fileResetDirtyPaths are the paths of the reset with uncommitted changes,
-// in the order the captured status entries report them: the paths the dialog
-// warns about because the reset discards what is not committed.
-func fileResetDirtyPaths(local []git.FileChange) []string {
-	var out []string
-	seen := map[string]bool{}
-	add := func(path string) {
-		if path != "" && !seen[path] {
-			seen[path] = true
-			out = append(out, path)
-		}
-	}
-	for _, f := range local {
-		add(f.Path)
-		add(f.OrigPath)
-	}
-	return out
 }
 
 // fileResetModal is the confirmation dialog of a file reset: it names the
@@ -244,7 +202,7 @@ func (a *app) fileResetModal(c *ui.Context) {
 		for _, line := range fileResetBodyLines(st) {
 			ui.Text(c, line).FontSize(13).TextColor(p.muted).MaxWidth(420)
 		}
-		if dirty := fileResetDirtyPaths(st.local); len(dirty) > 0 {
+		if dirty := ops.FileResetDirtyPaths(st.local); len(dirty) > 0 {
 			ui.Text(c, "Uncommitted changes to "+strings.Join(dirty, ", ")+" will be lost.").FontSize(13).TextColor(p.danger).MaxWidth(420)
 		}
 	},

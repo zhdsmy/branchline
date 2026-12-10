@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -348,7 +349,7 @@ func (a *app) newTagDialog(c *ui.Context) {
 		if remotes := a.session.Snapshot().Refs.Remotes; len(remotes) > 0 {
 			pushBox := ui.Checkbox(c.Key("new-tag-push"), &st.newPush, "Push to remote").Label("Push to remote")
 			if pushBox.Changed() && st.newPush && st.newPushRemote == "" {
-				st.newPushRemote = defaultRemoteOf(a.session.Snapshot().Refs)
+				st.newPushRemote = ops.DefaultRemoteOf(a.session.Snapshot().Refs)
 			}
 			if st.newPush {
 				ui.Field(c, "Remote:", func() {

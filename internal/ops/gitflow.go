@@ -167,3 +167,47 @@ func FlowDeinitGuarded(repo *git.Repo, expectedCfg git.FlowConfig, expectedHead,
 	}
 	return repo.FlowDeinit()
 }
+
+// FlowKindOf names the flow kind a branch belongs to by its prefix, or "".
+// The prefixes compare with the defaults applied, exactly as the git layer
+// starts and finishes them; a branch must carry a non-empty name after the
+// prefix.
+func FlowKindOf(branch string, c git.FlowConfig) string {
+	c = c.WithDefaults()
+	switch {
+	case strings.HasPrefix(branch, c.Feature) && len(branch) > len(c.Feature):
+		return "feature"
+	case strings.HasPrefix(branch, c.Release) && len(branch) > len(c.Release):
+		return "release"
+	case strings.HasPrefix(branch, c.Hotfix) && len(branch) > len(c.Hotfix):
+		return "hotfix"
+	}
+	return ""
+}
+
+// FlowPrefixOf returns the configured prefix of kind with the defaults
+// applied.
+func FlowPrefixOf(cfg git.FlowConfig, kind string) string {
+	cfg = cfg.WithDefaults()
+	switch kind {
+	case "feature":
+		return cfg.Feature
+	case "release":
+		return cfg.Release
+	}
+	return cfg.Hotfix
+}
+
+// FlowInitBranchNameProblem is the character legality of one typed branch
+// name, without the collision check the new-branch dialog adds.
+func FlowInitBranchNameProblem(name string) string {
+	switch {
+	case strings.HasPrefix(name, "-"):
+		return "Name cannot begin with '-'"
+	case strings.ContainsAny(name, " \t\r\n"):
+		return "Name cannot contain whitespace"
+	case strings.HasSuffix(name, "/"):
+		return "Name cannot end with '/'"
+	}
+	return git.RefNameProblem(name)
+}

@@ -1,10 +1,6 @@
 package app
 
 import (
-	"bytes"
-	"fmt"
-	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -12,17 +8,8 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
-
-// patchFileSizeLimit is the largest patch text the patch actions move: the
-// Apply Patch dialog reads no bigger file, Apply Patch from Clipboard takes
-// no bigger clipboard text, and Copy as Patch writes no bigger patch. A
-// patch bigger than 16 MiB is refused before it is read in, because its
-// application through one stdin stream would hold the repository busy for a
-// long time on what the user most likely picked by mistake. It is a variable
-// rather than a constant so tests can shrink the ceiling instead of building
-// patches of 16 MiB; production never changes it.
-var patchFileSizeLimit = 16 << 20
 
 // patchClipboardUIState is the tab's clipboard request of the patch actions:
 // an Apply Patch from Clipboard click the next frame reads the clipboard for,
@@ -174,7 +161,7 @@ func (a *app) startPatchPicking() {
 			})
 			return
 		}
-		data, readErr := readPatchFile(path)
+		data, readErr := ops.ReadPatchFile(path)
 		post(func() {
 			cur := patchApplyUI(a)
 			if cur.gen != gen {
@@ -188,29 +175,6 @@ func (a *app) startPatchPicking() {
 			a.openPatchApplyDialog(path, data)
 		})
 	})
-}
-
-// readPatchFile reads at most patchFileSizeLimit+1 bytes of path, so an
-// oversized patch is refused without ever loading it whole. An unreadable,
-// empty or oversized file is an error the menu flow shows as a toast; no
-// dialog opens and git never runs for it.
-func readPatchFile(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, int64(patchFileSizeLimit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > patchFileSizeLimit {
-		return nil, fmt.Errorf("the file is larger than 16 MiB")
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, fmt.Errorf("the file is empty")
-	}
-	return data, nil
 }
 
 // openPatchApplyDialog opens the Apply Patch dialog for the patch bytes read
@@ -262,7 +226,7 @@ func (a *app) openClipboardPatch(text string) {
 		a.toast = "The clipboard holds no patch"
 		return
 	}
-	if len(text) > patchFileSizeLimit {
+	if len(text) > ops.PatchFileSizeLimit {
 		a.toast = "The clipboard patch is larger than 16 MiB"
 		return
 	}

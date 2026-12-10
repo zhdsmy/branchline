@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -504,9 +505,9 @@ func TestGitHubTokenCredentialAttachment(t *testing.T) {
 	ask := git.NewAskPass(func(string) (string, bool) { return "", false })
 	defer ask.Close()
 
-	// repoWithAskPass arms only the local executor; the SSH executor keeps
+	// ops.RepoWithAskPass arms only the local executor; the SSH executor keeps
 	// its askpass but never receives credentials, even when they are given.
-	sshRepo := repoWithAskPass(git.New(&git.SSHExecutor{Host: "devbox", Dir: "/srv/repo"}), ask, creds)
+	sshRepo := ops.RepoWithAskPass(git.New(&git.SSHExecutor{Host: "devbox", Dir: "/srv/repo"}), ask, creds)
 	sshEx, ok := sshRepo.Exec.(*git.SSHExecutor)
 	if !ok {
 		t.Fatalf("ssh executor copy is %T", sshRepo.Exec)
@@ -518,7 +519,7 @@ func TestGitHubTokenCredentialAttachment(t *testing.T) {
 		t.Fatal("the SSH executor lost its askpass")
 	}
 
-	localRepo := repoWithAskPass(git.New(&git.LocalExecutor{Dir: t.TempDir()}), ask, creds)
+	localRepo := ops.RepoWithAskPass(git.New(&git.LocalExecutor{Dir: t.TempDir()}), ask, creds)
 	localEx, ok := localRepo.Exec.(*git.LocalExecutor)
 	if !ok {
 		t.Fatalf("local executor copy is %T", localRepo.Exec)
@@ -526,7 +527,7 @@ func TestGitHubTokenCredentialAttachment(t *testing.T) {
 	if len(localEx.Credentials) != 1 || localEx.Credentials[0] != creds[0] {
 		t.Fatalf("local executor credentials = %+v, want the token binding", localEx.Credentials)
 	}
-	bare := repoWithAskPass(git.New(&git.LocalExecutor{Dir: t.TempDir()}), ask, nil)
+	bare := ops.RepoWithAskPass(git.New(&git.LocalExecutor{Dir: t.TempDir()}), ask, nil)
 	if got := bare.Exec.(*git.LocalExecutor).Credentials; len(got) != 0 {
 		t.Fatalf("nil credentials became %+v", got)
 	}

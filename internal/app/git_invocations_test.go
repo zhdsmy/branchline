@@ -16,10 +16,10 @@ import (
 //     which records every invocation with no capacity limit and keeps the
 //     Worktree, RunShell and DirPath methods the working-tree reads and the
 //     remote-shell paths type-assert on. A wrapper cannot carry the askpass
-//     binding, though: repoWithAskPass switches on the concrete executor
+//     binding, though: ops.RepoWithAskPass switches on the concrete executor
 //     type, so flows needing a password or an encrypted key must not be
 //     wrapped.
-//   - The command log. It survives repoWithAskPass (WithExecutor keeps it),
+//   - The command log. It survives ops.RepoWithAskPass (WithExecutor keeps it),
 //     but holds only git.MaxLoggedCommands records and counts the rest as
 //     dropped. requireLogNoGit and logCount run requireCommandLogComplete
 //     first, so a drop fails the test instead of hiding a command.

@@ -1,13 +1,12 @@
 package app
 
 import (
-	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 )
 
 // remoteUIState is the per-app state of the remote-management dialogs: the
@@ -156,48 +155,10 @@ func (a *app) remoteMenuItems(m *ui.Menu, remote string) {
 	a.remoteWebMenuItems(m, remote)
 }
 
-// remoteNameProblem says why the typed name cannot name a remote, empty when
-// it can. The rules mirror the new-branch rules: a remote name leads every
-// remote-tracking reference it fetches, so it must be safe as one path
-// segment of refs/remotes/<name>/…. RefNameProblem supplies the
-// check-ref-format rules; on top of them a name starting with "-" would be
-// read as options on git's command line, one holding whitespace would split
-// into several arguments, and one ending in "/" is a directory, never a ref.
-func remoteNameProblem(name string) string {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return ""
-	}
-	if strings.HasPrefix(name, "-") {
-		return "Name cannot begin with '-'"
-	}
-	if strings.ContainsAny(name, " \t\r\n") {
-		return "Name cannot contain whitespace"
-	}
-	if strings.HasSuffix(name, "/") {
-		return "Name cannot end with '/'"
-	}
-	return git.RefNameProblem(name)
-}
-
-// remoteURLProblem says why the typed URL cannot be added, empty when it can.
-// Beyond empty, whitespace would split the URL into several arguments on
-// git's command line.
-func remoteURLProblem(url string) string {
-	url = strings.TrimSpace(url)
-	if url == "" {
-		return ""
-	}
-	if strings.ContainsAny(url, " \t\r\n") {
-		return "URL cannot contain whitespace"
-	}
-	return ""
-}
-
-// addRemoteNameProblem is remoteNameProblem plus the collision check against
+// addRemoteNameProblem is ops.RemoteNameProblem plus the collision check against
 // the remotes the snapshot knows.
 func (a *app) addRemoteNameProblem(name string) string {
-	if p := remoteNameProblem(name); p != "" {
+	if p := ops.RemoteNameProblem(name); p != "" {
 		return p
 	}
 	name = strings.TrimSpace(name)
@@ -227,7 +188,7 @@ func (a *app) addRemoteProblem() string {
 	if url == "" {
 		return "Enter the remote URL"
 	}
-	return remoteURLProblem(url)
+	return ops.RemoteURLProblem(url)
 }
 
 func (a *app) addRemoteCanSubmit() bool {
@@ -293,10 +254,10 @@ func (a *app) submitAddRemote() {
 	st.addNameChanged = false
 	st.addURLChanged = false
 	a.session.Do("Add remote "+name, func(r *git.Repo) error {
-		if err := guardRemoteAbsent(r, "add remote", name); err != nil {
+		if err := ops.GuardRemoteAbsent(r, "add remote", name); err != nil {
 			return err
 		}
-		return redactRemoteErr(r.RemoteAdd(name, url, fetch))
+		return ops.RedactRemoteErr(r.RemoteAdd(name, url, fetch))
 	})
 }
 
@@ -323,7 +284,7 @@ func (a *app) editRemoteProblem() string {
 	if name == "" {
 		return "Enter a remote name"
 	}
-	if p := remoteNameProblem(name); p != "" {
+	if p := ops.RemoteNameProblem(name); p != "" {
 		return p
 	}
 	for _, remote := range a.session.Snapshot().Refs.Remotes {
@@ -335,7 +296,7 @@ func (a *app) editRemoteProblem() string {
 	if url == "" {
 		return "Enter the remote URL"
 	}
-	return remoteURLProblem(url)
+	return ops.RemoteURLProblem(url)
 }
 
 func (a *app) editRemoteCanSubmit() bool {
@@ -392,15 +353,15 @@ func (a *app) submitEditRemote() {
 	url := strings.TrimSpace(st.editURL)
 	st.editOpen = false
 	a.session.Do("Edit remote "+old, func(r *git.Repo) error {
-		if err := guardRemoteUnchanged(r, old, expectURL, expectKnown); err != nil {
+		if err := ops.GuardRemoteUnchanged(r, old, expectURL, expectKnown); err != nil {
 			return err
 		}
 		if name != old {
-			if err := guardRemoteAbsent(r, "rename the remote to "+name, name); err != nil {
+			if err := ops.GuardRemoteAbsent(r, "rename the remote to "+name, name); err != nil {
 				return err
 			}
 		}
-		return redactRemoteErr(r.EditRemote(old, name, url))
+		return ops.RedactRemoteErr(r.EditRemote(old, name, url))
 	})
 }
 
@@ -459,10 +420,10 @@ func (a *app) submitDeleteRemote() {
 		return
 	}
 	a.session.Do("Delete remote "+target, func(r *git.Repo) error {
-		if err := guardRemoteUnchanged(r, target, expectURL, expectKnown); err != nil {
+		if err := ops.GuardRemoteUnchanged(r, target, expectURL, expectKnown); err != nil {
 			return err
 		}
-		return redactRemoteErr(r.RemoteRemove(target))
+		return ops.RedactRemoteErr(r.RemoteRemove(target))
 	})
 }
 
@@ -472,51 +433,4 @@ func (a *app) remoteDialogs(c *ui.Context) {
 	a.addRemoteDialog(c)
 	a.editRemoteDialog(c)
 	a.deleteRemoteDialog(c)
-}
-
-// guardRemoteUnchanged is the worker-side check for editing or deleting a
-// remote: the remote must still exist with exactly the URL the UI thread
-// captured when the dialog opened. A missing remote, an unreadable URL or a
-// changed URL refuses before anything is modified; the refusal names the
-// expected URL scrubbed of its credentials.
-func guardRemoteUnchanged(r *git.Repo, remote, expectURL string, expectKnown bool) error {
-	urls, err := r.RemoteURLs()
-	if err != nil {
-		return redactRemoteErr(fmt.Errorf("cannot modify remote %s: reading its remotes failed: %w", remote, err))
-	}
-	url, ok := urls[remote]
-	if !ok {
-		return fmt.Errorf("cannot modify remote %s: the remote no longer exists; review the repository and try again", remote)
-	}
-	if !expectKnown {
-		return fmt.Errorf("cannot modify remote %s: its URL was not verified when the dialog opened; review the repository and try again", remote)
-	}
-	if url != expectURL {
-		return fmt.Errorf("cannot modify remote %s: its URL changed after the dialog opened (was %s); review the repository and try again", remote, git.RedactText(expectURL))
-	}
-	return nil
-}
-
-// guardRemoteAbsent is the worker-side check that the name is still free,
-// for adding a remote or renaming one onto it: a remote added elsewhere
-// since the dialog opened is never overwritten or errored into. action says
-// what was attempted, as in "add remote".
-func guardRemoteAbsent(r *git.Repo, action, name string) error {
-	urls, err := r.RemoteURLs()
-	if err != nil {
-		return redactRemoteErr(fmt.Errorf("cannot %s: reading the remotes failed: %w", action, err))
-	}
-	if _, exists := urls[name]; exists {
-		return fmt.Errorf("cannot %s: a remote named %s already exists; review the repository and try again", action, name)
-	}
-	return nil
-}
-
-// redactRemoteErr scrubs credentials out of a git error before the session
-// shows it: fetch and remote failures can echo the URL they ran against.
-func redactRemoteErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	return errors.New(git.RedactText(err.Error()))
 }

@@ -3,10 +3,7 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
-	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 
@@ -14,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -315,17 +313,6 @@ func (a *app) pickCloneFolder(st *cloneUIState) {
 	})
 }
 
-// expandCloneHome expands a leading ~/ of the parent folder input, as the
-// executors expand their directory.
-func expandCloneHome(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			return home + p[1:]
-		}
-	}
-	return p
-}
-
 // runClone starts the clone of the dialog's draft in a background worker. The
 // settings and the askpass handle are captured on the UI thread: the worker
 // never reads the store or the dialog. A running clone cannot re-enter. A
@@ -383,7 +370,7 @@ func (a *app) runClone(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.CommandLog)
+		top, err := ops.CloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.CommandLog)
 		a.post(func() {
 			a.activity.Finish(entry, err)
 			if !st.open || st.gen != gen {
@@ -397,43 +384,12 @@ func (a *app) runClone(st *cloneUIState) {
 				st.err = git.RedactText(git.ConnectionMessage(err))
 				return
 			}
-			parent := expandCloneHome(parentInput)
+			parent := ops.ExpandCloneHome(parentInput)
 			lastCloneParent = parent
 			st.open = false
 			a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})
-}
-
-// cloneInto is the worker half of the clone: validate the parent folder,
-// refuse an existing target without touching it, create the parent folder,
-// and clone through an executor running in it. The answer is the clone's
-// working tree root, rather than the target as typed: git resolves the
-// symlinks of the parent folder, so adding the same repository through its
-// canonical path afterwards finds the clone's entry. The returned error
-// already reads for the user; the caller decides how much of it to show.
-// The clone and the commands after it record into log, the Activity entry's.
-func cloneInto(ctx context.Context, url, parentInput, name string, prefs store.Settings, ask *git.AskPass, creds []git.Credential, log *git.CommandLog) (string, error) {
-	parent := expandCloneHome(parentInput)
-	if !filepath.IsAbs(parent) {
-		return "", fmt.Errorf("the parent folder must be an absolute path: %s", parentInput)
-	}
-	target := filepath.Join(parent, name)
-	if _, err := os.Lstat(target); err == nil {
-		return "", fmt.Errorf("%s already exists", target)
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("cannot look at %s: %w", target, err)
-	}
-	ex := store.Repo{Kind: store.Local, Path: parent}.ExecutorFor(prefs)
-	if err := git.EnsureDir(ex); err != nil {
-		return "", err
-	}
-	repo := repoWithAskPass(git.New(ex), ask, creds).WithCommandLog(log)
-	if err := repo.CloneInto(ctx, git.CloneOptions{URL: url, Name: name, Recurse: prefs.UpdateSubmodules}); err != nil {
-		return "", err
-	}
-	topRepo := repoWithAskPass(git.New(store.Repo{Kind: store.Local, Path: target}.ExecutorFor(prefs)), ask, creds).WithCommandLog(log)
-	return topRepo.TopLevel()
 }
 
 // runCloneSSH starts the clone of the dialog's server draft in a background
@@ -487,7 +443,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		top, err := cloneIntoSSH(ctx, url, remote, name, prefs, ask, entry.CommandLog)
+		top, err := ops.CloneIntoSSH(ctx, url, remote, name, prefs, ask, entry.CommandLog)
 		a.post(func() {
 			a.activity.Finish(entry, err)
 			if !st.open || st.gen != gen {
@@ -515,32 +471,6 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 			})
 		})
 	})
-}
-
-// cloneIntoSSH is the worker half of the server clone: create the parent
-// folder on the server, clone into it through the executor of the parsed
-// address, and read the clone's working tree root. The root is what the
-// repository is saved as, rather than the address as typed: the server
-// answers ~/ with the absolute home, and a path through a symlink with the
-// canonical one. As in cloneInto, the clone and the commands after it record
-// into log.
-func cloneIntoSSH(ctx context.Context, url string, remote store.Repo, name string, prefs store.Settings, ask *git.AskPass, log *git.CommandLog) (string, error) {
-	ex := remote.ExecutorFor(prefs)
-	repo := repoWithAskPass(git.New(ex), ask, nil).WithCommandLog(log)
-	if err := git.EnsureDir(repo.Exec); err != nil {
-		return "", err
-	}
-	if err := repo.CloneInto(ctx, git.CloneOptions{URL: url, Name: name, Recurse: prefs.UpdateSubmodules}); err != nil {
-		return "", err
-	}
-	child := remote
-	child.Path = path.Join(remote.Path, name)
-	topRepo := repoWithAskPass(git.New(child.ExecutorFor(prefs)), ask, nil).WithCommandLog(log)
-	top, err := topRepo.TopLevel()
-	if err != nil {
-		return "", err
-	}
-	return top, nil
 }
 
 // explainCloneSSHError writes a failed server clone for the dialog. What

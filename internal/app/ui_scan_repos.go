@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repoerr"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -212,7 +213,7 @@ func (a *app) scanReposStartScan(st *scanReposUIState) {
 			st.err = msg
 			return
 		}
-		dir := expandCloneHome(strings.TrimSpace(st.folder))
+		dir := ops.ExpandCloneHome(strings.TrimSpace(st.folder))
 		if !filepath.IsAbs(dir) {
 			st.err = "Enter an absolute folder path."
 			return

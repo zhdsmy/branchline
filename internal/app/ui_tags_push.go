@@ -9,6 +9,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/session"
 )
 
@@ -133,7 +134,7 @@ func (a *app) openPushTagDialog(tag string) {
 	st := a.tagsPushUI()
 	st.pushOpen = true
 	st.pushTag = tag
-	st.pushRemote = defaultRemoteOf(refs)
+	st.pushRemote = ops.DefaultRemoteOf(refs)
 	st.force = false
 	st.forceChecking = false
 	st.forceErr = nil
@@ -322,7 +323,7 @@ func (a *app) openPushAllTagsDialog() {
 	}
 	st := a.tagsPushUI()
 	st.pushAllOpen = true
-	st.pushAllRemote = defaultRemoteOf(refs)
+	st.pushAllRemote = ops.DefaultRemoteOf(refs)
 	st.pushAllCount = len(refs.Tags)
 }
 

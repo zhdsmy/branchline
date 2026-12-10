@@ -25,7 +25,7 @@ import (
 // replaces the whole draft.
 func (a *app) openRenameStashDialog(s git.Stash) {
 	st := a.stashUI()
-	st.renTarget = captureStashTarget(a.session.Snapshot().Stashes, s)
+	st.renTarget = ops.CaptureStashTarget(a.session.Snapshot().Stashes, s)
 	st.renMessage = strings.TrimSpace(s.Message)
 	st.renSelAll = true
 	st.renOpen = true
@@ -155,7 +155,7 @@ func (a *app) openDropStashesDialog(s git.Stash) {
 	rows := make([]stashDropBatchRow, 0, len(stashes))
 	for _, entry := range stashes {
 		rows = append(rows, stashDropBatchRow{
-			target:  captureStashTarget(stashes, entry),
+			target:  ops.CaptureStashTarget(stashes, entry),
 			checked: stashRowKey(entry) == targetKey,
 		})
 	}

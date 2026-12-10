@@ -235,3 +235,166 @@ func StashDropBatchWithGuard(repo *git.Repo, targets []StashTarget) error {
 	}
 	return repo.StashDropEntries(selections)
 }
+
+// StashFileEntry is one row of the Save Stash dialog's Selected files list:
+// a file with uncommitted changes, keyed by its path. A staged rename keeps
+// its original path so the stash can take both halves.
+type StashFileEntry struct {
+	Path     string
+	origPath string
+	Status   byte
+}
+
+// StashSelectedFiles builds the file list of the Save Stash dialog's
+// Selected files scope from one status: every staged or unstaged change to
+// a tracked file, plus the untracked files when they are included. Ignored
+// files never enter the list — git stash never touches them. A file changed
+// both staged and unstaged appears once, under the staged entry, whose
+// rename carries the original path the stash needs.
+func StashSelectedFiles(st git.Status, includeUntracked bool) []StashFileEntry {
+	var files []StashFileEntry
+	seen := map[string]bool{}
+	add := func(f git.FileChange) {
+		if seen[f.Path] {
+			return
+		}
+		seen[f.Path] = true
+		files = append(files, StashFileEntry{Path: f.Path, origPath: f.OrigPath, Status: f.Status})
+	}
+	for _, f := range st.Staged {
+		if f.Status == '!' {
+			continue
+		}
+		add(f)
+	}
+	for _, f := range st.Unstaged {
+		if f.Status == '!' || (f.Status == '?' && !includeUntracked) {
+			continue
+		}
+		add(f)
+	}
+	return files
+}
+
+// stashFilePaths returns the path arguments one entry contributes to the
+// stash: its path, and for a rename the original path as well, because
+// stashing the new path alone would leave the old path's deletion behind
+// in the index.
+func stashFilePaths(e StashFileEntry) []string {
+	if e.Status == 'R' && e.origPath != "" && e.origPath != e.Path {
+		return []string{e.origPath, e.Path}
+	}
+	return []string{e.Path}
+}
+
+// StashSaveSelectedProblem explains why the Selected files scope cannot
+// submit right now, or "" when it can: a repository before its first
+// commit, a conflicted working tree, or no file checked. It reads the
+// loaded snapshot only; the write worker re-checks the live repository
+// before pushing.
+func StashSaveSelectedProblem(st git.Status, files []StashFileEntry, checked map[string]bool) string {
+	if st.Head == "" {
+		return StashErrUnborn
+	}
+	if StashStatusHasConflicts(st) {
+		return StashErrConflicts
+	}
+	for _, f := range files {
+		if checked[f.Path] {
+			return ""
+		}
+	}
+	return StashErrSelectFiles
+}
+
+// StashSaveReconcile drops the check marks of files no longer in the list,
+// so a file whose changes were reverted while the dialog was open cannot be
+// stashed, and one reappearing afterwards starts unchecked. Files new to
+// the list are simply absent from the map, which reads as unchecked.
+func StashSaveReconcile(files []StashFileEntry, checked map[string]bool) {
+	for path := range checked {
+		present := false
+		for _, f := range files {
+			if f.Path == path {
+				present = true
+				break
+			}
+		}
+		if !present {
+			delete(checked, path)
+		}
+	}
+}
+
+// StashSaveSubmitPaths collects the paths the dialog's check marks cover,
+// in the list's order, expanding renames to both of their paths.
+func StashSaveSubmitPaths(files []StashFileEntry, checked map[string]bool) []string {
+	var paths []string
+	for _, f := range files {
+		if checked[f.Path] {
+			paths = append(paths, stashFilePaths(f)...)
+		}
+	}
+	return paths
+}
+
+// StashSaveAllChecked marks every file of the list checked: the starting
+// point of the Selected files scope chosen from the sidebar.
+func StashSaveAllChecked(files []StashFileEntry, checked map[string]bool) {
+	for path := range checked {
+		delete(checked, path)
+	}
+	for _, f := range files {
+		checked[f.Path] = true
+	}
+}
+
+// stashSelectionFor computes the selection of target inside the newest-first
+// list: Occurrence counts same-group entries above it, and the second return
+// value is the total size of its (hash, message) group.
+func stashSelectionFor(stashes []git.Stash, target git.Stash) (git.StashSelection, int) {
+	occurrence := 0
+	count := 0
+	for _, s := range stashes {
+		if s.Hash != target.Hash || strings.TrimSpace(s.Message) != strings.TrimSpace(target.Message) {
+			continue
+		}
+		if s.Name == target.Name {
+			occurrence = count
+		}
+		count++
+	}
+	return git.StashSelection{Hash: target.Hash, Message: target.Message, Occurrence: occurrence}, count
+}
+
+// CaptureStashTarget freezes the identity of s against the stash list of the
+// loaded snapshot on the UI thread.
+func CaptureStashTarget(stashes []git.Stash, s git.Stash) StashTarget {
+	selection, groupCount := stashSelectionFor(stashes, s)
+	return StashTarget{
+		Name:       s.Name,
+		Hash:       s.Hash,
+		Message:    s.Message,
+		Selection:  selection,
+		GroupCount: groupCount,
+	}
+}
+
+// StashSaveProblem explains why the working tree cannot be stashed right
+// now, or "" when it can. It reads the loaded snapshot only; the write
+// worker re-checks the live repository before pushing.
+func StashSaveProblem(st git.Status, includeUntracked bool) string {
+	if st.Head == "" {
+		return StashErrUnborn
+	}
+	if includeUntracked {
+		if len(st.Staged)+len(st.Unstaged) == 0 {
+			return StashErrNoChanges
+		}
+		return ""
+	}
+	if !StashHasTrackedChanges(st) {
+		return StashErrNoTracked
+	}
+	return ""
+}

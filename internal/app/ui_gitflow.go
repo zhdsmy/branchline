@@ -76,23 +76,6 @@ func flowConfigOf(a *app) (git.FlowConfig, bool) {
 	return snap.Flow, true
 }
 
-// flowKindOf names the flow kind a branch belongs to by its prefix, or "".
-// The prefixes compare with the defaults applied, exactly as the git layer
-// starts and finishes them; a branch must carry a non-empty name after the
-// prefix.
-func flowKindOf(branch string, c git.FlowConfig) string {
-	c = c.WithDefaults()
-	switch {
-	case strings.HasPrefix(branch, c.Feature) && len(branch) > len(c.Feature):
-		return "feature"
-	case strings.HasPrefix(branch, c.Release) && len(branch) > len(c.Release):
-		return "release"
-	case strings.HasPrefix(branch, c.Hotfix) && len(branch) > len(c.Hotfix):
-		return "hotfix"
-	}
-	return ""
-}
-
 // flowMenuDisabled is the shared enabled condition of every Git Flow menu
 // item: no write running, a repository open with commits, and no operation
 // in progress.
@@ -136,7 +119,7 @@ func (a *app) branchesGitFlowMenu(m *ui.Menu) {
 			a.openFlowStartDialog("hotfix")
 		}
 		current := a.session.Snapshot().Status.Branch
-		if kind := flowKindOf(current, cfg); kind != "" {
+		if kind := ops.FlowKindOf(current, cfg); kind != "" {
 			finishDisabled := disabled || ops.QuickRebaseHasTrackedLocalChanges(a.session.Snapshot().Status)
 			label := "Finish " + flowKindTitle(kind) + " '" + current + "'…"
 			if sub.Item(label).Disabled(finishDisabled).Chosen() {
@@ -176,7 +159,7 @@ func (a *app) branchFlowFinishMenuItem(m *ui.Menu, br git.Branch) {
 	if !ok || !ops.FlowInitialized(cfg) {
 		return
 	}
-	kind := flowKindOf(br.Name, cfg)
+	kind := ops.FlowKindOf(br.Name, cfg)
 	if kind == "" {
 		return
 	}
@@ -185,19 +168,6 @@ func (a *app) branchFlowFinishMenuItem(m *ui.Menu, br git.Branch) {
 	if m.Item(label).Disabled(disabled).Chosen() {
 		a.openFlowFinishDialog(kind, br.Name)
 	}
-}
-
-// flowPrefixOf returns the configured prefix of kind with the defaults
-// applied.
-func flowPrefixOf(cfg git.FlowConfig, kind string) string {
-	cfg = cfg.WithDefaults()
-	switch kind {
-	case "feature":
-		return cfg.Feature
-	case "release":
-		return cfg.Release
-	}
-	return cfg.Hotfix
 }
 
 // flowBaseOf returns the branch kind starts from: the development branch
@@ -243,20 +213,6 @@ func (a *app) openFlowInitDialog() {
 	st.submitClicked = false
 }
 
-// flowInitBranchNameProblem is the character legality of one typed branch
-// name, without the collision check the new-branch dialog adds.
-func flowInitBranchNameProblem(name string) string {
-	switch {
-	case strings.HasPrefix(name, "-"):
-		return "Name cannot begin with '-'"
-	case strings.ContainsAny(name, " \t\r\n"):
-		return "Name cannot contain whitespace"
-	case strings.HasSuffix(name, "/"):
-		return "Name cannot end with '/'"
-	}
-	return git.RefNameProblem(name)
-}
-
 // flowLocalBranchExists reports whether the snapshot knows a local branch.
 func flowLocalBranchExists(a *app, name string) bool {
 	for _, br := range a.session.Snapshot().Refs.Branches {
@@ -285,10 +241,10 @@ func (a *app) flowInitProblem(st *gitFlowUIState) string {
 	if develop == "" {
 		return "Enter the development branch"
 	}
-	if p := flowInitBranchNameProblem(production); p != "" {
+	if p := ops.FlowInitBranchNameProblem(production); p != "" {
 		return "Production branch: " + p
 	}
-	if p := flowInitBranchNameProblem(develop); p != "" {
+	if p := ops.FlowInitBranchNameProblem(develop); p != "" {
 		return "Development branch: " + p
 	}
 	if !flowLocalBranchExists(a, production) {
@@ -433,8 +389,8 @@ func (a *app) flowStartProblem(st *gitFlowUIState, cfg git.FlowConfig) string {
 	if name == "" {
 		return ""
 	}
-	full := flowPrefixOf(cfg, st.startKind) + name
-	if p := flowInitBranchNameProblem(full); p != "" {
+	full := ops.FlowPrefixOf(cfg, st.startKind) + name
+	if p := ops.FlowInitBranchNameProblem(full); p != "" {
 		return p
 	}
 	if flowLocalBranchExists(a, full) {
@@ -461,7 +417,7 @@ func (a *app) flowStartDialog(c *ui.Context) {
 	cfg := rawCfg.WithDefaults()
 	kind := st.startKind
 	title := "Start " + flowKindTitle(kind)
-	prefix := flowPrefixOf(cfg, kind)
+	prefix := ops.FlowPrefixOf(cfg, kind)
 	base := flowBaseOf(cfg, kind)
 	problem := a.flowStartProblem(st, cfg)
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "gitflow-start-modal", &st.startOpen, title, 440, func() {
@@ -535,7 +491,7 @@ func (a *app) openFlowFinishDialog(kind, branch string) {
 	st.finishTag = ""
 	st.finishMessage = ""
 	if kind == "release" || kind == "hotfix" {
-		st.finishTag = cfg.Tag + strings.TrimPrefix(branch, flowPrefixOf(cfg, kind))
+		st.finishTag = cfg.Tag + strings.TrimPrefix(branch, ops.FlowPrefixOf(cfg, kind))
 	}
 	st.submitClicked = false
 }

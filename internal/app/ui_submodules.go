@@ -25,7 +25,6 @@ package app
 
 import (
 	"fmt"
-	"path"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -130,18 +129,10 @@ func submoduleStatePieces(s git.SubmoduleState) []string {
 	return out
 }
 
-// joinSubmodulePath joins the repository's directory and the submodule's
-// path inside it. Both sides are slash paths — a server path is one always,
-// and the app runs where the local separator is the slash — so joining
-// never depends on where the repository is.
-func joinSubmodulePath(base, rel string) string {
-	return path.Join(base, rel)
-}
-
 // submoduleFullPath is the path a Copy Path menu item copies: the full path
 // of the submodule, on this machine or on the server the repository lives.
 func (a *app) submoduleFullPath(subPath string) string {
-	return joinSubmodulePath(a.session.Meta().Path, subPath)
+	return ops.JoinSubmodulePath(a.session.Meta().Path, subPath)
 }
 
 // submoduleRow is one submodule of the Submodules section: an icon, the
@@ -304,7 +295,7 @@ func (a *app) openSubmodule(subPath string) {
 		if !state.CheckedOut() {
 			return "", fmt.Errorf("the submodule is not checked out")
 		}
-		return resolveSubmoduleTopLevel(repo, subPath)
+		return ops.ResolveSubmoduleTopLevel(repo, subPath)
 	}, func(resolved string, err error) {
 		if err != nil {
 			a.toast = fmt.Sprintf("Cannot open submodule %s: %s", dirName, git.RedactText(err.Error()))
@@ -320,25 +311,6 @@ func (a *app) openSubmodule(subPath string) {
 		}
 		a.addAndOpenRepo(target)
 	})
-}
-
-// resolveSubmoduleTopLevel resolves the top level of the checked-out
-// submodule at subPath, through the executor the worktree resolution uses:
-// a copy rooted in the submodule's directory, so the answer is the real
-// path of the working tree on this machine or the server's.
-func resolveSubmoduleTopLevel(repo *git.Repo, subPath string) (string, error) {
-	switch ex := repo.Exec.(type) {
-	case *git.LocalExecutor:
-		copy := *ex
-		copy.Dir = joinSubmodulePath(ex.Dir, subPath)
-		return repo.WithExecutor(&copy).TopLevel()
-	case *git.SSHExecutor:
-		copy := *ex
-		copy.Dir = joinSubmodulePath(ex.Dir, subPath)
-		return repo.WithExecutor(&copy).TopLevel()
-	default:
-		return "", fmt.Errorf("cannot resolve the submodule path for this connection")
-	}
 }
 
 // startSubmoduleUpdate runs the pre-write read of Update Submodule or

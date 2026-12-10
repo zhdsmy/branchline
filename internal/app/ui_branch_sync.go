@@ -8,15 +8,6 @@ import (
 	"github.com/zhdsmy/branchline/internal/ops"
 )
 
-// splitBranchUpstream splits a short upstream name such as "origin/feature/x"
-// into its remote and remote branch name against the repository's configured
-// remotes, preferring the longest matching remote prefix so names containing
-// slashes resolve unambiguously. The split itself is git.SplitRemoteName, the
-// same attribution the reference scan gives every remote-tracking branch.
-func splitBranchUpstream(upstream string, remotes []string) (remote, remoteBranch string, ok bool) {
-	return git.SplitRemoteName(upstream, remotes)
-}
-
 // branchSyncMenuItems adds Pull, Checkout, Checkout and… and Push to entries
 // to a local branch's context menu in the sidebar:
 //   - Pull '<upstream>' appears only on the current branch when it has a live
@@ -42,7 +33,7 @@ func (a *app) branchSyncMenuItems(m *ui.Menu, br git.Branch) {
 
 	remote, remoteBranch, hasUpstream := "", "", false
 	if br.Upstream != "" && !br.Gone {
-		remote, remoteBranch, hasUpstream = splitBranchUpstream(br.Upstream, snap.Refs.Remotes)
+		remote, remoteBranch, hasUpstream = ops.SplitBranchUpstream(br.Upstream, snap.Refs.Remotes)
 	}
 
 	showPull := br.Current && hasUpstream

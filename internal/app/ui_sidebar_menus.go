@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/refview"
 )
 
@@ -168,12 +169,12 @@ func (a *app) fetchRemote(remote string) {
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		liveURL, err := repo.RemoteURL(expectedRemote)
 		if err != nil {
-			return redactRemoteErr(fmt.Errorf("cannot fetch remote %s: reading its URL failed, so nothing was fetched: %w", expectedRemote, err))
+			return ops.RedactRemoteErr(fmt.Errorf("cannot fetch remote %s: reading its URL failed, so nothing was fetched: %w", expectedRemote, err))
 		}
 		if expectedURL != "" && liveURL != expectedURL {
 			return fmt.Errorf("cannot fetch remote %s: its URL changed after the menu item was chosen (was %s), so nothing was fetched; review the repository and try again", expectedRemote, git.RedactText(expectedURL))
 		}
-		return redactRemoteErr(repo.FetchOpts(git.FetchOptions{Remote: expectedRemote, Prune: true, Tags: fetchTags}))
+		return ops.RedactRemoteErr(repo.FetchOpts(git.FetchOptions{Remote: expectedRemote, Prune: true, Tags: fetchTags}))
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return

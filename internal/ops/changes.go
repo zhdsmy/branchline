@@ -208,3 +208,45 @@ func ResetFileWithGuard(repo *git.Repo, rev string, revIsCommit bool, paths []st
 	}
 	return repo.ResetFiles(rev, paths...)
 }
+
+// The two points of a commit a changed file can be reset to: exactly the
+// state the commit left it in, or the state it had before the commit —
+// which undoes the commit's change to the file alone.
+const (
+	FileResetAt = iota
+	FileResetBefore
+)
+
+// FileResetTarget resolves where the reset takes the file: the revision it
+// is restored to, whether that revision is a commit the guard must still
+// find, and how the dialog names it. "At" is the commit itself; "before" is
+// its first parent — of a merge commit as of any other — or, for a root
+// commit, the empty tree read in the write worker.
+func FileResetTarget(mode int, commit git.Commit) (rev string, revIsCommit bool, revDesc string) {
+	if mode == FileResetAt {
+		return commit.Hash, true, ShortChangesHash(commit.Hash)
+	}
+	if len(commit.Parents) > 0 {
+		return commit.Parents[0], true, ShortChangesHash(commit.Parents[0])
+	}
+	return "", false, ""
+}
+
+// FileResetDirtyPaths are the paths of the reset with uncommitted changes,
+// in the order the captured status entries report them: the paths the dialog
+// warns about because the reset discards what is not committed.
+func FileResetDirtyPaths(local []git.FileChange) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(path string) {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			out = append(out, path)
+		}
+	}
+	for _, f := range local {
+		add(f.Path)
+		add(f.OrigPath)
+	}
+	return out
+}

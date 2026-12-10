@@ -2,7 +2,6 @@ package app
 
 import (
 	"slices"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -40,50 +39,13 @@ const (
 	errMsgPullDetached = "HEAD is detached: check out a branch to pull into it."
 )
 
-// pullDialogBranches is the branch choice of one remote: the remote-tracking
-// branches captured when the dialog opened, without the remote prefix and
-// without the remote's HEAD symbolic reference, in the order the snapshot
-// listed them.
-func pullDialogBranches(remoteRefs []git.Branch, remote string) []string {
-	var names []string
-	seen := map[string]bool{}
-	for _, rb := range remoteRefs {
-		if rb.Remote != remote {
-			continue
-		}
-		short := strings.TrimPrefix(rb.Name, rb.Remote+"/")
-		if short == "" || short == "HEAD" || seen[short] {
-			continue
-		}
-		seen[short] = true
-		names = append(names, short)
-	}
-	return names
-}
-
-// pullDialogBranchDefault picks the branch the choice starts on: the current
-// branch's upstream branch when it is on this remote and the choice lists
-// it, else the branch sharing the current branch's name, else the first.
-func pullDialogBranchDefault(branches []string, upRemote, upBranch, remote, into string) string {
-	if upRemote == remote && upBranch != "" && slices.Contains(branches, upBranch) {
-		return upBranch
-	}
-	if into != "" && slices.Contains(branches, into) {
-		return into
-	}
-	if len(branches) > 0 {
-		return branches[0]
-	}
-	return ""
-}
-
 // pullDialogResetBranches rebuilds the branch choice of the dialog's remote
 // from the captured remote-tracking branches and re-selects its default. It
 // runs when the dialog opens and when the remote choice changes — never per
 // frame — so the list the user sees is stable while the dialog is open.
 func pullDialogResetBranches(st *pullDialogState) {
-	st.branches = pullDialogBranches(st.remoteRefs, st.remote)
-	st.branch = pullDialogBranchDefault(st.branches, st.upRemote, st.upBranch, st.remote, st.into)
+	st.branches = ops.PullDialogBranches(st.remoteRefs, st.remote)
+	st.branch = ops.PullDialogBranchDefault(st.branches, st.upRemote, st.upBranch, st.remote, st.into)
 }
 
 // openPullDialog opens the toolbar Pull dialog. A busy session or a missing
@@ -129,7 +91,7 @@ func (a *app) openPullDialog() {
 	dlg.into = snap.Status.Branch
 	dlg.expectHead = snap.Status.Head
 	if cur := ops.CurrentBranchOf(snap.Refs); cur != nil && cur.Upstream != "" {
-		dlg.upRemote, dlg.upBranch, _ = splitBranchUpstream(cur.Upstream, dlg.remotes)
+		dlg.upRemote, dlg.upBranch, _ = ops.SplitBranchUpstream(cur.Upstream, dlg.remotes)
 	}
 	dlg.rebase = a.store.Sheet(store.PullRebase, false)
 	dlg.stash = a.store.Sheet(store.PullStashAndReapply, false)

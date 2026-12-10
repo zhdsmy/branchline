@@ -81,29 +81,6 @@ func pushDialogBranch(st *pushDialogUIState) *git.Branch {
 	return nil
 }
 
-// liveUpstreamOf splits the branch's upstream into its remote and the branch
-// name there when the upstream exists, is not gone, and its remote is still
-// configured; the third value is false in every other case, including an
-// upstream whose remote was deleted since the tracking was set up.
-func liveUpstreamOf(b git.Branch, remotes []string) (remote, remoteBranch string, ok bool) {
-	if b.Upstream == "" || b.Gone {
-		return "", "", false
-	}
-	return splitBranchUpstream(b.Upstream, remotes)
-}
-
-// pushDialogDefaults derives the dialog's initial fields for one local
-// branch: the remote and remote branch name of a live upstream, or the
-// repository's default remote and the branch's own name when there is none.
-// Upstream tracking is offered exactly when the branch has no live upstream
-// yet; force and tags are never offered by default.
-func pushDialogDefaults(b git.Branch, remotes []string) (remote, dest string, setUpstream bool) {
-	if upRemote, upBranch, ok := liveUpstreamOf(b, remotes); ok {
-		return upRemote, upBranch, false
-	}
-	return defaultRemoteOf(git.Refs{Remotes: remotes}), b.Name, true
-}
-
 // capturePushDialog opens the Push dialog filled from the snapshot: the
 // branch list with hashes and upstreams, the remote list, the preselected
 // branch, remote, remote branch name and tracking choice, and the current
@@ -144,7 +121,7 @@ func (a *app) openPushDialog() {
 		return
 	}
 	snap := a.session.Snapshot()
-	headKind, ok := snapshotHeadKind(snap.Refs, snap.Status)
+	headKind, ok := ops.SnapshotHeadKind(snap.Refs, snap.Status)
 	if !ok {
 		// A checkout landing between the snapshot's two reads tore it: the
 		// quick push re-reads refs and the HEAD state live instead of
@@ -155,20 +132,20 @@ func (a *app) openPushDialog() {
 	st := syncStateFor(a)
 	st.syncErr = ""
 	a.session.ClearActionErr()
-	if _, err := resolvePushTarget(snap.Refs, headKind); err != nil {
+	if _, err := ops.ResolvePushTarget(snap.Refs, headKind); err != nil {
 		st.syncErr = err.Error()
 		return
 	}
 	if len(snap.Refs.Remotes) == 0 {
-		st.syncErr = errMsgPushNoRemote
+		st.syncErr = ops.ErrMsgPushNoRemote
 		return
 	}
 	cur := ops.CurrentBranchOf(snap.Refs)
 	if cur == nil {
-		st.syncErr = errMsgPushNoBranch
+		st.syncErr = ops.ErrMsgPushNoBranch
 		return
 	}
-	remote, dest, setUpstream := pushDialogDefaults(*cur, snap.Refs.Remotes)
+	remote, dest, setUpstream := ops.PushDialogDefaults(*cur, snap.Refs.Remotes)
 	capturePushDialog(a, snap, cur.Name, remote, dest, setUpstream)
 }
 
@@ -205,28 +182,11 @@ func (a *app) closePushDialog() {
 	pushDialogUI(a).clearPushDraft()
 }
 
-// normalizePushDest reduces a typed remote branch name to the branch it
-// means: surrounding whitespace is never part of it, and the refs/heads/
-// prefix of a full ref is the spelling, not the name.
-func normalizePushDest(raw string) string {
-	return strings.TrimPrefix(strings.TrimSpace(raw), "refs/heads/")
-}
-
-// pushDestProblem says why the normalized remote branch name cannot be
-// pushed to, empty when it can. It shares the character rules of the branch
-// dialogs.
-func pushDestProblem(raw string) string {
-	if normalizePushDest(raw) == "" {
-		return "Enter a remote branch name"
-	}
-	return ops.ValidateBranchName(normalizePushDest(raw))
-}
-
 // pushDialogCanSubmit reports whether the dialog's confirm button can run: a
 // valid remote branch name, no repository write running, and for a force
 // push the explicit overwrite agreement.
 func pushDialogCanSubmit(st *pushDialogUIState, busy bool) bool {
-	if busy || pushDestProblem(st.dest) != "" {
+	if busy || ops.PushDestProblem(st.dest) != "" {
 		return false
 	}
 	if st.force && !st.forceAgree {
@@ -266,7 +226,7 @@ func (a *app) pushDialog(c *ui.Context) {
 				// recomputed, the typed destination is forgotten, and no
 				// force push of the previous branch can follow the choice.
 				if b := pushDialogBranch(st); b != nil {
-					st.remote, st.dest, st.setUpstream = pushDialogDefaults(*b, st.remotes)
+					st.remote, st.dest, st.setUpstream = ops.PushDialogDefaults(*b, st.remotes)
 				}
 				st.destEdited = false
 				st.force = false
@@ -280,7 +240,7 @@ func (a *app) pushDialog(c *ui.Context) {
 				// the upstream's remote, the branch's own name otherwise.
 				if !st.destEdited {
 					if b := pushDialogBranch(st); b != nil {
-						if upRemote, upBranch, ok := liveUpstreamOf(*b, st.remotes); ok && upRemote == st.remote {
+						if upRemote, upBranch, ok := ops.LiveUpstreamOf(*b, st.remotes); ok && upRemote == st.remote {
 							st.dest = upBranch
 						} else {
 							st.dest = b.Name
@@ -304,7 +264,7 @@ func (a *app) pushDialog(c *ui.Context) {
 				a.submitPushDialog()
 			}
 		})
-		if problem := pushDestProblem(st.dest); problem != "" {
+		if problem := ops.PushDestProblem(st.dest); problem != "" {
 			ui.Text(c, problem).FontSize(12).TextColor(p.danger)
 		}
 		ui.Checkbox(c.Key("push-dialog-upstream"), &st.setUpstream, "Set upstream tracking").Label("Set upstream tracking").Tooltip("--set-upstream")
@@ -347,7 +307,7 @@ func (a *app) submitPushDialog() {
 	}
 	req := ops.PushDialogRequest{
 		Branch:             st.branch,
-		Dest:               normalizePushDest(st.dest),
+		Dest:               ops.NormalizePushDest(st.dest),
 		Remote:             st.remote,
 		SetUpstream:        st.setUpstream,
 		Force:              st.force,

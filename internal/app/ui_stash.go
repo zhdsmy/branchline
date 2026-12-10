@@ -78,56 +78,6 @@ func stashRowKey(s git.Stash) string {
 	return s.Name + "\x00" + s.Hash
 }
 
-// stashSelectionFor computes the selection of target inside the newest-first
-// list: Occurrence counts same-group entries above it, and the second return
-// value is the total size of its (hash, message) group.
-func stashSelectionFor(stashes []git.Stash, target git.Stash) (git.StashSelection, int) {
-	occurrence := 0
-	count := 0
-	for _, s := range stashes {
-		if s.Hash != target.Hash || strings.TrimSpace(s.Message) != strings.TrimSpace(target.Message) {
-			continue
-		}
-		if s.Name == target.Name {
-			occurrence = count
-		}
-		count++
-	}
-	return git.StashSelection{Hash: target.Hash, Message: target.Message, Occurrence: occurrence}, count
-}
-
-// captureStashTarget freezes the identity of s against the stash list of the
-// loaded snapshot on the UI thread.
-func captureStashTarget(stashes []git.Stash, s git.Stash) ops.StashTarget {
-	selection, groupCount := stashSelectionFor(stashes, s)
-	return ops.StashTarget{
-		Name:       s.Name,
-		Hash:       s.Hash,
-		Message:    s.Message,
-		Selection:  selection,
-		GroupCount: groupCount,
-	}
-}
-
-// stashSaveProblem explains why the working tree cannot be stashed right
-// now, or "" when it can. It reads the loaded snapshot only; the write
-// worker re-checks the live repository before pushing.
-func stashSaveProblem(st git.Status, includeUntracked bool) string {
-	if st.Head == "" {
-		return ops.StashErrUnborn
-	}
-	if includeUntracked {
-		if len(st.Staged)+len(st.Unstaged) == 0 {
-			return ops.StashErrNoChanges
-		}
-		return ""
-	}
-	if !ops.StashHasTrackedChanges(st) {
-		return ops.StashErrNoTracked
-	}
-	return ""
-}
-
 // stashSidebar mounts the Save, Apply and Drop dialogs of the collapsible
 // Stashes section. The section's rows — the Save Stash entry, one
 // selectable row per stash newest first, the inline action bar of the
@@ -194,7 +144,7 @@ func (a *app) openSaveStashDialog() {
 // before pushing.
 func (a *app) quickStashEnabled() bool {
 	return a.session.HasRepo() && !a.session.Busy() &&
-		stashSaveProblem(a.session.Snapshot().Status, true) == ""
+		ops.StashSaveProblem(a.session.Snapshot().Status, true) == ""
 }
 
 // quickStash is the menu's Quick Stash: the Save Stash dialog's whole-tree
@@ -319,7 +269,7 @@ func (a *app) stashActionBar(c *ui.Context, s git.Stash, busy bool) {
 // reflog that moved while the dialog was open.
 func (a *app) openApplyStashDialog(s git.Stash) {
 	st := a.stashUI()
-	st.applyTarget = captureStashTarget(a.session.Snapshot().Stashes, s)
+	st.applyTarget = ops.CaptureStashTarget(a.session.Snapshot().Stashes, s)
 	st.applyIndex = true
 	st.applyPop = false
 	st.applyOpen = true
@@ -329,14 +279,14 @@ func (a *app) openApplyStashDialog(s git.Stash) {
 // confirmation dialog. Dropping never skips this confirmation.
 func (a *app) openDropStashDialog(s git.Stash) {
 	st := a.stashUI()
-	st.dropTarget = captureStashTarget(a.session.Snapshot().Stashes, s)
+	st.dropTarget = ops.CaptureStashTarget(a.session.Snapshot().Stashes, s)
 	st.dropOpen = true
 }
 
 // popStash is the direct Pop of the inline bar and the context menu: no
 // dialog, same identity capture and worker verification as the apply path.
 func (a *app) popStash(s git.Stash) {
-	target := captureStashTarget(a.session.Snapshot().Stashes, s)
+	target := ops.CaptureStashTarget(a.session.Snapshot().Stashes, s)
 	a.session.Do("Pop "+s.Name, func(r *git.Repo) error {
 		return ops.StashApplyWithGuard(r, target.Selection, target.GroupCount, git.StashApplyOptions{Pop: true, Index: true})
 	})
@@ -346,13 +296,13 @@ func (a *app) popStash(s git.Stash) {
 // current scope: the whole-tree answer for All changes, or the selected
 // files' own answer — an unborn repository, a conflicted working tree, or
 // no file checked — for Selected files.
-func (a *app) stashSaveProblemFor(files []stashFileEntry) string {
+func (a *app) stashSaveProblemFor(files []ops.StashFileEntry) string {
 	st := a.stashUI()
 	status := a.session.Snapshot().Status
 	if st.saveScope == stashScopeSelected {
-		return stashSaveSelectedProblem(status, files, st.saveChecked)
+		return ops.StashSaveSelectedProblem(status, files, st.saveChecked)
 	}
-	return stashSaveProblem(status, st.saveUntracked)
+	return ops.StashSaveProblem(status, st.saveUntracked)
 }
 
 // stashSaveCanSubmit reports whether the Save Stash dialog can submit: not
@@ -361,7 +311,7 @@ func (a *app) stashSaveCanSubmit() bool {
 	if a.session.Busy() {
 		return false
 	}
-	files := stashSelectedFiles(a.session.Snapshot().Status, a.stashUI().saveUntracked)
+	files := ops.StashSelectedFiles(a.session.Snapshot().Status, a.stashUI().saveUntracked)
 	return a.stashSaveProblemFor(files) == ""
 }
 
@@ -378,11 +328,11 @@ func (a *app) saveStashDialog(c *ui.Context) {
 		return
 	}
 	status := a.session.Snapshot().Status
-	files := stashSelectedFiles(status, st.saveUntracked)
+	files := ops.StashSelectedFiles(status, st.saveUntracked)
 	if st.saveChecked == nil {
 		st.saveChecked = map[string]bool{}
 	}
-	stashSaveReconcile(files, st.saveChecked)
+	ops.StashSaveReconcile(files, st.saveChecked)
 
 	_, cancelled, confirmed := dialogFrame(c, p, "stash-save-modal", &st.saveOpen, "Save Stash", 460, func() {
 		ui.Field(c, "Message:", func() {
@@ -400,7 +350,7 @@ func (a *app) saveStashDialog(c *ui.Context) {
 				// Entering the file choice starts from everything checked,
 				// so a Save Stash right away takes the same files All
 				// changes would.
-				stashSaveAllChecked(stashSelectedFiles(status, st.saveUntracked), st.saveChecked)
+				ops.StashSaveAllChecked(ops.StashSelectedFiles(status, st.saveUntracked), st.saveChecked)
 			}
 		}
 		if st.saveScope == stashScopeSelected {
@@ -427,11 +377,11 @@ func (a *app) saveStashDialog(c *ui.Context) {
 // scope. Only the rows in view are built: the list is virtual, so a working
 // tree of thousands of changed files costs one frame's rows, not one row
 // per file.
-func (a *app) saveStashFileList(c *ui.Context, files []stashFileEntry) {
+func (a *app) saveStashFileList(c *ui.Context, files []ops.StashFileEntry) {
 	p := a.pal
 	st := a.stashUI()
-	st.saveList.Key = func(row int) any { return files[row].path }
-	st.saveList.Label = func(row int) string { return "Stash file " + files[row].path }
+	st.saveList.Key = func(row int) any { return files[row].Path }
+	st.saveList.Label = func(row int) string { return "Stash file " + files[row].Path }
 	ui.List(c.Key("stash-save-files-scroll"), &st.saveList, len(files)).
 		MaxHeight(240).FillWidth().
 		Rows(func(r ui.ListRow) {
@@ -442,22 +392,22 @@ func (a *app) saveStashFileList(c *ui.Context, files []stashFileEntry) {
 // saveStashFileRow renders one file of the Selected files list: the
 // checkbox that includes the file in the stash, its status letter and its
 // path.
-func (a *app) saveStashFileRow(c *ui.Context, p palette, f stashFileEntry) {
+func (a *app) saveStashFileRow(c *ui.Context, p palette, f ops.StashFileEntry) {
 	st := a.stashUI()
-	checked := st.saveChecked[f.path]
-	ui.Row(c.Key("stash-save-row-" + f.path)).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(2).Children(func() {
-		ui.Box(c).Size(16, 16).Radius(4).Background(historyStatusColor(p, f.status).Alpha(0.18)).Center().Shrink(0).Children(func() {
-			ui.Text(c, string(f.status)).FontSize(9.5).FontWeight(700).TextColor(historyStatusColor(p, f.status)).SingleLine()
+	checked := st.saveChecked[f.Path]
+	ui.Row(c.Key("stash-save-row-" + f.Path)).FillWidth().Gap(8).AlignItems(ui.Center).PaddingX(2).Children(func() {
+		ui.Box(c).Size(16, 16).Radius(4).Background(historyStatusColor(p, f.Status).Alpha(0.18)).Center().Shrink(0).Children(func() {
+			ui.Text(c, string(f.Status)).FontSize(9.5).FontWeight(700).TextColor(historyStatusColor(p, f.Status)).SingleLine()
 		})
-		cb := ui.Checkbox(c.Key("stash-save-check-"+f.path), &checked, f.path).Label("Stash " + f.path).Shrink(1).MinWidth(0)
+		cb := ui.Checkbox(c.Key("stash-save-check-"+f.Path), &checked, f.Path).Label("Stash " + f.Path).Shrink(1).MinWidth(0)
 		if cb.Changed() {
 			if st.saveChecked == nil {
 				st.saveChecked = map[string]bool{}
 			}
 			if checked {
-				st.saveChecked[f.path] = true
+				st.saveChecked[f.Path] = true
 			} else {
-				delete(st.saveChecked, f.path)
+				delete(st.saveChecked, f.Path)
 			}
 		}
 	})
@@ -498,8 +448,8 @@ func (a *app) submitSaveStash() {
 	message := strings.TrimSpace(st.saveMessage)
 	untracked := st.saveUntracked
 	if st.saveScope == stashScopeSelected {
-		files := stashSelectedFiles(a.session.Snapshot().Status, untracked)
-		paths := stashSaveSubmitPaths(files, st.saveChecked)
+		files := ops.StashSelectedFiles(a.session.Snapshot().Status, untracked)
+		paths := ops.StashSaveSubmitPaths(files, st.saveChecked)
 		a.closeSaveStashDialog()
 		a.session.Do("Save Stash", func(r *git.Repo) error {
 			return ops.StashSaveSelectedWithGuard(r, message, paths, untracked)

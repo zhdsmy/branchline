@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -122,9 +123,9 @@ func TestClipboardPatchRefusalsRunNoGit(t *testing.T) {
 	}
 
 	// Over the shared 16 MiB ceiling the refusal names the size instead.
-	prev := patchFileSizeLimit
-	patchFileSizeLimit = 32
-	t.Cleanup(func() { patchFileSizeLimit = prev })
+	prev := ops.PatchFileSizeLimit
+	ops.PatchFileSizeLimit = 32
+	t.Cleanup(func() { ops.PatchFileSizeLimit = prev })
 	h.ui.SetClipboard("diff --git a/f.txt b/f.txt\n" + strings.Repeat("x", 64))
 	clickMenuItem(t, rig, menuIDApplyPatchClipboard)
 	h.ui.Frame()

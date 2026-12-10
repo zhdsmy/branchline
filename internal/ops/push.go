@@ -233,3 +233,144 @@ func CurrentBranchOf(refs git.Refs) *git.Branch {
 	}
 	return nil
 }
+
+// SplitBranchUpstream splits a short upstream name such as "origin/feature/x"
+// into its remote and remote branch name against the repository's configured
+// remotes, preferring the longest matching remote prefix so names containing
+// slashes resolve unambiguously. The split itself is git.SplitRemoteName, the
+// same attribution the reference scan gives every remote-tracking branch.
+func SplitBranchUpstream(upstream string, remotes []string) (remote, remoteBranch string, ok bool) {
+	return git.SplitRemoteName(upstream, remotes)
+}
+
+// LiveUpstreamOf splits the branch's upstream into its remote and the branch
+// name there when the upstream exists, is not gone, and its remote is still
+// configured; the third value is false in every other case, including an
+// upstream whose remote was deleted since the tracking was set up.
+func LiveUpstreamOf(b git.Branch, remotes []string) (remote, remoteBranch string, ok bool) {
+	if b.Upstream == "" || b.Gone {
+		return "", "", false
+	}
+	return SplitBranchUpstream(b.Upstream, remotes)
+}
+
+// PushDialogDefaults derives the dialog's initial fields for one local
+// branch: the remote and remote branch name of a live upstream, or the
+// repository's default remote and the branch's own name when there is none.
+// Upstream tracking is offered exactly when the branch has no live upstream
+// yet; force and tags are never offered by default.
+func PushDialogDefaults(b git.Branch, remotes []string) (remote, dest string, setUpstream bool) {
+	if upRemote, upBranch, ok := LiveUpstreamOf(b, remotes); ok {
+		return upRemote, upBranch, false
+	}
+	return DefaultRemoteOf(git.Refs{Remotes: remotes}), b.Name, true
+}
+
+// NormalizePushDest reduces a typed remote branch name to the branch it
+// means: surrounding whitespace is never part of it, and the refs/heads/
+// prefix of a full ref is the spelling, not the name.
+func NormalizePushDest(raw string) string {
+	return strings.TrimPrefix(strings.TrimSpace(raw), "refs/heads/")
+}
+
+// PushDestProblem says why the normalized remote branch name cannot be
+// pushed to, empty when it can. It shares the character rules of the branch
+// dialogs.
+func PushDestProblem(raw string) string {
+	if NormalizePushDest(raw) == "" {
+		return "Enter a remote branch name"
+	}
+	return ValidateBranchName(NormalizePushDest(raw))
+}
+
+// PushTarget is the branch and remote a Push click sends. The worker resolves
+// it from live refs so the decision never depends on a stale snapshot. Every
+// target names its remote, its local branch and the branch it lands on, so
+// the push the user configured through push.default, remote.pushDefault or
+// branch.<name>.pushRemote can never redirect it.
+type PushTarget struct {
+	Branch      string
+	Remote      string
+	Dest        string
+	SetUpstream bool
+}
+
+// DefaultRemoteOf is the repository's primary remote: origin when there is
+// one, otherwise the first remote.
+func DefaultRemoteOf(refs git.Refs) string {
+	for _, r := range refs.Remotes {
+		if r == "origin" {
+			return r
+		}
+	}
+	if len(refs.Remotes) > 0 {
+		return refs.Remotes[0]
+	}
+	return ""
+}
+
+// Push pre-flight validation messages. The unborn-branch text is checked
+// first, so an empty repository or a not yet committed --orphan branch is
+// never misread as a detached HEAD.
+const (
+	ErrMsgPushDetached = "HEAD is detached: check out a branch to push it."
+	ErrMsgPushUnborn   = "Current branch has no commits yet: make a commit before pushing."
+	ErrMsgPushNoRemote = "The repository has no remote to push to."
+	ErrMsgPushNoBranch = "HEAD does not point to a local branch."
+)
+
+// SnapshotHeadKind classifies the HEAD state from a loaded snapshot without
+// running git: the refs half decides a born branch, and the status half — read
+// in the same snapshot — separates an unborn branch (no head yet, but a branch
+// name) from a detached HEAD (a head but no branch). The second return value
+// is false for every inconsistent combination, so the caller falls through to
+// the worker's live probe instead of trusting a snapshot torn by a concurrent
+// checkout between its two reads.
+func SnapshotHeadKind(refs git.Refs, status git.Status) (git.HEADKind, bool) {
+	if CurrentBranchOf(refs) != nil {
+		return git.HEADBranch, true
+	}
+	if status.Head == "" {
+		if status.Branch != "" && status.Branch != "(unknown)" {
+			return git.HEADUnborn, true
+		}
+		return 0, false
+	}
+	if status.Branch == "" {
+		return git.HEADDetached, true
+	}
+	return 0, false
+}
+
+// ResolvePushTarget applies the push decision to refs and the HEAD state,
+// sharing the Push dialog's defaults: the source side is validated before the
+// destination side, so an unborn branch reports before a missing remote
+// exactly like a detached HEAD does. A branch with a live upstream pushes to
+// the upstream's remote and the branch it tracks there; a branch without one
+// publishes to the default remote under its own name with upstream tracking —
+// the upstream that cannot be split against the configured remotes, because
+// its remote was deleted since the tracking was set up, counts as none. An
+// unborn branch, a detached HEAD, or a remoteless repository is a pre-flight
+// validation error. The resolved target always names its remote and branches
+// explicitly: the push never falls back to a bare git push, so neither
+// push.default nor the pushRemote configuration can redirect or widen it.
+func ResolvePushTarget(refs git.Refs, headKind git.HEADKind) (PushTarget, error) {
+	switch headKind {
+	case git.HEADUnborn:
+		return PushTarget{}, errors.New(ErrMsgPushUnborn)
+	case git.HEADDetached:
+		return PushTarget{}, errors.New(ErrMsgPushDetached)
+	}
+	b := CurrentBranchOf(refs)
+	if b == nil {
+		return PushTarget{}, errors.New(ErrMsgPushNoBranch)
+	}
+	if upRemote, upBranch, ok := LiveUpstreamOf(*b, refs.Remotes); ok {
+		return PushTarget{Branch: b.Name, Remote: upRemote, Dest: upBranch}, nil
+	}
+	remote := DefaultRemoteOf(refs)
+	if remote == "" {
+		return PushTarget{}, errors.New(ErrMsgPushNoRemote)
+	}
+	return PushTarget{Branch: b.Name, Remote: remote, Dest: b.Name, SetUpstream: true}, nil
+}
