@@ -296,21 +296,6 @@ func (st *repoSettingsUIState) hasRowErrors() bool {
 	return false
 }
 
-// rulesContentEqual compares two rule lists by what linking uses: pattern
-// and URL of every rule in order. Names are a file detail the comparison
-// ignores.
-func rulesContentEqual(a, b []git.TrackerRule) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i].Regex != b[i].Regex || a[i].URL != b[i].URL {
-			return false
-		}
-	}
-	return true
-}
-
 // tabWidthChanged reports whether the popup's choice differs from the width
 // the dialog read.
 func (st *repoSettingsUIState) tabWidthChanged() bool {
@@ -326,7 +311,7 @@ func (st *repoSettingsUIState) saveReady() bool {
 		return false
 	}
 	return st.draft() != st.expected ||
-		!rulesContentEqual(st.draftRules(), st.loadedRules) ||
+		!issuelink.RulesContentEqual(st.draftRules(), st.loadedRules) ||
 		st.tabWidthChanged()
 }
 
@@ -374,7 +359,7 @@ func (a *app) submitRepoSettings(st *repoSettingsUIState) {
 	expectedRules := slices.Clone(st.loadedRules)
 	sharedForDisplay := slices.Clone(st.sharedRules)
 	identityChanged := next != expected
-	rulesChanged := !rulesContentEqual(nextRules, expectedRules)
+	rulesChanged := !issuelink.RulesContentEqual(nextRules, expectedRules)
 	tabChanged := st.tabWidthChanged()
 	tabWidth := tabWidthOfChoice(st.tabWidthDraft)
 

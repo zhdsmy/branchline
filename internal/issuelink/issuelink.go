@@ -1,7 +1,7 @@
 // Package issuelink turns issue tracker rules into links: it compiles the
-// rules of .issuetracker files, validates a rule for editing, and splits
-// text into plain segments and links. It is pure logic — no git commands
-// run here.
+// rules of .issuetracker files, validates a rule for editing, compares rule
+// lists by what linking uses, and splits text into plain segments and
+// links. It is pure logic — no git commands run here.
 package issuelink
 
 import (
@@ -232,4 +232,19 @@ func HasLink(segs []Segment) bool {
 		}
 	}
 	return false
+}
+
+// RulesContentEqual compares two rule lists by what linking uses: pattern
+// and URL of every rule in order. Names are a file detail the comparison
+// ignores.
+func RulesContentEqual(a, b []git.TrackerRule) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Regex != b[i].Regex || a[i].URL != b[i].URL {
+			return false
+		}
+	}
+	return true
 }
