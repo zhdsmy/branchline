@@ -192,7 +192,10 @@ var menuBarSpec = []struct {
 		{menuIDStatistics, "Statistics…", ""},
 		{menuIDRepoSettings, "Repository Settings…", ""},
 	}},
-	{menu: "Window", items: nil},
+	{menu: "Window", items: []menuSpecItem{
+		{menuIDPreviousTab, "Show Previous Tab", "Ctrl+Shift+Tab"},
+		{menuIDNextTab, "Show Next Tab", "Ctrl+Tab"},
+	}},
 }
 
 // idsOfItems is the IDs of the items that carry one, in depth-first order
@@ -248,8 +251,8 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 	if items[4].Label != "Repository" {
 		t.Fatalf("fifth top-level menu = %q, want Repository", items[4].Label)
 	}
-	if items[5].Role != mygo.RoleWindowMenu {
-		t.Fatalf("sixth top-level menu role = %q, want windowMenu", items[5].Role)
+	if items[5].Role != mygo.RoleWindow {
+		t.Fatalf("sixth top-level menu role = %q, want window", items[5].Role)
 	}
 
 	if len(menuBarSpec) != len(items) {
@@ -300,6 +303,13 @@ func TestMenuBarLayoutAndAccelerators(t *testing.T) {
 		t.Error("no Close Window role item in the File menu")
 	} else if normalizeAccelerator(it.Accelerator) != normalizeAccelerator("Shift+CmdOrCtrl+W") {
 		t.Errorf("Close Window accelerator = %q, want Shift+CmdOrCtrl+W", it.Accelerator)
+	}
+	// The Window menu keeps the items of the default one around the tab
+	// cycling items.
+	for _, role := range []mygo.MenuRole{mygo.RoleMinimize, mygo.RoleZoom, mygo.RoleFront} {
+		if byRole[role] == nil {
+			t.Errorf("no %s role item in the Window menu", role)
+		}
 	}
 	if it := byRole[mygo.RoleToggleFullScreen]; it == nil {
 		t.Error("no Enter Full Screen role item in the View menu")

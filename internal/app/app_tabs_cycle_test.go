@@ -7,8 +7,8 @@ import (
 )
 
 // cycleTabsHarness builds three tabs — alpha, beta, gamma — with alpha's
-// tab active, for the keyboard cycling tests.
-func cycleTabsHarness(t *testing.T) *testHarness {
+// tab active, for the cycling tests, and the menu bar they were opened from.
+func cycleTabsHarness(t *testing.T) (*testHarness, *menuBarRig) {
 	t.Helper()
 	repoA := newGitRepo(t, "cycle-alpha")
 	repoA.CommitFile("a.txt", "one\n", "commit a1")
@@ -35,21 +35,26 @@ func cycleTabsHarness(t *testing.T) *testHarness {
 	if len(h.app.tabs) != 3 || h.app.activeTab != 0 {
 		t.Fatalf("fixture: tabs = %d active = %d, want 3 tabs with the first active", len(h.app.tabs), h.app.activeTab)
 	}
-	return h
+	return h, rig
 }
 
-// TestRepoTabCycleCtrlTab presses Ctrl+Tab through the window's real key
-// path: the active tab moves right one step per press and wraps at the
-// right end.
-func TestRepoTabCycleCtrlTab(t *testing.T) {
-	h := cycleTabsHarness(t)
+// TestRepoTabCycleShowNextTab chooses the Window menu's Show Next Tab,
+// the item Control-Tab reaches: AppKit keeps the key for its focus loop
+// rather than hand it to the content, so only the menu's key equivalent
+// carries it. The active tab moves right one step per choice and wraps at
+// the right end.
+func TestRepoTabCycleShowNextTab(t *testing.T) {
+	h, rig := cycleTabsHarness(t)
+	if got := menuItem(t, rig, menuIDNextTab).Accelerator; got != "Ctrl+Tab" {
+		t.Fatalf("Show Next Tab accelerator = %q, want Ctrl+Tab", got)
+	}
 
 	sequence := []int{1, 2, 0, 1}
 	for step, want := range sequence {
-		h.ui.Key(ui.Ctrl, ui.KeyTab)
+		clickMenuItem(t, rig, menuIDNextTab)
 		h.drain()
 		if h.app.activeTab != want {
-			t.Fatalf("Ctrl+Tab press %d: activeTab = %d, want %d — cycling right with wraparound", step+1, h.app.activeTab, want)
+			t.Fatalf("Show Next Tab %d: activeTab = %d, want %d — cycling right with wraparound", step+1, h.app.activeTab, want)
 		}
 	}
 	if h.app.session != h.app.tabs[1].session {
@@ -57,17 +62,37 @@ func TestRepoTabCycleCtrlTab(t *testing.T) {
 	}
 }
 
-// TestRepoTabCycleCtrlShiftTab presses Ctrl+Shift+Tab: the active tab moves
-// left one step per press, wrapping past the first tab to the last.
-func TestRepoTabCycleCtrlShiftTab(t *testing.T) {
-	h := cycleTabsHarness(t)
+// TestRepoTabCycleShowPreviousTab chooses Show Previous Tab, the item of
+// Control-Shift-Tab: the active tab moves left one step per choice,
+// wrapping past the first tab to the last.
+func TestRepoTabCycleShowPreviousTab(t *testing.T) {
+	h, rig := cycleTabsHarness(t)
+	if got := menuItem(t, rig, menuIDPreviousTab).Accelerator; got != "Ctrl+Shift+Tab" {
+		t.Fatalf("Show Previous Tab accelerator = %q, want Ctrl+Shift+Tab", got)
+	}
 
 	sequence := []int{2, 1, 0, 2}
 	for step, want := range sequence {
-		h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+		clickMenuItem(t, rig, menuIDPreviousTab)
 		h.drain()
 		if h.app.activeTab != want {
-			t.Fatalf("Ctrl+Shift+Tab press %d: activeTab = %d, want %d — cycling left with wraparound", step+1, h.app.activeTab, want)
+			t.Fatalf("Show Previous Tab %d: activeTab = %d, want %d — cycling left with wraparound", step+1, h.app.activeTab, want)
+		}
+	}
+}
+
+// TestRepoTabCycleMenuWaitsForDialog pins the dialog gate the other menu
+// items share: with a dialog of the main window open, Show Next Tab leaves
+// the active tab where it is.
+func TestRepoTabCycleMenuWaitsForDialog(t *testing.T) {
+	h, rig := cycleTabsHarness(t)
+	h.app.dialogOpen = true
+	// Each item is checked on its own: a forward and a backward step taken
+	// together would land on the first tab again and hide both.
+	for _, id := range []string{menuIDNextTab, menuIDPreviousTab} {
+		clickMenuItem(t, rig, id)
+		if h.app.activeTab != 0 {
+			t.Fatalf("%s ran over an open dialog: activeTab = %d, want 0", id, h.app.activeTab)
 		}
 	}
 }
@@ -75,7 +100,7 @@ func TestRepoTabCycleCtrlShiftTab(t *testing.T) {
 // TestRepoTabCycleBracketShortcuts pins the ⌘⇧] and ⌘⇧[ spellings of the
 // same cycling: right bracket forward, left bracket backward.
 func TestRepoTabCycleBracketShortcuts(t *testing.T) {
-	h := cycleTabsHarness(t)
+	h, _ := cycleTabsHarness(t)
 
 	h.ui.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
 	h.drain()
@@ -166,11 +191,11 @@ func TestRepoTabCycleBracketNeverNavigates(t *testing.T) {
 	}
 }
 
-// TestRepoTabCycleCtrlTabFromFocusedInputs pins that Ctrl+Tab and
-// Ctrl+Shift+Tab still switch tabs when the commit message box or the
-// commit search input holds focus, and never insert characters into either.
-func TestRepoTabCycleCtrlTabFromFocusedInputs(t *testing.T) {
-	h := cycleTabsHarness(t)
+// TestRepoTabCycleMenuFromFocusedInputs pins that Show Next Tab and Show
+// Previous Tab still switch tabs when the commit message box or the commit
+// search input holds focus, and leave the text of either untouched.
+func TestRepoTabCycleMenuFromFocusedInputs(t *testing.T) {
+	h, rig := cycleTabsHarness(t)
 
 	// 1. Focus the commit message TextArea on tab 0 and type text.
 	if err := h.ui.Click("Commit message"); err != nil {
@@ -182,18 +207,18 @@ func TestRepoTabCycleCtrlTabFromFocusedInputs(t *testing.T) {
 		t.Fatalf("fixture: commit message = %q, want %q", got, "keep me")
 	}
 
-	h.ui.Key(ui.Ctrl, ui.KeyTab)
+	clickMenuItem(t, rig, menuIDNextTab)
 	h.drain()
 	if h.app.activeTab != 1 {
-		t.Fatalf("Ctrl+Tab from focused commit message: activeTab = %d, want 1", h.app.activeTab)
+		t.Fatalf("Show Next Tab from focused commit message: activeTab = %d, want 1", h.app.activeTab)
 	}
-	h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+	clickMenuItem(t, rig, menuIDPreviousTab)
 	h.drain()
 	if h.app.activeTab != 0 {
-		t.Fatalf("Ctrl+Shift+Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
+		t.Fatalf("Show Previous Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
 	}
 	if got := h.app.changesView.message; got != "keep me" {
-		t.Fatalf("commit message mutated by Ctrl+Tab = %q, want %q", got, "keep me")
+		t.Fatalf("commit message mutated by the tab cycle = %q, want %q", got, "keep me")
 	}
 
 	// 2. Open History -> Search Commits on tab 0, focus the Search query TextInput, and type text.
@@ -214,32 +239,34 @@ func TestRepoTabCycleCtrlTabFromFocusedInputs(t *testing.T) {
 		t.Fatalf("fixture: search query = %q, want %q", got, "needle")
 	}
 
-	h.ui.Key(ui.Ctrl, ui.KeyTab)
+	clickMenuItem(t, rig, menuIDNextTab)
 	h.drain()
 	if h.app.activeTab != 1 {
-		t.Fatalf("Ctrl+Tab from focused search input: activeTab = %d, want 1", h.app.activeTab)
+		t.Fatalf("Show Next Tab from focused search input: activeTab = %d, want 1", h.app.activeTab)
 	}
-	h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+	clickMenuItem(t, rig, menuIDPreviousTab)
 	h.drain()
 	if h.app.activeTab != 0 {
-		t.Fatalf("Ctrl+Shift+Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
+		t.Fatalf("Show Previous Tab back to tab 0: activeTab = %d, want 0", h.app.activeTab)
 	}
 	if got := h.app.searchUI().query; got != "needle" {
-		t.Fatalf("search query mutated by Ctrl+Tab = %q, want %q", got, "needle")
+		t.Fatalf("search query mutated by the tab cycle = %q, want %q", got, "needle")
 	}
 }
 
-// TestRepoTabCycleSingleTabNoop pins the single-tab case: the cycling keys
-// do nothing at all — no switch, no error, no navigation.
+// TestRepoTabCycleSingleTabNoop pins the single-tab case: the cycling menu
+// items and keys do nothing at all — no switch, no error, no navigation.
 func TestRepoTabCycleSingleTabNoop(t *testing.T) {
 	repoA := newGitRepo(t, "cycle-single")
 	repoA.CommitFile("a.txt", "one\n", "commit a1")
 	h := newTestApp(t)
 	h.openRepo(repoA.StoreRepo())
 	h.drain()
+	rig := installMenuBar(h)
+	h.ui.Frame()
 
-	h.ui.Key(ui.Ctrl, ui.KeyTab)
-	h.ui.Key(ui.Ctrl|ui.Shift, ui.KeyTab)
+	clickMenuItem(t, rig, menuIDNextTab)
+	clickMenuItem(t, rig, menuIDPreviousTab)
 	h.ui.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
 	h.ui.Key(ui.Cmd|ui.Shift, ui.KeyBracketLeft)
 	h.drain()

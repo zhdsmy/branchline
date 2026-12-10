@@ -51,6 +51,8 @@ const (
 	menuIDLFS                 = "menu.repository.lfs"
 	menuIDStatistics          = "menu.repository.statistics"
 	menuIDRepoSettings        = "menu.repository.settings"
+	menuIDPreviousTab         = "menu.window.previous-tab"
+	menuIDNextTab             = "menu.window.next-tab"
 
 	// menuIDCustomCommandPrefix starts the ID of every command item of the
 	// Custom Commands submenu: the items are dynamic, so their index inside
@@ -203,8 +205,34 @@ func buildMenuBar(getApp func() *app, recent []recentRepoEntry) *mygo.Menu {
 			cmd(menuIDStatistics),
 			cmd(menuIDRepoSettings),
 		}},
-		{Role: mygo.RoleWindowMenu},
+		{Role: mygo.RoleWindow, Submenu: []*mygo.MenuItem{
+			{Role: mygo.RoleMinimize},
+			{Role: mygo.RoleZoom},
+			mygo.Separator(),
+			tabCycleMenuItem(getApp, menuIDPreviousTab, "Show Previous Tab", "Ctrl+Shift+Tab", -1),
+			tabCycleMenuItem(getApp, menuIDNextTab, "Show Next Tab", "Ctrl+Tab", 1),
+			mygo.Separator(),
+			{Role: mygo.RoleFront},
+		}},
 	})
+}
+
+// tabCycleMenuItem builds Show Previous Tab or Show Next Tab of the Window
+// menu, the items that carry Control-Tab and Control-Shift-Tab. AppKit keeps
+// those keys for its own key-view loop and never hands them to the window's
+// content as key events; a menu key equivalent is matched before that loop
+// runs, so the menu is the only way the keys reach the app, exactly as in
+// the browsers' Window menus. The click re-checks the dialog gate, because
+// a native menu click can arrive a frame after a dialog opened.
+func tabCycleMenuItem(getApp func() *app, id, label, accel string, delta int) *mygo.MenuItem {
+	return &mygo.MenuItem{ID: id, Label: label, Accelerator: accel, Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+		a := getApp()
+		if a == nil || a.dialogOpen {
+			return
+		}
+		a.cycleTab(delta)
+		a.redraw()
+	}}
 }
 
 // openRecentMenuItem builds the Open Recent submenu of the File menu: the
@@ -464,6 +492,11 @@ func (a *app) menuBarEnabledStates() map[string]bool {
 			}
 		}
 	}
+	// The tab cycling items of the Window menu join the table enabled, as
+	// the Open Recent items do: with a single tab they cycle to the same
+	// tab, so the dialog gate alone greys them.
+	states[menuIDPreviousTab] = true
+	states[menuIDNextTab] = true
 	if a.dialogOpen {
 		for id := range states {
 			states[id] = false
@@ -545,6 +578,19 @@ func (a *app) syncMenuBarEnabled() {
 					apply(it, want)
 				}
 			}
+		}
+	}
+
+	// The tab cycling items answer the dialog gate alone; each keeps its own
+	// memory, so only a change applies.
+	for _, id := range [...]string{menuIDPreviousTab, menuIDNextTab} {
+		want := !a.dialogOpen
+		if got, ok := a.menubarEnabled[id]; ok && got == want {
+			continue
+		}
+		a.menubarEnabled[id] = want
+		if it := a.menubar.ItemByID(id); it != nil {
+			apply(it, want)
 		}
 	}
 }
