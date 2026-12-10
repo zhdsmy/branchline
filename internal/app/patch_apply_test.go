@@ -9,6 +9,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/activity"
 )
 
 // stubPatchPicker replaces the system open dialog of Apply Patch… with fn for
@@ -853,17 +855,17 @@ func TestPatchApplyActivityRecordsCommands(t *testing.T) {
 	clickApplyPatchMenu(t, h, rig)
 	confirmPatchApply(t, h)
 
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Applying patch" {
+		if e.Label == "Applying patch" {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Applying patch entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activitySucceeded {
-		t.Fatalf("entry status = %q, want Succeeded", entry.status())
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("entry status = %q, want Succeeded", entry.Status())
 	}
 	cmds := entryCommands(t, entry)
 	found := false

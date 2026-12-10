@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/customcmd"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -215,17 +216,17 @@ func TestCustomCommandRunGitOnCommit(t *testing.T) {
 	if !h.ui.HasText("Tag commit finished") {
 		t.Fatalf("success toast missing; texts=%q", h.ui.Texts())
 	}
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Tag commit" {
+		if e.Label == "Tag commit" {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Tag commit activity entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activitySucceeded {
-		t.Fatalf("entry status = %q, want Succeeded", entry.status())
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("entry status = %q, want Succeeded", entry.Status())
 	}
 }
 
@@ -326,7 +327,7 @@ func TestCustomCommandConfirmDialogCancelAndRun(t *testing.T) {
 		t.Fatalf("the canceled command still tagged: %q", out)
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Tag branch" {
+		if e.Label == "Tag branch" {
 			t.Fatal("the canceled command recorded an activity entry")
 		}
 	}
@@ -383,17 +384,17 @@ func TestCustomCommandRunFailure(t *testing.T) {
 	if h.ui.HasText("Always fails finished") {
 		t.Fatal("the failed command toasted a success")
 	}
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Always fails" {
+		if e.Label == "Always fails" {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Always fails activity entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activityFailed {
-		t.Fatalf("entry status = %q, want Failed", entry.status())
+	if entry.Status() != activity.Failed {
+		t.Fatalf("entry status = %q, want Failed", entry.Status())
 	}
 }
 
@@ -437,7 +438,7 @@ func TestCustomCommandRunDeletedBeforeRun(t *testing.T) {
 		t.Fatalf("the deleted command still tagged: %q", out)
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Tag branch" {
+		if e.Label == "Tag branch" {
 			t.Fatal("the deleted command recorded an activity entry")
 		}
 	}

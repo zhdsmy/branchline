@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -21,11 +22,11 @@ func requireCommandLogComplete(t *testing.T, l *git.CommandLog) {
 
 // entryCommands is e's recorded commands for a test that asserts from
 // them; it fails when the log dropped records (see requireCommandLogComplete).
-func entryCommands(t *testing.T, e *activityEntry) []git.CommandRecord {
+func entryCommands(t *testing.T, e *activity.Entry) []git.CommandRecord {
 	t.Helper()
-	cmds, dropped := e.commands()
+	cmds, dropped := e.Commands()
 	if dropped > 0 {
-		t.Fatalf("the activity entry %q dropped %d record(s) past the %d-entry cap: assertions read only a prefix of the commands it ran, so what did not run is invisible", e.label, dropped, git.MaxLoggedCommands)
+		t.Fatalf("the activity entry %q dropped %d record(s) past the %d-entry cap: assertions read only a prefix of the commands it ran, so what did not run is invisible", e.Label, dropped, git.MaxLoggedCommands)
 	}
 	return cmds
 }

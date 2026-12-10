@@ -19,6 +19,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -858,16 +859,16 @@ func TestSubmoduleUpdateEntersActivity(t *testing.T) {
 	}
 	h.drain()
 
-	var updateEntry *activityEntry
+	var updateEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodule lib") {
+		if strings.Contains(e.Label, "Update submodule lib") {
 			updateEntry = e
 		}
 	}
 	if updateEntry == nil {
 		labels := []string{}
 		for _, e := range activityEntries(h) {
-			labels = append(labels, e.label)
+			labels = append(labels, e.Label)
 		}
 		t.Fatalf("no Update submodule entry among the activity entries %q", labels)
 	}
@@ -919,9 +920,9 @@ func TestSubmoduleUpdateRefusesWhenPathRemoved(t *testing.T) {
 	if err == nil {
 		t.Fatal("the update of a removed submodule succeeded, want the guard's refusal")
 	}
-	var updateEntry *activityEntry
+	var updateEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodule") {
+		if strings.Contains(e.Label, "Update submodule") {
 			updateEntry = e
 		}
 	}
@@ -974,8 +975,8 @@ func TestSubmoduleUpdateAheadConfirmCancel(t *testing.T) {
 	mustClick(t, h, "Cancel")
 	h.drain()
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodule") {
-			t.Fatalf("Cancel still ran the update %q", e.label)
+		if strings.Contains(e.Label, "Update submodule") {
+			t.Fatalf("Cancel still ran the update %q", e.Label)
 		}
 	}
 	if got := submoduleGit(t, super, "lib", "rev-parse", "HEAD"); got != headBefore {
@@ -1055,9 +1056,9 @@ func TestSubmoduleUpdateConfirmStateChangedRefuses(t *testing.T) {
 	if err == nil {
 		t.Fatal("the update of a changed submodule succeeded, want the re-check's refusal")
 	}
-	var updateEntry *activityEntry
+	var updateEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodule") {
+		if strings.Contains(e.Label, "Update submodule") {
 			updateEntry = e
 		}
 	}
@@ -1227,8 +1228,8 @@ func TestMenuBarUpdateSubmodulesConfirmListsAll(t *testing.T) {
 	mustClick(t, h, "Cancel")
 	h.drain()
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodules") {
-			t.Fatalf("Cancel still ran the update %q", e.label)
+		if strings.Contains(e.Label, "Update submodules") {
+			t.Fatalf("Cancel still ran the update %q", e.Label)
 		}
 	}
 }

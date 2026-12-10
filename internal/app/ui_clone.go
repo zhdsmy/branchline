@@ -374,7 +374,7 @@ func (a *app) runClone(st *cloneUIState) {
 	// check, exactly as the session's write path closes its entries. The
 	// record's repository is the folder the clone creates, which is what the
 	// repository will be named.
-	entry := a.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	entry := a.activity.Begin(name, "Cloning "+git.BoundActivityLabel(url))
 	// The clone opens in the tab it started in, wherever the user is when
 	// it finishes (see openRepoFrom).
 	origin := a.currentTab()
@@ -383,9 +383,9 @@ func (a *app) runClone(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.log)
+		top, err := cloneInto(ctx, url, parentInput, name, prefs, ask, creds, entry.CommandLog)
 		a.post(func() {
-			a.activity.finishEntry(entry, err)
+			a.activity.Finish(entry, err)
 			if !st.open || st.gen != gen {
 				return
 			}
@@ -478,7 +478,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 
 	// As in runClone: the entry opens on the UI thread and closes in the
 	// completion before the generation check.
-	entry := a.activity.begin(name, "Cloning "+git.BoundActivityLabel(url))
+	entry := a.activity.Begin(name, "Cloning "+git.BoundActivityLabel(url))
 	// The clone opens in the tab it started in, wherever the user is when
 	// it finishes (see openRepoFrom).
 	origin := a.currentTab()
@@ -487,9 +487,9 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 	a.spawn(func() {
 		defer cancel()
 		defer st2.syncWorkerDone()
-		top, err := cloneIntoSSH(ctx, url, remote, name, prefs, ask, entry.log)
+		top, err := cloneIntoSSH(ctx, url, remote, name, prefs, ask, entry.CommandLog)
 		a.post(func() {
-			a.activity.finishEntry(entry, err)
+			a.activity.Finish(entry, err)
 			if !st.open || st.gen != gen {
 				return
 			}

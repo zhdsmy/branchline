@@ -1185,11 +1185,11 @@ func mergeCommands(records []git.CommandRecord) int {
 // the absence checks reading these records.
 func finishWriteCommands(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
-	entries := h.app.session.activity.entries
+	entries := h.app.session.activity.Entries
 	if len(entries) == 0 {
 		t.Fatal("no activity entries recorded")
 	}
-	records, dropped := entries[len(entries)-1].commands()
+	records, dropped := entries[len(entries)-1].Commands()
 	if dropped > 0 {
 		t.Fatalf("the finish write's activity log dropped %d record(s) past the %d-entry cap: a merge among them would be invisible", dropped, git.MaxLoggedCommands)
 	}

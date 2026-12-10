@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -102,12 +103,12 @@ func (a *app) runBranchBatchAction(label string, work func(repo *git.Repo) (stri
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := work(repo)
-		return noted(note, err)
+		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
 		}
-		if note := syncNote(err); note != "" {
+		if note := activity.Note(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
 		}

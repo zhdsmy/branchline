@@ -13,6 +13,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -40,8 +41,8 @@ func newActivityTester(t *testing.T, h *testHarness) *ui.Tester {
 }
 
 // activityEntries is the session's record list, for assertions only.
-func activityEntries(h *testHarness) []*activityEntry {
-	return h.app.session.activity.entries
+func activityEntries(h *testHarness) []*activity.Entry {
+	return h.app.session.activity.Entries
 }
 
 // mirrorActivityCommands copies every command recorded in Activity write
@@ -51,13 +52,13 @@ func activityEntries(h *testHarness) []*activityEntry {
 // through t.Errorf, which is safe from whichever goroutine fires onChange:
 // dst would otherwise miss the dropped commands silently.
 func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
-	seen := map[*activityEntry]int{}
-	prev := a.session.activity.onChange
-	a.session.activity.onChange = func() {
-		for _, e := range a.session.activity.entries {
-			cmds, dropped := e.commands()
+	seen := map[*activity.Entry]int{}
+	prev := a.session.activity.OnChange
+	a.session.activity.OnChange = func() {
+		for _, e := range a.session.activity.Entries {
+			cmds, dropped := e.Commands()
 			if dropped > 0 {
-				t.Errorf("the activity entry %q dropped %d record(s) past the %d-entry cap: the mirrored command log misses them", e.label, dropped, git.MaxLoggedCommands)
+				t.Errorf("the activity entry %q dropped %d record(s) past the %d-entry cap: the mirrored command log misses them", e.Label, dropped, git.MaxLoggedCommands)
 			}
 			for _, cmd := range cmds[seen[e]:] {
 				var err error
@@ -82,12 +83,12 @@ func mirrorActivityCommands(t *testing.T, a *app, dst *git.CommandLog) {
 // fixedActivityClock pins the records' clock so durations and timestamps
 // read exactly in assertions.
 func fixedActivityClock(h *testHarness, now time.Time) {
-	h.app.session.activity.now = func() time.Time { return now }
+	h.app.session.activity.Now = func() time.Time { return now }
 }
 
 // activityRowLabel is the accessible name of one record's list row.
-func activityRowLabel(e *activityEntry) string {
-	return "Activity " + e.label + ", " + e.repo + ", " + e.status()
+func activityRowLabel(e *activity.Entry) string {
+	return "Activity " + e.Label + ", " + e.Repo + ", " + e.Status()
 }
 
 // commitOneChange drives the product's smallest successful write sequence:
@@ -123,17 +124,17 @@ func TestActivityCommitRecordsSucceededWrite(t *testing.T) {
 	if len(activityEntries(h)) == 0 {
 		t.Fatal("no Activity entries after a commit")
 	}
-	var commitEntry *activityEntry
+	var commitEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Commit" {
+		if e.Label == "Commit" {
 			commitEntry = e
 		}
 	}
 	if commitEntry == nil {
 		t.Fatalf("no Commit entry among %d entries", len(activityEntries(h)))
 	}
-	if !commitEntry.done || commitEntry.status() != activitySucceeded {
-		t.Fatalf("commit entry status = %q, want Succeeded", commitEntry.status())
+	if !commitEntry.Done || commitEntry.Status() != activity.Succeeded {
+		t.Fatalf("commit entry status = %q, want Succeeded", commitEntry.Status())
 	}
 
 	row, ok := tt.AccessByRole(ui.RoleListItem, activityRowLabel(commitEntry))
@@ -187,17 +188,17 @@ func TestActivityFailedWriteShowsExitCodeStderrAndError(t *testing.T) {
 		t.Fatal("setup: the failing fetch produced no ActionErr, so the entry assertions below would be vacuous")
 	}
 
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Add remote upstream" {
+		if e.Label == "Add remote upstream" {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Add remote upstream entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activityFailed {
-		t.Fatalf("entry status = %q, want Failed", entry.status())
+	if entry.Status() != activity.Failed {
+		t.Fatalf("entry status = %q, want Failed", entry.Status())
 	}
 
 	tt := newActivityTester(t, h)
@@ -210,8 +211,8 @@ func TestActivityFailedWriteShowsExitCodeStderrAndError(t *testing.T) {
 	if !tt.HasText("does not appear to be a git repository") {
 		t.Fatalf("details missing the fetch's stderr; texts=%q", tt.Texts())
 	}
-	if entry.err == "" || !strings.Contains(entry.err, "does not appear to be a git repository") {
-		t.Fatalf("entry error text = %q, want the operation error", entry.err)
+	if entry.Err == "" || !strings.Contains(entry.Err, "does not appear to be a git repository") {
+		t.Fatalf("entry error text = %q, want the operation error", entry.Err)
 	}
 	if !tt.HasText("$ git fetch") {
 		t.Fatalf("details missing the failing fetch command line; texts=%q", tt.Texts())
@@ -277,7 +278,7 @@ func TestActivityReadsProduceNoEntries(t *testing.T) {
 		for _, cmd := range cmds {
 			for _, readCmd := range []string{"$ git log", "$ git rev-list", "$ git for-each-ref", "$ git status", "$ git diff"} {
 				if strings.HasPrefix(cmd.Command, readCmd) {
-					t.Fatalf("entry %q carries read command %q: the reload's reads mixed into a write record", e.label, cmd.Command)
+					t.Fatalf("entry %q carries read command %q: the reload's reads mixed into a write record", e.Label, cmd.Command)
 				}
 			}
 		}
@@ -328,9 +329,9 @@ func TestActivityRedactsCredentials(t *testing.T) {
 	clickDialogButton(t, h, "Add Remote")
 	h.drain()
 
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Add remote upstream" {
+		if e.Label == "Add remote upstream" {
 			entry = e
 		}
 	}
@@ -348,8 +349,8 @@ func TestActivityRedactsCredentials(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(entry.err, "s3cret-token") {
-		t.Fatalf("the entry's error text leaks the token: %q", entry.err)
+	if strings.Contains(entry.Err, "s3cret-token") {
+		t.Fatalf("the entry's error text leaks the token: %q", entry.Err)
 	}
 
 	tt := newActivityTester(t, h)
@@ -394,8 +395,8 @@ func TestActivityRunningEntryEndsAcrossRepoSwitch(t *testing.T) {
 		t.Fatalf("a started write produced %d entries, want 1", len(activityEntries(h)))
 	}
 	entry := activityEntries(h)[0]
-	if entry.status() != activityRunning {
-		t.Fatalf("entry status while gated = %q, want Running", entry.status())
+	if entry.Status() != activity.Running {
+		t.Fatalf("entry status while gated = %q, want Running", entry.Status())
 	}
 
 	// The window shows the running record; the tester built after the
@@ -411,7 +412,7 @@ func TestActivityRunningEntryEndsAcrossRepoSwitch(t *testing.T) {
 
 	// Commands the worker records while running are visible without waiting
 	// for the end: model-level, the shared log already answers.
-	logProbe := entry.log
+	logProbe := entry.CommandLog
 	logProbe.Record([]string{"add", "--", "new.txt"}, []byte(""), "", nil)
 	tt2 := newActivityTester(t, h)
 	if !tt2.HasText("$ git add -- new.txt") {
@@ -426,14 +427,14 @@ func TestActivityRunningEntryEndsAcrossRepoSwitch(t *testing.T) {
 	h.queue.ReleaseWorker(writeWorker)
 	h.drain()
 
-	if entry.status() == activityRunning {
+	if entry.Status() == activity.Running {
 		t.Fatal("the entry stayed Running after its operation finished across a repository switch")
 	}
-	if !entry.done {
+	if !entry.Done {
 		t.Fatal("the entry never closed")
 	}
-	if entry.status() != activitySucceeded {
-		t.Fatalf("entry status = %q, want Succeeded: staging still succeeded for the repository it ran in", entry.status())
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("entry status = %q, want Succeeded: staging still succeeded for the repository it ran in", entry.Status())
 	}
 }
 
@@ -532,7 +533,7 @@ func TestActivityClearFinished(t *testing.T) {
 	writeWorker := h.queue.WaitWorker(t)
 	runningCount := 0
 	for _, e := range activityEntries(h) {
-		if !e.done {
+		if !e.Done {
 			runningCount++
 		}
 	}
@@ -550,8 +551,8 @@ func TestActivityClearFinished(t *testing.T) {
 		t.Fatalf("after Clear Finished the list holds %d entries, want only the %d running one(s); finished count was %d", len(activityEntries(h)), runningCount, finishedCount)
 	}
 	for _, e := range activityEntries(h) {
-		if e.done {
-			t.Fatalf("finished entry %q survived Clear Finished", e.label)
+		if e.Done {
+			t.Fatalf("finished entry %q survived Clear Finished", e.Label)
 		}
 	}
 	btn, _ = tt.AccessByRole(ui.RoleButton, "Clear Finished")
@@ -567,19 +568,19 @@ func TestActivityClearFinished(t *testing.T) {
 // The list keeps at most a hundred records: older ones drop off, and the
 // newest first ordering holds across real operations.
 func TestActivityKeepsNewestHundred(t *testing.T) {
-	l := newActivityLog()
+	l := activity.New()
 	for i := 0; i < 120; i++ {
-		l.begin("repo", "Op")
+		l.Begin("repo", "Op")
 	}
-	if len(l.entries) != activityMaxEntries {
-		t.Fatalf("after 120 begins the list holds %d entries, want %d", len(l.entries), activityMaxEntries)
+	if len(l.Entries) != activity.MaxEntries {
+		t.Fatalf("after 120 begins the list holds %d entries, want %d", len(l.Entries), activity.MaxEntries)
 	}
-	firstSeq := l.entries[0].seq
+	firstSeq := l.Entries[0].Seq
 	if firstSeq != 21 {
 		t.Fatalf("oldest kept entry seq = %d, want 21: the newest hundred survive", firstSeq)
 	}
-	if l.entries[len(l.entries)-1].seq != 120 {
-		t.Fatalf("newest kept entry seq = %d, want 120", l.entries[len(l.entries)-1].seq)
+	if l.Entries[len(l.Entries)-1].Seq != 120 {
+		t.Fatalf("newest kept entry seq = %d, want 120", l.Entries[len(l.Entries)-1].Seq)
 	}
 
 	// Real writes through the session land newest-last in the model and
@@ -596,8 +597,8 @@ func TestActivityKeepsNewestHundred(t *testing.T) {
 	if len(entries) < 2 {
 		t.Fatalf("want at least 2 entries, got %d", len(entries))
 	}
-	if entries[len(entries)-1].label != "Commit" {
-		t.Fatalf("newest entry label = %q, want Commit", entries[len(entries)-1].label)
+	if entries[len(entries)-1].Label != "Commit" {
+		t.Fatalf("newest entry label = %q, want Commit", entries[len(entries)-1].Label)
 	}
 	tt := newActivityTester(t, h)
 	commitRect, okCommit := tt.Find("Activity Commit, activity-order, Succeeded")
@@ -637,9 +638,9 @@ func TestActivitySelectionAndEmptyState(t *testing.T) {
 
 	// Click the older record: its details replace the default newest one.
 	entries := activityEntries(h)
-	var stageEntry, commitEntry *activityEntry
+	var stageEntry, commitEntry *activity.Entry
 	for _, e := range entries {
-		switch e.label {
+		switch e.Label {
 		case "Stage":
 			stageEntry = e
 		case "Commit":
@@ -727,8 +728,8 @@ func TestActivityEntriesNotifyWindowHook(t *testing.T) {
 	h := newTestApp(t)
 	installActivityHooks(h)
 	fired := 0
-	wrapped := h.app.session.activity.onChange
-	h.app.session.activity.onChange = func() {
+	wrapped := h.app.session.activity.OnChange
+	h.app.session.activity.OnChange = func() {
 		fired++
 		if wrapped != nil {
 			wrapped()
@@ -745,46 +746,25 @@ func TestActivityEntriesNotifyWindowHook(t *testing.T) {
 	}
 	// The production hook never dereferences a nil window.
 	h.app.closeActivityWindow()
-	if h.app.session.activity.onChange == nil {
+	if h.app.session.activity.OnChange == nil {
 		t.Fatal("the app wires no change hook: an open Activity window would never repaint when an operation ends")
 	}
 }
 
-// Duration formatting is compact and stable: milliseconds under a second,
-// one decimal under a minute, minutes after that.
+// An entry's duration reads the session log's replaceable clock: a fixed
+// start and end format exactly.
 func TestActivityDurationFormat(t *testing.T) {
-	cases := []struct {
-		d    time.Duration
-		want string
-	}{
-		{0, "0ms"},
-		{340 * time.Millisecond, "340ms"},
-		{999 * time.Millisecond, "999ms"},
-		{time.Second, "1s"},
-		{1500 * time.Millisecond, "1.5s"},
-		{59 * time.Second, "59s"},
-		{time.Minute, "1m"},
-		{time.Minute + 5*time.Second, "1m 5s"},
-	}
-	for _, tc := range cases {
-		if got := formatActivityDuration(tc.d); got != tc.want {
-			t.Errorf("formatActivityDuration(%v) = %q, want %q", tc.d, got, tc.want)
-		}
-	}
-
-	// The entry duration reads the replaceable clock: a fixed start and end
-	// format exactly.
 	h := newTestApp(t)
 	l := h.app.session.activity
 	base := time.Date(2025, 5, 15, 10, 30, 0, 0, time.UTC)
 	fixedActivityClock(h, base)
-	e := l.begin("repo", "Op")
-	if got := formatActivityDuration(e.duration(base.Add(2 * time.Second))); got != "2s" {
+	e := l.Begin("repo", "Op")
+	if got := activity.FormatDuration(e.Duration(base.Add(2 * time.Second))); got != "2s" {
 		t.Fatalf("running duration = %q, want 2s", got)
 	}
-	l.finishEntry(e, nil)
+	l.Finish(e, nil)
 	// The clock did not move: a zero-length operation formats as 0ms.
-	if got := formatActivityDuration(e.duration(base)); got != "0ms" {
+	if got := activity.FormatDuration(e.Duration(base)); got != "0ms" {
 		t.Fatalf("finished duration = %q, want 0ms", got)
 	}
 }
@@ -823,19 +803,19 @@ func TestActivityLocalCloneRecordsCommands(t *testing.T) {
 	if h.app.cloneUI().open {
 		t.Fatalf("setup: dialog stayed open after cloning; err %q", h.app.cloneUI().err)
 	}
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.HasPrefix(e.label, "Cloning ") {
+		if strings.HasPrefix(e.Label, "Cloning ") {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Cloning entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activitySucceeded {
-		t.Fatalf("clone entry status = %q, want Succeeded", entry.status())
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("clone entry status = %q, want Succeeded", entry.Status())
 	}
-	cmds, dropped := entry.commands()
+	cmds, dropped := entry.Commands()
 	foundClone := false
 	for _, cmd := range cmds {
 		if strings.HasPrefix(cmd.Command, "$ git clone ") {
@@ -870,13 +850,13 @@ func TestActivityDroppedCommandsShown(t *testing.T) {
 	installActivityHooks(h)
 
 	l := h.app.session.activity
-	entry := l.begin("repo", "Op")
+	entry := l.Begin("repo", "Op")
 	for i := 0; i < 70; i++ {
-		entry.log.Record([]string{"rev-parse", "HEAD"}, nil, "", nil)
+		entry.CommandLog.Record([]string{"rev-parse", "HEAD"}, nil, "", nil)
 	}
-	l.finishEntry(entry, nil)
+	l.Finish(entry, nil)
 
-	cmds, dropped := entry.commands()
+	cmds, dropped := entry.Commands()
 	if dropped == 0 {
 		t.Fatalf("setup: the log dropped nothing after 70 records (kept %d)", len(cmds))
 	}
@@ -1220,17 +1200,17 @@ func TestActivityCloneRedactsCredentials(t *testing.T) {
 	openCloneDialog(t, h)
 	cloningInto(t, h, secretURL, parent)
 
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.HasPrefix(e.label, "Cloning ") {
+		if strings.HasPrefix(e.Label, "Cloning ") {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Cloning entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activityFailed {
-		t.Fatalf("clone against discard port status = %q, want Failed", entry.status())
+	if entry.Status() != activity.Failed {
+		t.Fatalf("clone against discard port status = %q, want Failed", entry.Status())
 	}
 	cmds := entryCommands(t, entry)
 	if len(cmds) == 0 {
@@ -1239,11 +1219,11 @@ func TestActivityCloneRedactsCredentials(t *testing.T) {
 
 	tt := newActivityTester(t, h)
 	for _, secret := range []string{userToken, queryToken} {
-		if strings.Contains(entry.label, secret) {
-			t.Fatalf("clone entry label leaks %q: %q", secret, entry.label)
+		if strings.Contains(entry.Label, secret) {
+			t.Fatalf("clone entry label leaks %q: %q", secret, entry.Label)
 		}
-		if strings.Contains(entry.err, secret) {
-			t.Fatalf("clone entry error leaks %q: %q", secret, entry.err)
+		if strings.Contains(entry.Err, secret) {
+			t.Fatalf("clone entry error leaks %q: %q", secret, entry.Err)
 		}
 		for _, cmd := range cmds {
 			for _, text := range []string{cmd.Command, cmd.Stdout, cmd.Stderr} {
@@ -1258,8 +1238,8 @@ func TestActivityCloneRedactsCredentials(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(entry.label, "127.0.0.1:9/repo.git") {
-		t.Fatalf("clone entry label dropped host/path: %q", entry.label)
+	if !strings.Contains(entry.Label, "127.0.0.1:9/repo.git") {
+		t.Fatalf("clone entry label dropped host/path: %q", entry.Label)
 	}
 }
 
@@ -1276,10 +1256,10 @@ func TestActivityLocalSyncOperationsRecordCommands(t *testing.T) {
 	openSyncRepo(t, h, repo.StoreRepo())
 
 	// entriesWith collects the entries carrying label in order.
-	entriesWith := func(label string) []*activityEntry {
-		var out []*activityEntry
+	entriesWith := func(label string) []*activity.Entry {
+		var out []*activity.Entry
 		for _, e := range activityEntries(h) {
-			if e.label == label {
+			if e.Label == label {
 				out = append(out, e)
 			}
 		}
@@ -1292,8 +1272,8 @@ func TestActivityLocalSyncOperationsRecordCommands(t *testing.T) {
 			t.Fatalf("no %q entry", label)
 		}
 		entry := entries[len(entries)-1]
-		if entry.status() != activitySucceeded {
-			t.Fatalf("%q entry status = %q, want Succeeded (err %q)", label, entry.status(), entry.err)
+		if entry.Status() != activity.Succeeded {
+			t.Fatalf("%q entry status = %q, want Succeeded (err %q)", label, entry.Status(), entry.Err)
 		}
 		cmds := entryCommands(t, entry)
 		found := false

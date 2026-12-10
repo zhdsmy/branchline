@@ -126,13 +126,13 @@ func TestDialogFocusDeinitSubmoduleEnterCancels(t *testing.T) {
 		t.Fatal("the deinit dialog state is still open after Enter")
 	}
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Deinit submodule") {
-			t.Fatalf("Enter ran the destructive write %q", e.label)
+		if strings.Contains(e.Label, "Deinit submodule") {
+			t.Fatalf("Enter ran the destructive write %q", e.Label)
 		}
 		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
-				t.Fatalf("git submodule deinit ran although Enter must cancel; entry %q commands %v", e.label, commands)
+				t.Fatalf("git submodule deinit ran although Enter must cancel; entry %q commands %v", e.Label, commands)
 			}
 		}
 	}
@@ -645,13 +645,13 @@ func TestDialogFocusDeinitSubmoduleSpaceCancels(t *testing.T) {
 		t.Fatalf("deinit dialog state after Space = open:%v discard:%v, want both false", st.deinitOpen, st.deinitDiscard)
 	}
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Deinit submodule") {
-			t.Fatalf("Space ran the destructive write %q", e.label)
+		if strings.Contains(e.Label, "Deinit submodule") {
+			t.Fatalf("Space ran the destructive write %q", e.Label)
 		}
 		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
-				t.Fatalf("git submodule deinit ran although Space must cancel; entry %q commands %v", e.label, commands)
+				t.Fatalf("git submodule deinit ran although Space must cancel; entry %q commands %v", e.Label, commands)
 			}
 		}
 	}

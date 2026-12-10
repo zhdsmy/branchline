@@ -506,8 +506,8 @@ func TestRepoTabBackgroundWriteLandsInOwningTab(t *testing.T) {
 	}
 	countCommits := func() int {
 		n := 0
-		for _, e := range h.app.activity.entries {
-			if e.label == "Commit" {
+		for _, e := range h.app.activity.Entries {
+			if e.Label == "Commit" {
 				n++
 			}
 		}

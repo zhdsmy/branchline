@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -44,16 +45,16 @@ func worktreeNewConfirmButton(t *testing.T, h *testHarness) (ui.AccessInfo, bool
 // dropped and assertNoWorktreeAdd would pass on a prefix.
 func worktreeNewCreateLog(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Create worktree") {
+		if strings.Contains(e.Label, "Create worktree") {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Create worktree entry among %d activity entries", len(activityEntries(h)))
 	}
-	commands, dropped := entry.commands()
+	commands, dropped := entry.Commands()
 	if dropped > 0 {
 		t.Fatalf("the Create worktree entry dropped %d command record(s): the no-worktree-add assertion is unreliable", dropped)
 	}

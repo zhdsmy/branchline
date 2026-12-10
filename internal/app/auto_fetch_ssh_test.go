@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
@@ -141,8 +142,8 @@ func TestAutoFetchNeverPromptsLoopbackSSH(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("automatic Activity entries = %d, want exactly 1 — the fetch must run and fail", len(entries))
 	}
-	if status := entries[0].status(); status != activityFailed {
-		t.Fatalf("automatic fetch entry status = %q, want %q — the cancelled question must fail it", status, activityFailed)
+	if status := entries[0].Status(); status != activity.Failed {
+		t.Fatalf("automatic fetch entry status = %q, want %q — the cancelled question must fail it", status, activity.Failed)
 	}
 	if h.ui.HasText("The remote host requires password") {
 		t.Fatalf("the automatic fetch opened the password dialog; texts=%q", h.ui.Texts())

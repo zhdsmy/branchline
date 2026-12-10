@@ -103,8 +103,8 @@ func TestCustomCommandStashMovedRefusalToastOnly(t *testing.T) {
 		t.Fatal("the refused command still wrote its file")
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Write stash file" {
-			t.Fatalf("the refused command started a write: activity entry status %q", e.status())
+		if e.Label == "Write stash file" {
+			t.Fatalf("the refused command started a write: activity entry status %q", e.Status())
 		}
 	}
 }
@@ -288,8 +288,8 @@ func TestCustomCommandStashVerifyCompletesWhileBusyToasts(t *testing.T) {
 		t.Fatal("the busy-refused stash command still wrote its file")
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Write stash file" {
-			t.Fatalf("the busy-refused stash command recorded an activity entry: %q", e.status())
+		if e.Label == "Write stash file" {
+			t.Fatalf("the busy-refused stash command recorded an activity entry: %q", e.Status())
 		}
 	}
 	if out, err := tryGitCommand(repo.Path(), "rev-parse", "--verify", "refs/tags/cc-busy-other"); err != nil {

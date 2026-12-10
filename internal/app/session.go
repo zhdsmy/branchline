@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -134,7 +135,7 @@ type repoSession struct {
 	// callback — before the repository-generation check, because the record
 	// of an operation that ran must end even when its user-facing result is
 	// dropped for a repository switch.
-	activity *activityLog
+	activity *activity.Log
 
 	// onFirstLoad runs on the UI thread once per repository generation,
 	// right after the first snapshot load succeeds, so secondary
@@ -160,7 +161,7 @@ func newRepoSession(post, spawn func(func()), openRepo func(store.Repo) *git.Rep
 		readSeq:          map[string]uint64{},
 		readCancels:      map[string]*readCancel{},
 		commitGraphTried: map[string]bool{},
-		activity:         newActivityLog(),
+		activity:         activity.New(),
 		diffPrefs:        &diffPrefs{},
 	}
 }
@@ -509,8 +510,8 @@ func (s *repoSession) doThen(label string, fn func(*git.Repo) error, after func(
 	if !s.hasRepo || s.repo == nil || fn == nil || s.busy {
 		return false
 	}
-	entry := s.activity.begin(s.meta.Name, label)
-	repo := s.repo.WithCommandLog(entry.log)
+	entry := s.activity.Begin(s.meta.Name, label)
+	repo := s.repo.WithCommandLog(entry.CommandLog)
 	repoGen := s.repoGen
 	// Advance loadGen so an in-flight read started before this write cannot
 	// publish pre-mutation state while or after the write runs.
@@ -523,7 +524,7 @@ func (s *repoSession) doThen(label string, fn func(*git.Repo) error, after func(
 	s.spawn(func() {
 		err := fn(repo)
 		s.post(func() {
-			s.activity.finishEntry(entry, err)
+			s.activity.Finish(entry, err)
 			if s.repoGen != repoGen {
 				return
 			}

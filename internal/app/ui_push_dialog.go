@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/repository"
 )
@@ -390,12 +391,12 @@ func (a *app) submitPushDialog() {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := pushDialogWithGuard(repo, req)
-		return noted(note, err)
+		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
 		}
-		if note := syncNote(err); note != "" {
+		if note := activity.Note(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
 		}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -232,7 +233,7 @@ func (a *app) submitPullDialog() {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := remoteBranchPullWithGuard(repo, remote, branch, expectBranch, expectHead, rebase, stash)
-		return noted(note, err)
+		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
@@ -240,7 +241,7 @@ func (a *app) submitPullDialog() {
 		// A pull fetches before it merges: its end restarts the automatic
 		// fetch's interval like a fetch's does.
 		noteRepoFetched(a)
-		if note := syncNote(err); note != "" {
+		if note := activity.Note(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
 		}

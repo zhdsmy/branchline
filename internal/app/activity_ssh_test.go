@@ -3,15 +3,17 @@ package app
 import (
 	"strings"
 	"testing"
+
+	"github.com/zhdsmy/branchline/internal/activity"
 )
 
 // activityEntryByLabel finds the one entry with label, failing the test when
 // it is missing.
-func activityEntryByLabel(t *testing.T, h *testHarness, label string) *activityEntry {
+func activityEntryByLabel(t *testing.T, h *testHarness, label string) *activity.Entry {
 	t.Helper()
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == label {
+		if e.Label == label {
 			entry = e
 		}
 	}
@@ -23,9 +25,9 @@ func activityEntryByLabel(t *testing.T, h *testHarness, label string) *activityE
 
 // assertGitCommandsRecorded verifies the entry carries the git command itself
 // — never an ssh shell invocation — and no askpass protocol bytes.
-func assertGitCommandsRecorded(t *testing.T, e *activityEntry, prefix string) {
+func assertGitCommandsRecorded(t *testing.T, e *activity.Entry, prefix string) {
 	t.Helper()
-	cmds, dropped := e.commands()
+	cmds, dropped := e.Commands()
 	found := false
 	for _, cmd := range cmds {
 		if strings.HasPrefix(cmd.Command, prefix) {
@@ -41,7 +43,7 @@ func assertGitCommandsRecorded(t *testing.T, e *activityEntry, prefix string) {
 		}
 	}
 	if !found {
-		t.Fatalf("entry %q carries no command starting %q; commands=%q dropped=%d", e.label, prefix, commandLines(cmds), dropped)
+		t.Fatalf("entry %q carries no command starting %q; commands=%q dropped=%d", e.Label, prefix, commandLines(cmds), dropped)
 	}
 }
 
@@ -69,8 +71,8 @@ func TestActivityLoopbackSSHBranchWrite(t *testing.T) {
 	h.drain()
 
 	entry := activityEntryByLabel(t, h, "Create branch activity-ssh-branch")
-	if entry.status() != activitySucceeded {
-		t.Fatalf("entry status = %q, want Succeeded (err %q)", entry.status(), entry.err)
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("entry status = %q, want Succeeded (err %q)", entry.Status(), entry.Err)
 	}
 	assertGitCommandsRecorded(t, entry, "$ git checkout -b ")
 }
@@ -106,8 +108,8 @@ func TestActivityLoopbackSSHFetchPush(t *testing.T) {
 	}
 
 	pushEntry := activityEntryByLabel(t, h, "Pushing")
-	if pushEntry.status() != activitySucceeded {
-		t.Fatalf("push entry status = %q, want Succeeded (err %q)", pushEntry.status(), pushEntry.err)
+	if pushEntry.Status() != activity.Succeeded {
+		t.Fatalf("push entry status = %q, want Succeeded (err %q)", pushEntry.Status(), pushEntry.Err)
 	}
 	assertGitCommandsRecorded(t, pushEntry, "$ git push")
 
@@ -128,8 +130,8 @@ func TestActivityLoopbackSSHFetchPush(t *testing.T) {
 	}
 
 	fetchEntry := activityEntryByLabel(t, h, "Fetching")
-	if fetchEntry.status() != activitySucceeded {
-		t.Fatalf("fetch entry status = %q, want Succeeded (err %q)", fetchEntry.status(), fetchEntry.err)
+	if fetchEntry.Status() != activity.Succeeded {
+		t.Fatalf("fetch entry status = %q, want Succeeded (err %q)", fetchEntry.Status(), fetchEntry.Err)
 	}
 	assertGitCommandsRecorded(t, fetchEntry, "$ git fetch")
 }
@@ -155,17 +157,17 @@ func TestActivityLoopbackSSHClone(t *testing.T) {
 	if h.app.cloneUI().open {
 		t.Fatalf("setup: dialog stayed open after the server clone; err %q", h.app.cloneUI().err)
 	}
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.HasPrefix(e.label, "Cloning ") {
+		if strings.HasPrefix(e.Label, "Cloning ") {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Cloning entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activitySucceeded {
-		t.Fatalf("server clone entry status = %q, want Succeeded (err %q)", entry.status(), entry.err)
+	if entry.Status() != activity.Succeeded {
+		t.Fatalf("server clone entry status = %q, want Succeeded (err %q)", entry.Status(), entry.Err)
 	}
 	assertGitCommandsRecorded(t, entry, "$ git clone ")
 }
@@ -207,8 +209,8 @@ func TestConfiguredLinuxActivityFetchPush(t *testing.T) {
 		t.Fatalf("setup: bare refs/heads/feature = %q, want %q", got, featureHead)
 	}
 	pushEntry := activityEntryByLabel(t, h, "Pushing")
-	if pushEntry.status() != activitySucceeded {
-		t.Fatalf("push entry status = %q, want Succeeded (err %q)", pushEntry.status(), pushEntry.err)
+	if pushEntry.Status() != activity.Succeeded {
+		t.Fatalf("push entry status = %q, want Succeeded (err %q)", pushEntry.Status(), pushEntry.Err)
 	}
 	assertGitCommandsRecorded(t, pushEntry, "$ git push")
 
@@ -231,8 +233,8 @@ func TestConfiguredLinuxActivityFetchPush(t *testing.T) {
 	}
 
 	fetchEntry := activityEntryByLabel(t, h, "Fetching")
-	if fetchEntry.status() != activitySucceeded {
-		t.Fatalf("fetch entry status = %q, want Succeeded (err %q)", fetchEntry.status(), fetchEntry.err)
+	if fetchEntry.Status() != activity.Succeeded {
+		t.Fatalf("fetch entry status = %q, want Succeeded (err %q)", fetchEntry.Status(), fetchEntry.Err)
 	}
 	assertGitCommandsRecorded(t, fetchEntry, "$ git fetch")
 	cmds := entryCommands(t, fetchEntry)

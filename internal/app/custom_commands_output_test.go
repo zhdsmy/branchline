@@ -9,6 +9,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -332,20 +333,20 @@ func TestCustomCommandNoShowOutputGitFailureMatchesRun(t *testing.T) {
 		t.Fatalf("command without Show output opened the output dialog; texts=%q", h.ui.Texts())
 	}
 
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if e.label == "Quiet missing ref" {
+		if e.Label == "Quiet missing ref" {
 			entry = e
 		}
 	}
 	if entry == nil {
 		t.Fatalf("no Quiet missing ref activity entry among %d entries", len(activityEntries(h)))
 	}
-	if entry.status() != activityFailed {
-		t.Fatalf("activity entry status = %q, want Failed", entry.status())
+	if entry.Status() != activity.Failed {
+		t.Fatalf("activity entry status = %q, want Failed", entry.Status())
 	}
-	if !strings.HasPrefix(entry.err, "git rev-parse:") {
-		t.Fatalf("activity entry err = %q, want git rev-parse: prefix", entry.err)
+	if !strings.HasPrefix(entry.Err, "git rev-parse:") {
+		t.Fatalf("activity entry err = %q, want git rev-parse: prefix", entry.Err)
 	}
 }
 

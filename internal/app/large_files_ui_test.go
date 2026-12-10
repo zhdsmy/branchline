@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -168,11 +169,11 @@ func assertLatestCommitActivityErr(t *testing.T, h *testHarness, wantErr string)
 		t.Fatalf("no Activity entries recorded; want Commit error %q", wantErr)
 	}
 	last := entries[len(entries)-1]
-	if last.label != "Commit" || last.status() != activityFailed {
-		t.Fatalf("latest Activity entry = (%q, %q), want (\"Commit\", %q)", last.label, last.status(), activityFailed)
+	if last.Label != "Commit" || last.Status() != activity.Failed {
+		t.Fatalf("latest Activity entry = (%q, %q), want (\"Commit\", %q)", last.Label, last.Status(), activity.Failed)
 	}
-	if last.err != wantErr {
-		t.Fatalf("latest Activity entry error = %q, want %q", last.err, wantErr)
+	if last.Err != wantErr {
+		t.Fatalf("latest Activity entry error = %q, want %q", last.Err, wantErr)
 	}
 	act := newActivityTester(t, h)
 	if !act.HasText(wantErr) {

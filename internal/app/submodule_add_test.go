@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -63,9 +64,9 @@ func addSubmoduleConfirmButton(t *testing.T, h *testHarness) (ui.AccessInfo, boo
 // dialog ran, identified by the Add submodule activity entry.
 func addSubmoduleActivityLog(t *testing.T, h *testHarness) []git.CommandRecord {
 	t.Helper()
-	var entry *activityEntry
+	var entry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Add submodule") {
+		if strings.Contains(e.Label, "Add submodule") {
 			entry = e
 		}
 	}
@@ -203,8 +204,8 @@ func TestSubmoduleAddFromMenu(t *testing.T) {
 	// the folder holds the git submodule add invocation.
 	entry := ""
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Add submodule") {
-			entry = e.label
+		if strings.Contains(e.Label, "Add submodule") {
+			entry = e.Label
 		}
 	}
 	if entry != "Add submodule "+folder {

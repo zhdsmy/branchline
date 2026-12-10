@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -749,7 +750,7 @@ func TestWorktreeRemoveClean(t *testing.T) {
 	// Leaving the force checkbox unticked runs git worktree remove without --force.
 	var removeCmd *git.CommandRecord
 	for _, e := range activityEntries(h) {
-		if !strings.Contains(e.label, "Remove worktree") {
+		if !strings.Contains(e.Label, "Remove worktree") {
 			continue
 		}
 		cmds := entryCommands(t, e)
@@ -850,9 +851,9 @@ func TestWorktreeRemoveGuardRejectsExternallyRemoved(t *testing.T) {
 	if err == nil {
 		t.Fatal("the removal of an externally removed checkout succeeded, want the guard's refusal")
 	}
-	var removeEntry *activityEntry
+	var removeEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Remove worktree") {
+		if strings.Contains(e.Label, "Remove worktree") {
 			removeEntry = e
 		}
 	}
@@ -1330,8 +1331,8 @@ func TestWorktreeRemoveDialogCancelEscapeReturnAndBusy(t *testing.T) {
 	assertNoRemoveAction := func(step string) {
 		t.Helper()
 		for _, e := range activityEntries(h) {
-			if strings.Contains(e.label, "Remove worktree") {
-				t.Fatalf("%s: unexpected Remove worktree activity entry %q", step, e.label)
+			if strings.Contains(e.Label, "Remove worktree") {
+				t.Fatalf("%s: unexpected Remove worktree activity entry %q", step, e.Label)
 			}
 		}
 		if _, err := os.Stat(detached); err != nil {

@@ -603,7 +603,7 @@ func TestCustomCommandConfirmKindChangeRefuses(t *testing.T) {
 		t.Fatalf("the command still tagged after kind change: %q", out)
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Tag branch" {
+		if e.Label == "Tag branch" {
 			t.Fatal("the refused command recorded an activity entry")
 		}
 	}

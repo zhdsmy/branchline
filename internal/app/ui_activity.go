@@ -6,13 +6,15 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/zhdsmy/branchline/internal/activity"
 )
 
 // activityViewState is the Activity window's own state: the entry the list
 // selected. The records themselves live on the app, so closing and
 // reopening the window loses nothing but this selection.
 type activityViewState struct {
-	pick *activityEntry
+	pick *activity.Entry
 }
 
 func activityUI(a *app) *activityViewState {
@@ -73,13 +75,13 @@ func (a *app) activityView(c *ui.Context) {
 	ui.Column(c).Fill().Children(func() {
 		ui.Row(c.Key("activity-header")).FillWidth().Padding(10, 14).AlignItems(ui.Center).Children(func() {
 			ui.Spacer(c)
-			clear := ui.Button(c.Key("activity-clear"), "Clear Finished").Disabled(!l.hasFinished())
+			clear := ui.Button(c.Key("activity-clear"), "Clear Finished").Disabled(!l.HasFinished())
 			if clear.Clicked() {
-				l.clearFinished()
+				l.ClearFinished()
 			}
 		})
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline)
-		if len(l.entries) == 0 {
+		if len(l.Entries) == 0 {
 			ui.Column(c).Grow(1).FillWidth().Center().Children(func() {
 				ui.Text(c, "No Activity").FontSize(13).TextColor(p.muted)
 			})
@@ -97,14 +99,14 @@ func (a *app) activityView(c *ui.Context) {
 // user picked while it still exists, or the newest record. The newest is the
 // fallback rather than a blank pane because a record the list shows is the
 // one the user most likely wants to watch finish.
-func selectedActivityEntry(l *activityLog, st *activityViewState) *activityEntry {
-	for _, e := range l.entries {
+func selectedActivityEntry(l *activity.Log, st *activityViewState) *activity.Entry {
+	for _, e := range l.Entries {
 		if e == st.pick {
 			return e
 		}
 	}
-	if len(l.entries) > 0 {
-		return l.entries[len(l.entries)-1]
+	if len(l.Entries) > 0 {
+		return l.Entries[len(l.Entries)-1]
 	}
 	return nil
 }
@@ -112,20 +114,20 @@ func selectedActivityEntry(l *activityLog, st *activityViewState) *activityEntry
 // activityList builds the record rows, newest first. A row's accessible name
 // carries the operation, the repository and the state, so assistive
 // technology reads one record in full without the detail pane.
-func (a *app) activityList(c *ui.Context, p palette, l *activityLog, st *activityViewState) {
+func (a *app) activityList(c *ui.Context, p palette, l *activity.Log, st *activityViewState) {
 	ui.Column(c).Width(280).FillHeight().Children(func() {
 		ui.Scroll(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Padding(6).Gap(2).Children(func() {
 				selected := selectedActivityEntry(l, st)
-				for i := len(l.entries) - 1; i >= 0; i-- {
-					e := l.entries[i]
-					row := ui.Row(c.Key("activity-row-"+strconv.Itoa(e.seq))).
+				for i := len(l.Entries) - 1; i >= 0; i-- {
+					e := l.Entries[i]
+					row := ui.Row(c.Key("activity-row-"+strconv.Itoa(e.Seq))).
 						FillWidth().
 						Padding(6, 8).
 						Radius(5).
 						Focusable().
 						Role(ui.RoleListItem).
-						Label("Activity " + e.label + ", " + e.repo + ", " + e.status()).
+						Label("Activity " + e.Label + ", " + e.Repo + ", " + e.Status()).
 						AccessSelected(e == selected)
 					switch {
 					case e == selected:
@@ -135,8 +137,8 @@ func (a *app) activityList(c *ui.Context, p palette, l *activityLog, st *activit
 					}
 					row.Children(func() {
 						ui.Column(c).Grow(1).MinWidth(0).Gap(1).Children(func() {
-							ui.Text(c, e.label).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…")
-							ui.Text(c, e.repo+"  ·  "+e.status()+"  ·  "+formatActivityDuration(e.duration(l.clock()))).
+							ui.Text(c, e.Label).FontSize(12.5).TextColor(p.text).SingleLine().Ellipsis("…")
+							ui.Text(c, e.Repo+"  ·  "+e.Status()+"  ·  "+activity.FormatDuration(e.Duration(l.Clock()))).
 								FontSize(11).TextColor(p.muted).SingleLine().Ellipsis("…")
 						})
 					})
@@ -152,7 +154,7 @@ func (a *app) activityList(c *ui.Context, p palette, l *activityLog, st *activit
 // activityDetails builds the selected record's pane: the operation, the
 // repository and the timing, the failure text when it failed, and the Git
 // commands in the order they ran with their output.
-func (a *app) activityDetails(c *ui.Context, p palette, l *activityLog, st *activityViewState) {
+func (a *app) activityDetails(c *ui.Context, p palette, l *activity.Log, st *activityViewState) {
 	e := selectedActivityEntry(l, st)
 	ui.Column(c).Grow(1).Basis(0).MinWidth(0).FillHeight().Padding(12, 16).Gap(6).Children(func() {
 		if e == nil {
@@ -161,13 +163,13 @@ func (a *app) activityDetails(c *ui.Context, p palette, l *activityLog, st *acti
 			})
 			return
 		}
-		ui.Text(c, e.label).FontSize(14).FontWeight(600).TextColor(p.text)
-		ui.Text(c, "Repository: "+e.repo).FontSize(12).TextColor(p.muted).Selectable()
-		ui.Text(c, "Started: "+e.start.Format("2006-01-02 15:04:05")).FontSize(12).TextColor(p.muted).Selectable()
-		statusLine := "Status: " + e.status() + "  ·  Duration: " + formatActivityDuration(e.duration(l.clock()))
+		ui.Text(c, e.Label).FontSize(14).FontWeight(600).TextColor(p.text)
+		ui.Text(c, "Repository: "+e.Repo).FontSize(12).TextColor(p.muted).Selectable()
+		ui.Text(c, "Started: "+e.Start.Format("2006-01-02 15:04:05")).FontSize(12).TextColor(p.muted).Selectable()
+		statusLine := "Status: " + e.Status() + "  ·  Duration: " + activity.FormatDuration(e.Duration(l.Clock()))
 		ui.Text(c, statusLine).FontSize(12).TextColor(p.muted).Selectable()
 		ui.Box(c).Height(1).FillWidth().Background(p.hairline)
-		cmds, dropped := e.commands()
+		cmds, dropped := e.Commands()
 		ui.Scroll(c).Grow(1).FillWidth().MinHeight(0).Children(func() {
 			ui.Column(c).FillWidth().Gap(4).Children(func() {
 				for i, cmd := range cmds {
@@ -190,8 +192,8 @@ func (a *app) activityDetails(c *ui.Context, p palette, l *activityLog, st *acti
 				if dropped > 0 {
 					ui.Text(c, fmt.Sprintf("… %s not recorded", pluralCommands(dropped))).FontSize(12).Font("monospace").TextColor(p.muted).Selectable()
 				}
-				if e.err != "" {
-					ui.Text(c, e.err).FontSize(12).Font("monospace").TextColor(p.danger).Selectable()
+				if e.Err != "" {
+					ui.Text(c, e.Err).FontSize(12).Font("monospace").TextColor(p.danger).Selectable()
 				}
 			})
 		})

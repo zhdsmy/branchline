@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 	"github.com/zhdsmy/branchline/internal/update"
@@ -82,7 +83,7 @@ type app struct {
 	// however many tabs it crosses.
 	tabs      []*repoTab
 	activeTab int
-	activity  *activityLog
+	activity  *activity.Log
 
 	// repoUIState is the active tab's interface state, mirrored here for the
 	// lifetime of its tab: while the tab is active the tab's own copy is
@@ -198,7 +199,7 @@ func newApp(s *store.Store) *app {
 		store:         s,
 		route:         route{page: pageChanges},
 		githubHostURL: defaultGitHubHost,
-		activity:      newActivityLog(),
+		activity:      activity.New(),
 	}
 	a.menubarAppFn = func() *app { return a }
 	tab := newRepoTab(a)
@@ -210,7 +211,7 @@ func newApp(s *store.Store) *app {
 	// Activity window: the write completions closing entries redraw the main
 	// window only, so without this the list would show a finished operation
 	// as Running until the next click.
-	a.activity.onChange = func() {
+	a.activity.OnChange = func() {
 		if a.activityWin != nil {
 			a.activityWin.Invalidate()
 		}

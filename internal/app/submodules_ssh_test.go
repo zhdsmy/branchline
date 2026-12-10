@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/sshtest"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -141,9 +142,9 @@ func TestSubmoduleSidebarLoopbackSSHUpdate(t *testing.T) {
 	}
 	// The update ran through the write path: one Activity entry holds the
 	// server-side git submodule update command.
-	var updateEntry *activityEntry
+	var updateEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Update submodule lib") {
+		if strings.Contains(e.Label, "Update submodule lib") {
 			updateEntry = e
 		}
 	}

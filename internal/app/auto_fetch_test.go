@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -20,10 +21,10 @@ import (
 
 // autoFetchEntries returns the Activity entries opened by the automatic
 // fetch, oldest first.
-func autoFetchEntries(h *testHarness) []*activityEntry {
-	var out []*activityEntry
-	for _, e := range h.app.session.activity.entries {
-		if e.label == "Auto-fetching" {
+func autoFetchEntries(h *testHarness) []*activity.Entry {
+	var out []*activity.Entry
+	for _, e := range h.app.session.activity.Entries {
+		if e.Label == "Auto-fetching" {
 			out = append(out, e)
 		}
 	}
@@ -32,7 +33,7 @@ func autoFetchEntries(h *testHarness) []*activityEntry {
 
 // fetchRecords collects the git fetch invocations recorded in one Activity
 // entry's command log, failing when the log dropped records.
-func fetchRecords(t *testing.T, e *activityEntry) []git.CommandRecord {
+func fetchRecords(t *testing.T, e *activity.Entry) []git.CommandRecord {
 	t.Helper()
 	records := entryCommands(t, e)
 	var out []git.CommandRecord
@@ -147,8 +148,8 @@ func TestAutoFetchInterval(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("automatic Activity entries = %d, want exactly 1", len(entries))
 	}
-	if status := entries[0].status(); status != activitySucceeded {
-		t.Fatalf("automatic fetch entry status = %q, want %q", status, activitySucceeded)
+	if status := entries[0].Status(); status != activity.Succeeded {
+		t.Fatalf("automatic fetch entry status = %q, want %q", status, activity.Succeeded)
 	}
 }
 
@@ -398,8 +399,8 @@ func TestAutoFetchFailureSilent(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("automatic Activity entries = %d, want exactly 1", len(entries))
 	}
-	if status := entries[0].status(); status != activityFailed {
-		t.Fatalf("automatic fetch entry status = %q, want %q", status, activityFailed)
+	if status := entries[0].Status(); status != activity.Failed {
+		t.Fatalf("automatic fetch entry status = %q, want %q", status, activity.Failed)
 	}
 	if got := syncStateFor(h.app).syncErr; got != wantErr {
 		t.Fatalf("the failed automatic fetch touched the manual sync error: got %q, want unchanged %q", got, wantErr)
@@ -585,8 +586,8 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		if len(entries) != 1 {
 			t.Fatalf("automatic Activity entries = %d, want 1", len(entries))
 		}
-		if status := entries[0].status(); status != activityFailed {
-			t.Fatalf("Activity status with one broken remote = %q, want %q", status, activityFailed)
+		if status := entries[0].Status(); status != activity.Failed {
+			t.Fatalf("Activity status with one broken remote = %q, want %q", status, activity.Failed)
 		}
 		fetches := fetchRecords(t, entries[0])
 		if len(fetches) != 2 {
@@ -632,8 +633,8 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		if len(entries) != 1 {
 			t.Fatalf("automatic Activity entries = %d, want 1", len(entries))
 		}
-		if status := entries[0].status(); status != activitySucceeded {
-			t.Fatalf("Activity status when a scheduled remote vanished = %q, want %q", status, activitySucceeded)
+		if status := entries[0].Status(); status != activity.Succeeded {
+			t.Fatalf("Activity status when a scheduled remote vanished = %q, want %q", status, activity.Succeeded)
 		}
 		fetches := fetchRecords(t, entries[0])
 		if len(fetches) != 1 {

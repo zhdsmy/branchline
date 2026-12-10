@@ -633,7 +633,7 @@ func TestCustomCommandRepositoryMenuGates(t *testing.T) {
 		t.Fatalf("the dialog-gated click ran %d config write(s), want 0", got)
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Sweep gated" {
+		if e.Label == "Sweep gated" {
 			t.Fatal("the dialog-gated click recorded an activity entry")
 		}
 	}

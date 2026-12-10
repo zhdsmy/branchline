@@ -40,7 +40,7 @@ func requireCustomCommandNeverRan(t *testing.T, h *testHarness, repo *gitRepoFix
 		t.Fatalf("the command tagged although it must not run: %q", out)
 	}
 	for _, e := range activityEntries(h) {
-		if e.label == "Tag branch" {
+		if e.Label == "Tag branch" {
 			t.Fatal("the command recorded an activity entry although it must not run")
 		}
 	}

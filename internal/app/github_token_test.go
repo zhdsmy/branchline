@@ -647,9 +647,9 @@ func TestGitHubTokenFetchEndToEndHTTP(t *testing.T) {
 		if h.ui.HasText("The remote host requires") {
 			t.Fatalf("an askpass dialog appeared although the token answers; texts=%q", h.ui.Texts())
 		}
-		for _, entry := range h.app.session.activity.entries {
-			if strings.Contains(entry.label, githubTestToken) || strings.Contains(entry.err, githubTestToken) {
-				t.Fatalf("activity entry leaked token: label=%q err=%q", entry.label, entry.err)
+		for _, entry := range h.app.session.activity.Entries {
+			if strings.Contains(entry.Label, githubTestToken) || strings.Contains(entry.Err, githubTestToken) {
+				t.Fatalf("activity entry leaked token: label=%q err=%q", entry.Label, entry.Err)
 			}
 			recs := entryCommands(t, entry)
 			for _, rec := range recs {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -256,16 +257,16 @@ func TestSubmoduleInitRegistersWithoutCheckout(t *testing.T) {
 		t.Fatalf("init checked out %d entries, want the working tree untouched", len(entries))
 	}
 
-	var initEntry *activityEntry
+	var initEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Init submodule lib") {
+		if strings.Contains(e.Label, "Init submodule lib") {
 			initEntry = e
 		}
 	}
 	if initEntry == nil {
 		labels := []string{}
 		for _, e := range activityEntries(h) {
-			labels = append(labels, e.label)
+			labels = append(labels, e.Label)
 		}
 		t.Fatalf("no Init submodule entry among the activity entries %q", labels)
 	}
@@ -315,9 +316,9 @@ func TestSubmoduleSyncCopiesNewURL(t *testing.T) {
 		t.Fatalf("remote.origin.url after sync = %q, want %q", got, moved)
 	}
 
-	var syncEntry *activityEntry
+	var syncEntry *activity.Entry
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Sync submodule URL lib") {
+		if strings.Contains(e.Label, "Sync submodule URL lib") {
 			syncEntry = e
 		}
 	}
@@ -381,7 +382,7 @@ func TestSubmoduleInitSyncRefusesWhenPathRemoved(t *testing.T) {
 				commands := entryCommands(t, e)
 				for _, cmd := range commands {
 					if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && (cmd.Args[1] == "init" || cmd.Args[1] == "sync") {
-						t.Fatalf("git submodule %s ran although the guard must refuse; entry %q commands %v", cmd.Args[1], e.label, commands)
+						t.Fatalf("git submodule %s ran although the guard must refuse; entry %q commands %v", cmd.Args[1], e.Label, commands)
 					}
 				}
 			}
@@ -565,13 +566,13 @@ func TestSubmoduleDeinitCancelRunsNothing(t *testing.T) {
 	h.drain()
 
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Deinit submodule") {
-			t.Fatalf("Cancel still ran the write %q", e.label)
+		if strings.Contains(e.Label, "Deinit submodule") {
+			t.Fatalf("Cancel still ran the write %q", e.Label)
 		}
 		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
-				t.Fatalf("git submodule deinit ran although the dialog was canceled; entry %q commands %v", e.label, commands)
+				t.Fatalf("git submodule deinit ran although the dialog was canceled; entry %q commands %v", e.Label, commands)
 			}
 		}
 	}
@@ -614,7 +615,7 @@ func TestSubmoduleDeinitStateChangedRefuses(t *testing.T) {
 		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
-				t.Fatalf("git submodule deinit ran although the state changed; entry %q commands %v", e.label, commands)
+				t.Fatalf("git submodule deinit ran although the state changed; entry %q commands %v", e.Label, commands)
 			}
 		}
 	}
@@ -658,7 +659,7 @@ func TestSubmoduleDeinitRefusesWhenPathRemoved(t *testing.T) {
 		commands := entryCommands(t, e)
 		for _, cmd := range commands {
 			if len(cmd.Args) >= 2 && cmd.Args[0] == "submodule" && cmd.Args[1] == "deinit" {
-				t.Fatalf("git submodule deinit ran although the path was removed; entry %q commands %v", e.label, commands)
+				t.Fatalf("git submodule deinit ran although the path was removed; entry %q commands %v", e.Label, commands)
 			}
 		}
 	}
@@ -906,8 +907,8 @@ func TestSubmoduleDeinitDialogEnterDoesNotConfirmAndBusyDisables(t *testing.T) {
 	h.ui.Frame()
 	requireDeinitDialog(t, h)
 	for _, e := range activityEntries(h) {
-		if strings.Contains(e.label, "Deinit submodule") {
-			t.Fatalf("Enter confirmed the destructive deinit dialog: %q", e.label)
+		if strings.Contains(e.Label, "Deinit submodule") {
+			t.Fatalf("Enter confirmed the destructive deinit dialog: %q", e.Label)
 		}
 	}
 	assertFileBytes(t, super, "lib/dirty.txt", "dirty bytes\n")

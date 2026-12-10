@@ -10,6 +10,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"github.com/zhdsmy/branchline/internal/activity"
 	"github.com/zhdsmy/branchline/internal/git"
 )
 
@@ -238,28 +239,6 @@ func (a *app) closeSyncUI() {
 	}
 }
 
-// syncNoteError is an operation that finished without an error but had nothing
-// to transfer: pull found nothing to fetch or push had nothing to send. The
-// note is shown as a toast instead of an error.
-type syncNoteError struct{ note string }
-
-func (e *syncNoteError) Error() string { return e.note }
-
-func syncNote(err error) string {
-	var n *syncNoteError
-	if errors.As(err, &n) {
-		return n.note
-	}
-	return ""
-}
-
-func noted(note string, err error) error {
-	if err == nil && note != "" {
-		return &syncNoteError{note: note}
-	}
-	return err
-}
-
 // syncActionsEnabled is the one enabled condition of the sync actions —
 // the toolbar's Fetch, Pull and Push buttons and the Repository menu's six
 // sync items alike: a repository is open and no operation is in flight.
@@ -467,7 +446,7 @@ func (a *app) syncPull() {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		note, err := repo.PullNote(git.PullOptions{Rebase: false})
-		return noted(note, err)
+		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
@@ -475,7 +454,7 @@ func (a *app) syncPull() {
 		// A pull fetches before it merges: its end restarts the automatic
 		// fetch's interval like a fetch's does.
 		noteRepoFetched(a)
-		if note := syncNote(err); note != "" {
+		if note := activity.Note(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
 		}
@@ -656,12 +635,12 @@ func (a *app) syncPush() {
 		// destination branch, so the push never delegates its choice of refs
 		// to the user's push.default or pushRemote configuration.
 		note, err := repo.PushNote(target.remote, target.branch, target.dest, target.setUpstream, false, false)
-		return noted(note, err)
+		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {
 			return
 		}
-		if note := syncNote(err); note != "" {
+		if note := activity.Note(err); note != "" {
 			a.session.ClearActionErr()
 			a.toast = note
 		}
