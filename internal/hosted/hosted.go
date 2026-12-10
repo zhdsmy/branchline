@@ -1,30 +1,30 @@
-package app
+// Package hosted is the hosted-service model: a remote URL of GitHub,
+// GitLab, Bitbucket or Gitea parses into the host and repository path its
+// web pages are built from. Credentials and ports never survive parsing, so
+// a web URL is always plain https on the host itself and nothing the user
+// typed as a secret can leak into the browser or an error message. It is
+// pure logic — no git commands run here.
+package hosted
 
 import (
 	"net/url"
 	"strings"
 )
 
-// The hosted-service model: a remote URL of GitHub, GitLab, Bitbucket or
-// Gitea parses into the host and repository path its web pages are built
-// from. Credentials and ports never survive parsing, so a web URL is always
-// plain https on the host itself and nothing the user typed as a secret can
-// leak into the browser or an error message.
-
-// hostedRepo is a repository on a known hosting service: the service, its
+// Repo is a repository on a known hosting service: the service, its
 // host and the repository path without .git, as in "group/sub/repo".
-type hostedRepo struct {
-	service string
+type Repo struct {
+	Service string
 	host    string
 	path    string
 }
 
-// hostedService names the hosting service of a host, case-insensitively, by
+// serviceOf names the hosting service of a host, case-insensitively, by
 // the substring of its product name: github covers github.com and
 // self-hosted GitHub Enterprise, gitlab covers gitlab.com and self-hosted
 // instances, bitbucket covers the cloud and the server product, and gitea
 // covers Gitea instances and Codeberg.
-func hostedService(host string) string {
+func serviceOf(host string) string {
 	switch h := strings.ToLower(host); {
 	case strings.Contains(h, "github"):
 		return "GitHub"
@@ -38,27 +38,27 @@ func hostedService(host string) string {
 	return ""
 }
 
-// parseHostedRepo parses the fetch URL of a remote into its hosted
+// Parse parses the fetch URL of a remote into its hosted
 // repository, or reports false for anything without a known service: local
 // paths, file URLs, other schemes, unknown hosts and URLs without a
 // repository path. The result never carries credentials: url.Parse drops
 // them out of Hostname, and the SCP form cuts everything before the "@".
-func parseHostedRepo(rawurl string) (hostedRepo, bool) {
+func Parse(rawurl string) (Repo, bool) {
 	rawurl = strings.TrimSpace(rawurl)
 	if rawurl == "" {
-		return hostedRepo{}, false
+		return Repo{}, false
 	}
 	var host, path string
 	if strings.Contains(rawurl, "://") {
 		u, err := url.Parse(rawurl)
 		if err != nil {
-			return hostedRepo{}, false
+			return Repo{}, false
 		}
 		switch strings.ToLower(u.Scheme) {
 		case "http", "https", "ssh", "git":
 		default:
 			// file: stays local and anything else is not a web page.
-			return hostedRepo{}, false
+			return Repo{}, false
 		}
 		host, path = u.Hostname(), u.Path
 	} else {
@@ -67,7 +67,7 @@ func parseHostedRepo(rawurl string) (hostedRepo, bool) {
 		// part of the path rather than trimming the host.
 		h, p, found := strings.Cut(rawurl, ":")
 		if !found || strings.ContainsAny(h, "/\\") {
-			return hostedRepo{}, false
+			return Repo{}, false
 		}
 		if i := strings.LastIndex(h, "@"); i >= 0 {
 			h = h[i+1:]
@@ -76,13 +76,13 @@ func parseHostedRepo(rawurl string) (hostedRepo, bool) {
 	}
 	path = strings.Trim(strings.TrimSuffix(strings.Trim(path, "/"), ".git"), "/")
 	if host == "" || path == "" || strings.ContainsAny(host, " \t\r\n?#") {
-		return hostedRepo{}, false
+		return Repo{}, false
 	}
-	service := hostedService(host)
+	service := serviceOf(host)
 	if service == "" {
-		return hostedRepo{}, false
+		return Repo{}, false
 	}
-	return hostedRepo{service: service, host: host, path: path}, true
+	return Repo{Service: service, host: host, path: path}, true
 }
 
 // escapeBranchPath escapes one branch name for the path segment of a web
@@ -92,56 +92,56 @@ func escapeBranchPath(branch string) string {
 	return strings.ReplaceAll(url.PathEscape(branch), "%2F", "/")
 }
 
-// home is the repository's main page, the target of View on '<service>' of
+// Home is the repository's main page, the target of View on '<service>' of
 // a remote row.
-func (r hostedRepo) home() string {
+func (r Repo) Home() string {
 	return "https://" + r.host + "/" + r.path
 }
 
-// branchPage is the page of branch on the hosting service, the target of
+// BranchPage is the page of branch on the hosting service, the target of
 // View on '<service>' of a remote branch row.
-func (r hostedRepo) branchPage(branch string) string {
+func (r Repo) BranchPage(branch string) string {
 	esc := escapeBranchPath(branch)
-	switch r.service {
+	switch r.Service {
 	case "GitLab":
-		return r.home() + "/-/tree/" + esc
+		return r.Home() + "/-/tree/" + esc
 	case "Bitbucket":
-		return r.home() + "/src/" + esc
+		return r.Home() + "/src/" + esc
 	case "Gitea":
-		return r.home() + "/src/branch/" + esc
+		return r.Home() + "/src/branch/" + esc
 	default:
-		return r.home() + "/tree/" + esc
+		return r.Home() + "/tree/" + esc
 	}
 }
 
-// pullRequestPage is the page that starts a pull request or merge request
+// PullRequestPage is the page that starts a pull request or merge request
 // from branch, the target of the local branch entries.
-func (r hostedRepo) pullRequestPage(branch string) string {
-	switch r.service {
+func (r Repo) PullRequestPage(branch string) string {
+	switch r.Service {
 	case "GitLab":
-		return r.home() + "/-/merge_requests/new?merge_request%5Bsource_branch%5D=" + url.QueryEscape(branch)
+		return r.Home() + "/-/merge_requests/new?merge_request%5Bsource_branch%5D=" + url.QueryEscape(branch)
 	case "Bitbucket":
-		return r.home() + "/pull-requests/new?source=" + url.QueryEscape(branch)
+		return r.Home() + "/pull-requests/new?source=" + url.QueryEscape(branch)
 	case "Gitea":
-		return r.home() + "/compare/" + escapeBranchPath(branch)
+		return r.Home() + "/compare/" + escapeBranchPath(branch)
 	default:
-		return r.home() + "/pull/new/" + escapeBranchPath(branch)
+		return r.Home() + "/pull/new/" + escapeBranchPath(branch)
 	}
 }
 
-// commitPage is the page of the commit hash on the hosting service, the
+// CommitPage is the page of the commit hash on the hosting service, the
 // target of View on '<service>' of a History commit row. The hash goes in
 // whole — a SHA-1 is 40 hex digits and a SHA-256 is 64 — because every
 // service resolves the full commit and nothing would be gained by
 // shortening it.
-func (r hostedRepo) commitPage(hash string) string {
-	switch r.service {
+func (r Repo) CommitPage(hash string) string {
+	switch r.Service {
 	case "GitLab":
-		return r.home() + "/-/commit/" + hash
+		return r.Home() + "/-/commit/" + hash
 	case "Bitbucket":
-		return r.home() + "/commits/" + hash
+		return r.Home() + "/commits/" + hash
 	default:
 		// GitHub and Gitea share the plain /commit/ path.
-		return r.home() + "/commit/" + hash
+		return r.Home() + "/commit/" + hash
 	}
 }

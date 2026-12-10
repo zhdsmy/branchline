@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/hosted"
 )
 
 // The hosted web entries of the sidebar: View on '<service>' on remote rows
@@ -141,8 +142,8 @@ func hostedRemotes(refs git.Refs, urls map[string]string) []pushPRRemote {
 		if !known {
 			continue
 		}
-		if repo, ok := parseHostedRepo(rawurl); ok {
-			out = append(out, pushPRRemote{name: remote, service: repo.service, url: rawurl})
+		if repo, ok := hosted.Parse(rawurl); ok {
+			out = append(out, pushPRRemote{name: remote, service: repo.Service, url: rawurl})
 		}
 	}
 	return out
@@ -163,10 +164,10 @@ func (a *app) commitWebMenuItem(m *ui.Menu, cm git.Commit) {
 	}
 	// hostedRemotes lists only remotes whose URL parses, so the re-parse
 	// of the same verified URL cannot fail.
-	repo, _ := parseHostedRepo(remote.url)
+	repo, _ := hosted.Parse(remote.url)
 	m.Separator()
-	if m.Item("View on '" + repo.service + "'").Chosen() {
-		a.openRemoteWebURL(repo.commitPage(cm.Hash))
+	if m.Item("View on '" + repo.Service + "'").Chosen() {
+		a.openRemoteWebURL(repo.CommitPage(cm.Hash))
 	}
 }
 
@@ -207,13 +208,13 @@ func (a *app) remoteWebMenuItems(m *ui.Menu, remote string) {
 	if !known {
 		return
 	}
-	repo, ok := parseHostedRepo(rawurl)
+	repo, ok := hosted.Parse(rawurl)
 	if !ok {
 		return
 	}
 	m.Separator()
-	if m.Item("View on '" + repo.service + "'").Chosen() {
-		a.openRemoteWebURL(repo.home())
+	if m.Item("View on '" + repo.Service + "'").Chosen() {
+		a.openRemoteWebURL(repo.Home())
 	}
 }
 
@@ -230,13 +231,13 @@ func (a *app) remoteBranchWebMenuItems(m *ui.Menu, rb git.Branch) {
 	if !known {
 		return
 	}
-	repo, ok := parseHostedRepo(rawurl)
+	repo, ok := hosted.Parse(rawurl)
 	if !ok {
 		return
 	}
 	m.Separator()
-	if m.Item("View on '" + repo.service + "'").Chosen() {
-		a.openRemoteWebURL(repo.branchPage(strings.TrimPrefix(rb.Name, rb.Remote+"/")))
+	if m.Item("View on '" + repo.Service + "'").Chosen() {
+		a.openRemoteWebURL(repo.BranchPage(strings.TrimPrefix(rb.Name, rb.Remote+"/")))
 	}
 }
 
@@ -252,10 +253,10 @@ func (a *app) branchWebMenuItems(m *ui.Menu, br git.Branch) {
 	if br.Upstream != "" && !br.Gone {
 		if remote, branch, ok := upstreamRemote(refs, br.Upstream); ok {
 			if rawurl, known := a.session.Snapshot().RemoteURLs[remote]; known {
-				if repo, parsed := parseHostedRepo(rawurl); parsed {
+				if repo, parsed := hosted.Parse(rawurl); parsed {
 					m.Separator()
-					if m.Item("Create Pull Request on '" + repo.service + "'").Chosen() {
-						a.openRemoteWebURL(repo.pullRequestPage(branch))
+					if m.Item("Create Pull Request on '" + repo.Service + "'").Chosen() {
+						a.openRemoteWebURL(repo.PullRequestPage(branch))
 					}
 					return
 				}
@@ -437,12 +438,12 @@ func pushPRWithGuard(repo *git.Repo, branch, expectHash, remote, expectURL strin
 	if rawurl != expectURL {
 		return "", fmt.Errorf("cannot push and create a pull request: the URL of remote %s changed after the dialog opened (was %s); review the repository and try again", remote, git.RedactText(expectURL))
 	}
-	hosted, ok := parseHostedRepo(rawurl)
+	web, ok := hosted.Parse(rawurl)
 	if !ok {
 		return "", fmt.Errorf("cannot push and create a pull request: the URL of remote %s no longer names a hosted repository; review the repository and try again", remote)
 	}
 	if err := repo.Push(remote, branch, true, false, false); err != nil {
 		return "", errors.New(git.RedactText(err.Error()))
 	}
-	return hosted.pullRequestPage(branch), nil
+	return web.PullRequestPage(branch), nil
 }
