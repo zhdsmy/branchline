@@ -558,3 +558,24 @@ func resolveRealPathsParse(out []byte, batch []string) (map[string]string, error
 	}
 	return resolved, nil
 }
+
+// RealRowPath is the row's physical spelling: the scan never
+// follows links below its root, so the row's part below the logical root
+// is its part below the physical root as well. It is empty when the scan
+// answered no real root or the root itself needs no resolving, when only
+// the logical spelling can compare.
+func RealRowPath(realRoot, root, rowPath string) string {
+	if realRoot == "" || realRoot == root {
+		return ""
+	}
+	if rowPath == root {
+		return realRoot
+	}
+	prefix := strings.TrimSuffix(root, "/") + "/"
+	if !strings.HasPrefix(rowPath, prefix) {
+		// The row is not under the root, which a scan never answers;
+		// nothing sensible can be spelled for it.
+		return ""
+	}
+	return strings.TrimSuffix(realRoot, "/") + "/" + strings.TrimPrefix(rowPath, prefix)
+}

@@ -346,27 +346,6 @@ func (a *app) scanReposBack(st *scanReposUIState) {
 	st.err, st.note = "", ""
 }
 
-// scanReposRealRowPath is the row's physical spelling: the scan never
-// follows links below its root, so the row's part below the logical root
-// is its part below the physical root as well. It is empty when the scan
-// answered no real root or the root itself needs no resolving, when only
-// the logical spelling can compare.
-func scanReposRealRowPath(realRoot, root, rowPath string) string {
-	if realRoot == "" || realRoot == root {
-		return ""
-	}
-	if rowPath == root {
-		return realRoot
-	}
-	prefix := strings.TrimSuffix(root, "/") + "/"
-	if !strings.HasPrefix(rowPath, prefix) {
-		// The row is not under the root, which a scan never answers;
-		// nothing sensible can be spelled for it.
-		return ""
-	}
-	return strings.TrimSuffix(realRoot, "/") + "/" + strings.TrimPrefix(rowPath, prefix)
-}
-
 // scanReposMarkInList disables the rows the repository list already holds:
 // same kind, same host, user and port, same path — where the path compares
 // in every spelling both sides know. The rows carry the logical one the
@@ -386,7 +365,7 @@ func (a *app) scanReposMarkInList(st *scanReposUIState) {
 			continue
 		}
 		rowPaths := []string{row.path}
-		if realPath := scanReposRealRowPath(st.realRoot, st.root, row.path); realPath != "" && realPath != row.path {
+		if realPath := git.RealRowPath(st.realRoot, st.root, row.path); realPath != "" && realPath != row.path {
 			rowPaths = append(rowPaths, realPath)
 		}
 	outer:

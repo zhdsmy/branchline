@@ -967,3 +967,33 @@ func TestFindRepositoriesSymlinkRootTrailingNewline(t *testing.T) {
 		}
 	})
 }
+
+// RealRowPath re-roots a logical scan row at RealRoot without
+// introducing double slashes at "/", losing spaces or newlines, or
+// matching sibling folders that only share a string prefix with root.
+func TestRealRowPath(t *testing.T) {
+	cases := []struct {
+		name     string
+		realRoot string
+		root     string
+		rowPath  string
+		want     string
+	}{
+		{"empty real root", "", "/tmp/link", "/tmp/link/alpha", ""},
+		{"same root", "/tmp/real", "/tmp/real", "/tmp/real/alpha", ""},
+		{"row is root", "/private/tmp/real", "/tmp/link", "/tmp/link", "/private/tmp/real"},
+		{"normal subfolder", "/private/tmp/real", "/tmp/link", "/tmp/link/sub/alpha", "/private/tmp/real/sub/alpha"},
+		{"root is slash", "/real", "/", "/alpha", "/real/alpha"},
+		{"real root is slash", "/", "/link", "/link/alpha", "/alpha"},
+		{"spaces and newline in row", "/private/tmp/real", "/tmp/link", "/tmp/link/sub dir/new\nline", "/private/tmp/real/sub dir/new\nline"},
+		{"trailing newline in root", "/private/tmp/real\n", "/tmp/link\n", "/tmp/link\n/alpha", "/private/tmp/real\n/alpha"},
+		{"sibling prefix outside root", "/private/tmp/real", "/tmp/link", "/tmp/link2/alpha", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := RealRowPath(tc.realRoot, tc.root, tc.rowPath); got != tc.want {
+				t.Fatalf("RealRowPath(%q, %q, %q) = %q, want %q", tc.realRoot, tc.root, tc.rowPath, got, tc.want)
+			}
+		})
+	}
+}
