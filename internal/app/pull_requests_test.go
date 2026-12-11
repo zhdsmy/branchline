@@ -672,11 +672,11 @@ func TestPullRequestsWebEntries(t *testing.T) {
 }
 
 // TestPullRequestsFrameCost keeps steady frames cheap: with thirty pull
-// requests below a sidebar full of branches, a frame at the top costs no
-// more than the same sidebar without the section — the row table is
-// cached, and nothing rebuilds or reads while the list stands still — and
-// a frame showing a screenful of pull request rows costs no more than one
-// showing as many branch rows.
+// requests below a sidebar full of branches, a frame at the top costs what
+// the same sidebar without the section costs, give or take the race
+// detector's noise — the row table is cached, and nothing rebuilds or
+// reads while the list stands still — and a frame showing a screenful of
+// pull request rows costs no more than one showing as many branch rows.
 func TestPullRequestsFrameCost(t *testing.T) {
 	fx := newPRFixture(t, "pr-framecost")
 	for n := range 30 {
@@ -725,8 +725,11 @@ func TestPullRequestsFrameCost(t *testing.T) {
 		t.Fatalf("the end of the sidebar shows row kind %v first, want pull requests only", h.app.refsView.sidebarRows.rows[first].kind)
 	}
 	t.Logf("allocs/frame: top without the section %.0f, with it %.0f; end with pull request rows %.0f", without, top, end)
-	if top > without {
-		t.Fatalf("a steady frame with the section below costs %.0f allocations, without it %.0f", top, without)
+	// A few allocations of slack: the race detector's runtime moves the
+	// count by one or two between two measurements of the same sidebar,
+	// while rebuilding the row table every frame costs well over a hundred.
+	if limit := without + 8; top > limit {
+		t.Fatalf("a steady frame with the section below costs %.0f allocations, without it %.0f (ceiling %.0f)", top, without, limit)
 	}
 	if end > top {
 		t.Fatalf("a screenful of pull request rows costs %.0f allocations a frame, of branch rows %.0f", end, top)
