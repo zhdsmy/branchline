@@ -1072,6 +1072,13 @@ func historySubjectColumn(c *ui.Context, cm git.Commit, p palette, emphasized bo
 				st.graphW = graphColW
 				c.AnimationFrame()
 			}
+			if avail <= 0 {
+				// A newly mounted row has no width yet: the window's width
+				// bounds the column until the follow-up frame measures it,
+				// so a commit carrying thousands of references folds them on
+				// its first frame instead of laying every one of them out.
+				avail = winW
+			}
 		}
 		collapseSubject := historyRefBadges(c, cm.Refs, p, emphasized, avail)
 		subj := ui.Text(c, cm.Subject).FontSize(12.5).FontWeight(weight).TextColor(badgeSubjectColor(p, emphasized)).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
@@ -1170,14 +1177,26 @@ func historyRefBadges(c *ui.Context, refs []git.Ref, p palette, emphasized bool,
 	keep := len(badges)
 	badgesShrink := false
 	if avail > 0 {
+		// Measuring stops at the first badge that overflows avail: the fold
+		// then keeps only what fits at the minimum width, so the badges past
+		// it never need a width, and a commit carrying thousands of
+		// references costs a handful of measurements a frame, not thousands.
 		allNat := float32(len(badges)) * historyview.RefBadgeGap
+		fits := true
 		for _, b := range badges {
 			nw := measureBadge(b.label)
 			natWidths = append(natWidths, nw)
 			allNat += nw
+			if allNat+refBadgeFitSlack > avail {
+				fits = false
+				break
+			}
 		}
-		if allNat+refBadgeFitSlack > avail {
+		if !fits {
 			keep = historyview.RefBadgeFold(len(badges), avail)
+			for i := len(natWidths); i < keep; i++ {
+				natWidths = append(natWidths, measureBadge(badges[i].label))
+			}
 			shownNat := float32(keep) * historyview.RefBadgeGap
 			for i := 0; i < keep; i++ {
 				shownNat += natWidths[i]
