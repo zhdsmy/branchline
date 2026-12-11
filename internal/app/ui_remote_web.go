@@ -145,19 +145,6 @@ func (a *app) commitWebMenuItem(m *ui.Menu, cm git.Commit) {
 	}
 }
 
-// upstreamRemote splits the branch's upstream into its remote and the branch
-// name there by the longest remote prefix, as remote names can contain
-// slashes themselves. known is false when no remote of the snapshot names it.
-func upstreamRemote(refs git.Refs, upstream string) (remote, branch string, known bool) {
-	for _, name := range refs.Remotes {
-		prefix := name + "/"
-		if strings.HasPrefix(upstream, prefix) && len(name) > len(remote) {
-			remote, branch, known = name, upstream[len(prefix):], true
-		}
-	}
-	return remote, branch, known
-}
-
 // remoteWebMenuItems appends the remote row's hosted web entries: View on
 // '<service>' opens the repository's main page. It hides entirely when the
 // remote has no verified URL or no known hosting service, and stays enabled
@@ -209,16 +196,14 @@ func (a *app) remoteBranchWebMenuItems(m *ui.Menu, rb git.Branch) {
 // opening entries; pushing disables while a write is in flight.
 func (a *app) branchWebMenuItems(m *ui.Menu, br git.Branch) {
 	refs := a.session.Snapshot().Refs
-	if br.Upstream != "" && !br.Gone {
-		if remote, branch, ok := upstreamRemote(refs, br.Upstream); ok {
-			if rawurl, known := a.session.Snapshot().RemoteURLs[remote]; known {
-				if repo, parsed := hosted.Parse(rawurl); parsed {
-					m.Separator()
-					if m.Item("Create Pull Request on '" + repo.Service + "'").Chosen() {
-						a.openRemoteWebURL(repo.PullRequestPage(branch))
-					}
-					return
+	if remote, branch, ok := ops.LiveUpstreamOf(br, refs.Remotes); ok {
+		if rawurl, known := a.session.Snapshot().RemoteURLs[remote]; known {
+			if repo, parsed := hosted.Parse(rawurl); parsed {
+				m.Separator()
+				if m.Item("Create Pull Request on '" + repo.Service + "'").Chosen() {
+					a.openRemoteWebURL(repo.PullRequestPage(branch))
 				}
+				return
 			}
 		}
 	}
