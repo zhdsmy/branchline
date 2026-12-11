@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -310,11 +311,20 @@ func (a *app) researchIfQuery() {
 // runCommitSearch starts the asynchronous search of the current controls
 // under the fixed "commit-search" scope. Starting a new search discards the
 // results and selection of the previous one, cancels any page load still in
-// flight for it, and supersedes a slower earlier search through session.Read:
+// flight for it, and supersedes a slower earlier search through the scope:
 // Enter and the filter checkboxes can re-search while a slower search is
 // still in flight — only the Run Search button is disabled then — and the
-// late completion of the superseded search must never overwrite the newer
+// late answers of the superseded search must never overwrite the newer
 // results.
+//
+// A file search answers twice. The commits of the files as they are named
+// now come first, from a walk of those exact paths that skips most commits;
+// the walk of the whole history, which also finds deleted and renamed
+// files, follows in the same read and replaces them. The two run one after
+// the other, never side by side, so an SSH repository opens no extra
+// connection and the quick answer always lands before the full one. The
+// result the user chose among the quick ones stays chosen when the full
+// answer holds it too.
 func (a *app) runCommitSearch() {
 	st := a.searchUI()
 	if strings.TrimSpace(st.query) == "" {
@@ -331,17 +341,33 @@ func (a *app) runCommitSearch() {
 	a.session.CancelRead("commit-search-more")
 	st.loadingMore = false
 	a.clearSearchSelection(st)
-	if !session.Read(a.session, "commit-search", func(repo *git.Repo) ([]git.Commit, error) {
+	if !session.ReadStream(a.session, "commit-search", func(repo *git.Repo, emit func([]git.Commit)) ([]git.Commit, error) {
+		// A failed quick answer has nothing to show: the full search
+		// reports whatever failure matters.
+		if first, err := repo.QuickPathSearch(opts); err == nil && len(first) > 0 {
+			emit(first)
+		}
 		return repo.Search(opts)
+	}, func(first []git.Commit) {
+		st.results = first
+		st.listSel = 0
+		a.selectSearchResult(first[0])
 	}, func(found []git.Commit, err error) {
 		st.searching = false
 		if err != nil {
 			st.err = err
+			st.results = nil
+			a.clearSearchSelection(st)
 			return
 		}
 		st.err = nil
 		st.results = found
 		st.more = len(found) >= opts.Limit
+		if i := slices.IndexFunc(found, func(cm git.Commit) bool { return cm.Hash == st.selHash }); st.selHash != "" && i >= 0 {
+			st.listSel = i
+			return
+		}
+		a.clearSearchSelection(st)
 		if len(found) > 0 {
 			st.listSel = 0
 			a.selectSearchResult(found[0])
@@ -477,7 +503,7 @@ func (a *app) startSearchDetailLoad(cm git.Commit) {
 // searching, no matches, results — or the failure view, below the controls.
 func (a *app) searchBody(c *ui.Context, p palette, st *searchUIState) {
 	switch {
-	case st.searching:
+	case st.searching && len(st.results) == 0:
 		placeholderCard(c, "Searching…", "", "", p)
 	case st.err != nil:
 		ui.Column(c.Key("search-error")).Grow(1).FillWidth().Center().Padding(24).Gap(8).Children(func() {
@@ -502,7 +528,15 @@ func (a *app) searchBody(c *ui.Context, p palette, st *searchUIState) {
 
 // searchResultCount is the result count line: the total once the search
 // exhausted the history, or a First-N note while more pages may exist.
-func searchResultCount(n int, more bool) string {
+// While the search still runs, the results shown are the quick answer of a
+// file search, the commits of the files as they are named now.
+func searchResultCount(n int, more, searching bool) string {
+	if searching {
+		if n == 1 {
+			return "1 result from current files · Searching all history…"
+		}
+		return fmt.Sprintf("%d results from current files · Searching all history…", n)
+	}
 	if more {
 		return fmt.Sprintf("First %d results", n)
 	}
@@ -535,7 +569,7 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 
 	ui.Column(c.Key("search-results")).Grow(1).FillWidth().MinHeight(0).Children(func() {
 		ui.Row(c.Key("search-count-row")).Height(28).FillWidth().PaddingX(14).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
-			ui.Text(c, searchResultCount(len(st.results), st.more)).FontSize(11).TextColor(p.faint).SingleLine()
+			ui.Text(c, searchResultCount(len(st.results), st.more, st.searching)).FontSize(11).TextColor(p.faint).SingleLine()
 			ui.Spacer(c)
 			b := ui.ButtonBase(c.Key("search-show-in-history")).
 				Height(22).

@@ -50,6 +50,14 @@ type SearchOptions struct {
 	Occurrences bool
 }
 
+// limit is how many commits a search lists, Limit or 500 when 0.
+func (o SearchOptions) limit() int {
+	if o.Limit <= 0 {
+		return 500
+	}
+	return o.Limit
+}
+
 // Search walks the history for the commits that match o. The query goes to
 // git as one argument, so it is never seen by a shell, here or on a server.
 func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
@@ -57,10 +65,7 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 	if q == "" {
 		return nil, errors.New("type something to search for")
 	}
-	limit := o.Limit
-	if limit <= 0 {
-		limit = 500
-	}
+	limit := o.limit()
 	args := []string{"log", "--topo-order", "--decorate=short", "--format=" + logFormat}
 	var paths []string
 	if o.Field == SearchHash {
@@ -102,11 +107,7 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 			args = append(args, "-G"+regexQuote(q))
 		}
 	case SearchPath:
-		if o.MatchCase {
-			paths = []string{":(glob)**/*" + escapeGlobPath(q) + "*"}
-		} else {
-			paths = []string{":(glob,icase)**/*" + escapeGlobPath(q) + "*"}
-		}
+		paths = pathSearchSpecs(q, o.MatchCase, o.Paths)
 	default:
 		if fold {
 			args = append(args, "--grep="+folded)
@@ -128,33 +129,12 @@ func (r *Repo) Search(o SearchOptions) ([]Commit, error) {
 	if o.Skip > 0 {
 		args = append(args, "--skip", strconv.Itoa(o.Skip))
 	}
-	// Pseudo-options of the default revision set (--branches and such) are
-	// options of git log itself, so only caller-chosen revisions go through
-	// withEndOfOptions: one starting with "-" stays a revision, not an option.
-	if len(o.Revs) > 0 {
-		args = withEndOfOptions(args, o.Revs...)
-	} else {
-		args = append(args, searchRevs(nil)...)
-	}
-	args = append(args, "--")
-	filterPaths := cleanPaths(o.Paths)
-	if o.Field == SearchPath && len(filterPaths) > 0 {
-		// The filter narrows the file search instead of widening it: every
-		// pathspec holds the filter path and the query glob together, so the
-		// union git makes of them is still the intersection of both.
-		var specs []string
-		for _, filter := range filterPaths {
-			specs = append(specs, searchPathIntersection(filter, q, o.MatchCase)...)
-		}
-		if len(specs) > 0 {
-			paths = specs
-		}
-	}
+	args = append(appendSearchRevs(args, o.Revs), "--")
 	args = append(args, paths...)
 	if o.Field != SearchPath {
 		// For every other field the filter paths keep their plain meaning:
 		// the commits that changed one of them, whatever the query matched.
-		args = append(args, filterPaths...)
+		args = append(args, cleanPaths(o.Paths)...)
 	}
 	out, err := r.run(slow, args...)
 	if err != nil {
@@ -337,6 +317,37 @@ func asciiLower(s string) string {
 	}, s)
 }
 
+// appendSearchRevs appends where a search walks from to the git log
+// arguments args. Pseudo-options of the default revision set (--branches and
+// such) are options of git log itself, so only caller-chosen revisions go
+// through withEndOfOptions: one starting with "-" stays a revision, not an
+// option.
+func appendSearchRevs(args, revs []string) []string {
+	if len(revs) > 0 {
+		return withEndOfOptions(args, revs...)
+	}
+	return append(args, searchRevs(nil)...)
+}
+
+// pathSearchSpecs are the pathspecs of a file search for query q: every path
+// holding q in its file name, or, with filter paths, every such path inside
+// one of them. The filter narrows the file search instead of widening it:
+// every pathspec holds the filter path and the query glob together, so the
+// union git makes of them is still the intersection of both.
+func pathSearchSpecs(q string, matchCase bool, filterPaths []string) []string {
+	var specs []string
+	for _, filter := range cleanPaths(filterPaths) {
+		specs = append(specs, searchPathIntersection(filter, q, matchCase)...)
+	}
+	if len(specs) > 0 {
+		return specs
+	}
+	if matchCase {
+		return []string{":(glob)**/*" + escapeGlobPath(q) + "*"}
+	}
+	return []string{":(glob,icase)**/*" + escapeGlobPath(q) + "*"}
+}
+
 func searchRevs(revs []string) []string {
 	if len(revs) > 0 {
 		return revs
@@ -363,12 +374,7 @@ func (r *Repo) searchHash(prefix string, revs, paths []string, skip, limit int) 
 	if !isHex(prefix) {
 		return nil, nil
 	}
-	args := []string{"log", "--topo-order", "--format=%H"}
-	if len(revs) > 0 {
-		args = withEndOfOptions(args, revs...)
-	} else {
-		args = append(args, searchRevs(nil)...)
-	}
+	args := appendSearchRevs([]string{"log", "--topo-order", "--format=%H"}, revs)
 	args = append(append(args, "--"), cleanPaths(paths)...)
 	out, err := r.run(slow, args...)
 	if err != nil {
