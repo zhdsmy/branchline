@@ -13,7 +13,8 @@ import (
 )
 
 // Reader is the read side of a Git repository used to build a tab's data.
-// Implementations must permit concurrent reads after StatusOpts succeeds.
+// Implementations must permit concurrent reads after StatusOpts succeeds,
+// and alongside StatusOpts when Options.StatusAlongside is set.
 type Reader interface {
 	StatusOpts(bool) (git.Status, error)
 	Refs() (git.Refs, error)
@@ -36,6 +37,12 @@ type Options struct {
 	// after the first successful snapshot so git --version runs once per
 	// repository session instead of once per reload.
 	SkipCapabilities bool
+	// StatusAlongside runs the status read in the same fan-out as the other
+	// reads instead of before them. Only a reader with no connection to set
+	// up, a local repository, sets it: over SSH the status read opens the
+	// shared connection the fan-out then reuses, so a cold connection asks
+	// for its credential once.
+	StatusAlongside bool
 }
 
 // State is the metadata shared by a complete load and a passive status poll.
@@ -77,17 +84,21 @@ type Snapshot struct {
 
 // Load returns a complete snapshot or an error. Failed required reads never
 // become a successful partial snapshot capable of erasing an existing tab.
-// Status runs first to establish a shared SSH connection before fan-out.
+// Status runs first to establish a shared SSH connection before fan-out,
+// unless o.StatusAlongside lets it join the fan-out. Either way a failed
+// status read is the only error the load reports.
 func Load(r Reader, o Options) (Snapshot, error) {
 	o.Log.Revs = slices.Clone(o.Log.Revs)
 	if o.Log.Limit <= 0 {
 		o.Log.Limit = 500
 	}
 	var s Snapshot
-	var err error
-	s.Status, err = r.StatusOpts(o.ShowIgnored)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("read status: %w", err)
+	var statusErr error
+	var wg sync.WaitGroup
+	if o.StatusAlongside {
+		wg.Go(func() { s.Status, statusErr = r.StatusOpts(o.ShowIgnored) })
+	} else if s.Status, statusErr = r.StatusOpts(o.ShowIgnored); statusErr != nil {
+		return Snapshot{}, fmt.Errorf("read status: %w", statusErr)
 	}
 	jobs := []struct {
 		name string
@@ -99,16 +110,9 @@ func Load(r Reader, o Options) (Snapshot, error) {
 		{"submodules", func() (e error) { s.Submodules, e = r.Submodules(); return }},
 		{"worktrees", func() (e error) { s.Worktrees, e = r.Worktrees(); return }},
 		{"index flags", func() (e error) { s.IndexFlags, e = r.IndexFlags(); return }},
-		{"bisect", func() (e error) {
-			s.Bisect, s.Bisecting, e = r.BisectProgress()
-			if e == nil && s.Bisecting {
-				s.Status.State = "bisect"
-			}
-			return
-		}},
+		{"bisect", func() (e error) { s.Bisect, s.Bisecting, e = r.BisectProgress(); return }},
 	}
 	errs := make([]error, len(jobs))
-	var wg sync.WaitGroup
 	for i, job := range jobs {
 		wg.Go(func() {
 			if err := job.read(); err != nil {
@@ -152,8 +156,14 @@ func Load(r Reader, o Options) (Snapshot, error) {
 		})
 	}
 	wg.Wait()
+	if statusErr != nil {
+		return Snapshot{}, fmt.Errorf("read status: %w", statusErr)
+	}
 	if err := errors.Join(errs...); err != nil {
 		return Snapshot{}, err
+	}
+	if s.Bisecting {
+		s.Status.State = "bisect"
 	}
 	git.FixRefKinds(s.Commits, s.Refs)
 	if o.Log.FirstParent {

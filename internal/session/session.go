@@ -665,6 +665,7 @@ func (s *Session) LoadOptions() repository.Options {
 		// refreshes never run git --version again; only an explicit retry
 		// re-probes after a failure.
 		SkipCapabilities: s.capsLoaded || s.capsErr != nil,
+		StatusAlongside:  s.meta.Kind != store.SSH,
 	}
 }
 
