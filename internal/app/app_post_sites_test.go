@@ -412,6 +412,7 @@ var postSites = map[string]postSite{
 	"ui_patch_apply.go startPatchPicking#1":            {"tab", "the starting tab's Apply Patch dialog", nil},
 	"ui_patch_export.go exportPatchReader#1":           {"tab", "toast of the starting tab's export", nil},
 	"ui_patch_export.go startPatchExport#1":            {"tab", "exports the starting tab's selection", nil},
+	"ui_pull_requests.go startPullRequestsRead#1":      {"tab", "the list lands in the starting tab's section, dropped once a newer read or repository took its place", nil},
 	"ui_remote_edit.go deleteRemoteEditCopy#1":         {"window", "window remote-edit entries", nil},
 	"ui_remote_edit.go discardRemoteEdit#1":            {"window", "window remote-edit entries", nil},
 	"ui_remote_edit.go discardRemoteEdit#2":            {"window", "window remote-edit entries", nil},

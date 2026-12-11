@@ -158,6 +158,7 @@ const (
 	sidebarSectionStashes
 	sidebarSectionWorktrees
 	sidebarSectionSubmodules
+	sidebarSectionPullRequests
 )
 
 // sidebarSectionToggled runs after the user flipped a section's collapse:
@@ -198,6 +199,7 @@ func (a *app) loadSidebarRefSettings() {
 	a.stashUI().collapsed = false
 	worktreeUI(a).collapsed = false
 	submoduleUI(a).collapsed = false
+	pullRequestsUI(a).collapsed = false
 	if a.store == nil || !a.session.HasRepo() {
 		return
 	}
@@ -225,6 +227,7 @@ func (a *app) loadSidebarRefSettings() {
 	a.stashUI().collapsed = sidebarCollapsedFromSettings(sections.Stashes)
 	worktreeUI(a).collapsed = sidebarCollapsedFromSettings(sections.Worktrees)
 	submoduleUI(a).collapsed = sidebarCollapsedFromSettings(sections.Submodules)
+	pullRequestsUI(a).collapsed = sidebarCollapsedFromSettings(sections.PullRequests)
 }
 
 // saveSidebarClosed writes the collapsed folder IDs into the repository's
@@ -286,6 +289,8 @@ func (a *app) saveSidebarSectionCollapsed(section sidebarSectionKind, collapsed 
 		local.SidebarSections.Worktrees = &expanded
 	case sidebarSectionSubmodules:
 		local.SidebarSections.Submodules = &expanded
+	case sidebarSectionPullRequests:
+		local.SidebarSections.PullRequests = &expanded
 	}
 	if err := a.store.UpdateLocal(id, local); err != nil {
 		a.toast = "Cannot save settings: " + err.Error()

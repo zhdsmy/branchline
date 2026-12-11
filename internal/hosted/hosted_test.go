@@ -178,3 +178,34 @@ func TestRemoteWebCommitPages(t *testing.T) {
 		})
 	}
 }
+
+// GitHubDotCom answers owner/repo for every URL shape of a repository on
+// github.com, the SSH-over-443 endpoint included, and nothing for GitHub
+// Enterprise, other services or paths of another depth.
+func TestGitHubDotCom(t *testing.T) {
+	cases := []struct {
+		rawurl, want string
+	}{
+		{"https://github.com/owner/repo.git", "owner/repo"},
+		{"https://GitHub.com/Owner/Repo", "Owner/Repo"},
+		{"https://www.github.com/owner/repo.git", "owner/repo"},
+		{"git@github.com:owner/repo.git", "owner/repo"},
+		{"ssh://git@ssh.github.com:443/owner/repo.git", "owner/repo"},
+		{"https://user:secret@github.com/owner/repo.git", "owner/repo"},
+		{"https://github.corp.example/owner/repo.git", ""},
+		{"https://gitlab.com/owner/repo.git", ""},
+		{"https://github.com/group/sub/repo.git", ""},
+		{"https://github.com/owner", ""},
+		{"https://notgithub.com/owner/repo.git", ""},
+	}
+	for _, tc := range cases {
+		repo, ok := Parse(tc.rawurl)
+		got := ""
+		if ok {
+			got, _ = repo.GitHubDotCom()
+		}
+		if got != tc.want {
+			t.Errorf("GitHubDotCom(%q) = %q, want %q", tc.rawurl, got, tc.want)
+		}
+	}
+}

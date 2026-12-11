@@ -38,6 +38,14 @@ func (r *Repo) FetchOpts(o FetchOptions) error {
 	return err
 }
 
+// FetchRefspec fetches the one refspec from remote, without tags: the
+// pull request checkout's fetch of a branch into its remote-tracking
+// reference, or of refs/pull/<n>/head into FETCH_HEAD.
+func (r *Repo) FetchRefspec(remote, refspec string) error {
+	_, err := r.run(slow, withDashdash([]string{"fetch", "--no-tags"}, remote, refspec)...)
+	return err
+}
+
 // Pull pulls the current branch's upstream, rebasing when rebase is set.
 func (r *Repo) Pull(rebase bool) error { return r.PullOpts(PullOptions{Rebase: rebase}) }
 

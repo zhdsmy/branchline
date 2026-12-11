@@ -25,6 +25,7 @@ import (
 
 	"github.com/zhdsmy/branchline/internal/changesview"
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/github"
 	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/sliceid"
 )
@@ -51,6 +52,8 @@ const (
 	sidebarRowStashActions
 	sidebarRowWorktree
 	sidebarRowSubmodule
+	sidebarRowPullRequest
+	sidebarRowPullRequestError
 	sidebarRowPlaceholder
 )
 
@@ -131,6 +134,12 @@ type sidebarRowEntry struct {
 	subPieces     []string
 	subCheckedOut bool
 
+	// Pull request rows: the pull request, pointing into the section's
+	// list, and its number as shown; label carries the accessible name and
+	// text the tooltip. The error row reads its text from text as well.
+	pr       *github.PullRequest
+	prNumber string
+
 	// fullName asks a reference row to show its whole name instead of
 	// the last slash segment: the flat rows of the filtered sidebar have
 	// no folders ahead of them to shorten against.
@@ -162,6 +171,8 @@ type sidebarRowCache struct {
 	stashesColl    bool
 	worktreesColl  bool
 	submodulesColl bool
+	prRev          uint64
+	prColl         bool
 	closedRev      uint64
 	hasRepo        bool
 	pickVersion    uint64
@@ -193,7 +204,7 @@ type sidebarRowCache struct {
 func (rc *sidebarRowCache) sameSidebarInputs(
 	localSorted, remoteSorted []git.Branch, tagSorted []git.Tag,
 	remotes []string, stashes []git.Stash, worktrees []git.Worktree, submodules []string, subStateRev uint64,
-	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl, submodulesColl bool, closedRev uint64, hasRepo bool,
+	branchesColl, remotesColl, tagsColl, stashesColl, worktreesColl, submodulesColl bool, prRev uint64, prColl bool, closedRev uint64, hasRepo bool,
 	pickVersion uint64, pickLen int, stashSelKey string, pinsRev uint64, filter string,
 ) bool {
 	return rc.valid &&
@@ -211,6 +222,8 @@ func (rc *sidebarRowCache) sameSidebarInputs(
 		rc.stashesColl == stashesColl &&
 		rc.worktreesColl == worktreesColl &&
 		rc.submodulesColl == submodulesColl &&
+		rc.prRev == prRev &&
+		rc.prColl == prColl &&
 		rc.closedRev == closedRev &&
 		rc.hasRepo == hasRepo &&
 		rc.pickVersion == pickVersion &&
@@ -249,6 +262,7 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	// here, before the cache check: a hit must never skip it, and a miss
 	// rebuilds against the states the read last published.
 	a.submoduleStatesTick()
+	a.pullRequestsTick()
 
 	// The input box above the list has already committed this frame's
 	// typing into the state, so the selection pruning and the row table
@@ -259,9 +273,11 @@ func (a *app) sidebarRows() []sidebarRowEntry {
 	a.pruneSidebarFilterSelection(stashes, filter)
 
 	smState := submoduleUI(a)
+	prState := pullRequestsUI(a)
 	rc := &a.refsView.sidebarRows
 	if rc.sameSidebarInputs(localSorted, remoteSorted, tagSorted, refs.Remotes, stashes, wtList, smList, smState.stateRev,
 		a.branchesCollapsed, a.remotesCollapsed, a.tagsCollapsed, stash.collapsed, worktrees.collapsed, smState.collapsed,
+		prState.rev, prState.collapsed,
 		a.refsView.sidebarClosedRev, a.session.HasRepo(),
 		a.refsView.pickVersion, len(a.refsView.pick), stash.selectedKey, a.refsView.sidebarPinsRev, filter) {
 		return rc.rows
@@ -769,6 +785,11 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		}
 	}
 
+	// The Pull Requests section stands last of all, after Submodules, and
+	// exists only while the preferred hosted remote is a repository on
+	// github.com: every other repository's screenshots never change.
+	rows = a.pullRequestRows(rows, filter)
+
 	// The reference rows read their pin and hide marks out of the table,
 	// never the sets: drawing one frame of an unchanged repository looks
 	// nothing up. The marks are of the reference the row is, no matter
@@ -800,6 +821,8 @@ func (a *app) rebuildSidebarRows(rc *sidebarRowCache, refs git.Refs, stashes []g
 		stashesColl:    stash.collapsed,
 		worktreesColl:  worktreeUI(a).collapsed,
 		submodulesColl: smState.collapsed,
+		prRev:          pullRequestsUI(a).rev,
+		prColl:         pullRequestsUI(a).collapsed,
 		closedRev:      a.refsView.sidebarClosedRev,
 		hasRepo:        a.session.HasRepo(),
 		pickVersion:    a.refsView.pickVersion,
@@ -865,6 +888,10 @@ func (a *app) sidebarRowView(c *ui.Context, entry sidebarRowEntry) {
 		a.worktreeRow(c, entry.worktree, entry.worktreeMain)
 	case sidebarRowSubmodule:
 		a.submoduleRow(c, entry)
+	case sidebarRowPullRequest:
+		a.pullRequestRow(c, entry)
+	case sidebarRowPullRequestError:
+		a.pullRequestErrorRow(c, entry)
 	case sidebarRowPlaceholder:
 		a.refPlaceholderRow(c, entry.text)
 	}

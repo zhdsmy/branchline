@@ -143,6 +143,7 @@ func (a *app) refsSidebar(c *ui.Context) {
 	a.remoteWebFrame(c)
 	a.worktreeSidebarServices(c)
 	a.submoduleSidebarServices(c)
+	a.pullRequestsSidebarServices(c)
 	a.submoduleAddDialog(c)
 	a.customCommandModals(c)
 	a.gitFlowModals(c)

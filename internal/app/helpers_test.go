@@ -59,6 +59,9 @@ func newTestApp(t *testing.T, repos ...store.Repo) *testHarness {
 		t.Errorf("update check ran without a test fetch implementation; use installUpdateFetch or blockingUpdateFetch")
 		return nil, errTestUpdateFetchMissing
 	}
+	// Nor does the pull request list: without installPullRequestsFetch the
+	// section of a github.com repository shows but never reads.
+	pullRequestsServiceOf(a).fetch = nil
 
 	h := &testHarness{
 		t:     t,

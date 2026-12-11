@@ -31,6 +31,7 @@ func cloneRepoSettings(v RepoSettings) RepoSettings {
 	v.SidebarSections.Stashes = cloneBool(v.SidebarSections.Stashes)
 	v.SidebarSections.Worktrees = cloneBool(v.SidebarSections.Worktrees)
 	v.SidebarSections.Submodules = cloneBool(v.SidebarSections.Submodules)
+	v.SidebarSections.PullRequests = cloneBool(v.SidebarSections.PullRequests)
 	v.IssueRules = slices.Clone(v.IssueRules)
 	v.RemoteAccounts = slices.Clone(v.RemoteAccounts)
 	v.Layout.HistoryColumns = cloneColumnWidths(v.Layout.HistoryColumns)

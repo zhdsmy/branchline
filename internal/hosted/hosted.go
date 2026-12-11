@@ -146,3 +146,20 @@ func (r Repo) CommitPage(hash string) string {
 		return r.Home() + "/commit/" + hash
 	}
 }
+
+// GitHubDotCom is the owner/repo of a repository on github.com itself —
+// reached at github.com, www.github.com or the ssh.github.com endpoint of
+// SSH over port 443 — and false for GitHub Enterprise, the other services
+// and paths that are not exactly one owner and one repository.
+func (r Repo) GitHubDotCom() (string, bool) {
+	switch strings.ToLower(r.host) {
+	case "github.com", "www.github.com", "ssh.github.com":
+	default:
+		return "", false
+	}
+	owner, name, ok := strings.Cut(r.path, "/")
+	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+		return "", false
+	}
+	return r.path, true
+}

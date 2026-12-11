@@ -41,10 +41,12 @@ func autoFetch(a *app) *autoFetchState {
 // the current repository generation; the generation adoption here is what a
 // manual fetch finished before the first tick ever primed the stamp needs,
 // so the tick does not overwrite the fresher stamp with the opening time.
+// The fetch may have moved the pull requests too: the tab's list reads again.
 func noteRepoFetched(a *app) {
 	st := autoFetch(a)
 	st.repoGen = a.session.Generation()
 	st.lastFetch = autoRefresh(a).clock()
+	a.markPullRequestsStale()
 }
 
 // autoFetchTick is the automatic fetch's share of one refresh tick, run on

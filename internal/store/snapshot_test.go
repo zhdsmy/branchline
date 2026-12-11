@@ -34,14 +34,14 @@ func snapshotLocal() RepoSettings {
 	yes := func() *bool { v := true; return &v }
 	return RepoSettings{
 		NoAutoFetch: []string{"origin"}, SidebarClosed: []string{"folder"},
-		SidebarSections: SidebarSections{Branches: yes(), Remotes: yes(), Tags: yes(), Stashes: yes(), Worktrees: yes(), Submodules: yes()},
+		SidebarSections: SidebarSections{Branches: yes(), Remotes: yes(), Tags: yes(), Stashes: yes(), Worktrees: yes(), Submodules: yes(), PullRequests: yes()},
 		IssueRules:      []IssueRule{{Pattern: "pattern", URL: "url"}},
 		RemoteAccounts:  []RemoteAccount{{Remote: "origin", Account: "account"}},
 	}
 }
 
 func changeSnapshotLocal(v RepoSettings) {
-	for _, ptr := range []*bool{v.SidebarSections.Branches, v.SidebarSections.Remotes, v.SidebarSections.Tags, v.SidebarSections.Stashes, v.SidebarSections.Worktrees, v.SidebarSections.Submodules} {
+	for _, ptr := range []*bool{v.SidebarSections.Branches, v.SidebarSections.Remotes, v.SidebarSections.Tags, v.SidebarSections.Stashes, v.SidebarSections.Worktrees, v.SidebarSections.Submodules, v.SidebarSections.PullRequests} {
 		*ptr = false
 	}
 	v.NoAutoFetch[0] = "changed"

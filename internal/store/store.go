@@ -140,6 +140,8 @@ type SidebarSections struct {
 	Stashes    *bool `json:"stashes,omitempty"`
 	Worktrees  *bool `json:"worktrees,omitempty"`
 	Submodules *bool `json:"submodules,omitempty"`
+	// PullRequests is the GitHub pull request list's section.
+	PullRequests *bool `json:"pullRequests,omitempty"`
 }
 
 // DiffPrefs are the diff and file list choices of one repository.
