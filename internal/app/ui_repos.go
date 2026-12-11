@@ -486,7 +486,7 @@ func (a *app) removeRepo(st *reposUIState, r store.Repo) {
 	// but the loop tolerates the corruption instead of half-removing it.
 	var holders []*repoTab
 	for _, tab := range a.tabs {
-		if tab.session.HasRepo() && tab.session.Meta().ID == r.ID {
+		if meta, ok := tab.repo(); ok && meta.ID == r.ID {
 			holders = append(holders, tab)
 		}
 	}

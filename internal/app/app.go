@@ -313,29 +313,28 @@ func (a *app) activeRepoID() string {
 // repository in the store when it has a persisted ID. A repository another
 // tab already holds is never opened twice: the window switches to that tab
 // instead, and no git read runs for it — the tab's session already holds
-// the repository loaded.
+// the repository loaded, unless the tab was restored at startup and shows
+// for the first time, which is when it loads.
 func (a *app) openRepo(meta store.Repo) {
-	if meta.ID != "" && meta.ID != a.activeRepoID() {
-		for i, tab := range a.tabs {
-			if tab.session.HasRepo() && tab.session.Meta().ID == meta.ID {
-				if a.inTabSwap() {
-					// Switching tabs mid-swap would corrupt the swapped-out
-					// active tab's state; defer the switch until runInTab
-					// restores the session invariant.
-					target := tab
-					a.post(func() {
-						for j, t := range a.tabs {
-							if t == target {
-								a.switchTab(j)
-								return
-							}
+	if meta.ID != a.activeRepoID() {
+		if i := a.tabHolding(meta.ID); i >= 0 {
+			if a.inTabSwap() {
+				// Switching tabs mid-swap would corrupt the swapped-out
+				// active tab's state; defer the switch until runInTab
+				// restores the session invariant.
+				target := a.tabs[i]
+				a.post(func() {
+					for j, t := range a.tabs {
+						if t == target {
+							a.switchTab(j)
+							return
 						}
-					})
-					return
-				}
-				a.switchTab(i)
+					}
+				})
 				return
 			}
+			a.switchTab(i)
+			return
 		}
 	}
 	if a.activeRepoID() != meta.ID {
@@ -367,9 +366,10 @@ func (a *app) switchRepoByID(id string) bool {
 	return true
 }
 
-// openStartupRepo opens BRANCHLINE_OPEN when set, otherwise the last active or
-// most recently opened repository stored in internal/store. When none exist,
-// the window stays in the empty repository state.
+// openStartupRepo opens BRANCHLINE_OPEN when set, otherwise the tabs of the
+// last session, or failing those the last active or most recently opened
+// repository stored in internal/store. When none exist, the window stays in
+// the empty repository state.
 func (a *app) openStartupRepo() {
 	if raw := strings.TrimSpace(os.Getenv("BRANCHLINE_OPEN")); raw != "" {
 		target, err := resolveRepoTarget(raw)
@@ -385,7 +385,7 @@ func (a *app) openStartupRepo() {
 		a.openRepo(target)
 		return
 	}
-	if a.store == nil {
+	if a.store == nil || a.restoreTabs() {
 		return
 	}
 	if activeID, set := a.store.ActiveTab(); set && activeID != "" {

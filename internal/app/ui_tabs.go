@@ -28,8 +28,8 @@ func (a *app) tabStripVisible() bool {
 // tabName is the title one tab carries in the strip: its repository's
 // display name, or the empty tab's placeholder.
 func tabName(tab *repoTab) string {
-	if name := tab.session.Meta().Name; name != "" {
-		return name
+	if meta, _ := tab.repo(); meta.Name != "" {
+		return meta.Name
 	}
 	return "New Tab"
 }
@@ -119,7 +119,8 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, cli
 		Label(tab.stripLabel).
 		AccessSelected(active).
 		FocusRing(false)
-	if loc := tab.session.Meta().Location(); loc != "" {
+	meta, _ := tab.repo()
+	if loc := meta.Location(); loc != "" {
 		b.Tooltip(loc)
 	}
 	bg := ui.Transparent

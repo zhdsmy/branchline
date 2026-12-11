@@ -7,6 +7,14 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
+// maxTabs bounds the window's repository tabs. Every tab keeps its
+// session's snapshot in memory, and past ten the strip's tabs shrink to
+// their minimum width and stop showing a readable name.
+const maxTabs = 10
+
+// tabLimitToast is what asking for a tab past maxTabs shows instead.
+const tabLimitToast = "Close a tab to open another: a window holds 10 tabs at most."
+
 // repoTab is one repository tab: its session, and its interface state while
 // the tab is not active. The active tab's interface state lives in the
 // app's embedded repoUIState instead, so ui here is empty exactly while its
@@ -21,6 +29,49 @@ type repoTab struct {
 	stripName       string
 	stripLabel      string
 	stripCloseLabel string
+
+	// pending is the repository a tab restored at startup opens the first
+	// time it shows, while hasPending is set. Startup loads only the active
+	// tab's repository: a window restoring ten tabs runs one load, and asks
+	// no SSH credential for a tab the user never looks at.
+	pending    store.Repo
+	hasPending bool
+}
+
+// repo returns the repository tab holds: the one its session has open, or
+// the one a restored tab opens once it shows.
+func (tab *repoTab) repo() (store.Repo, bool) {
+	if tab.hasPending {
+		return tab.pending, true
+	}
+	if tab.session.HasRepo() {
+		return tab.session.Meta(), true
+	}
+	return store.Repo{}, false
+}
+
+// tabHolding returns the index of the tab holding the repository id, open
+// or waiting to open, or -1 when no tab holds it or id is empty.
+func (a *app) tabHolding(id string) int {
+	if id == "" {
+		return -1
+	}
+	for i, tab := range a.tabs {
+		if meta, ok := tab.repo(); ok && meta.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// tabsFull reports whether the window already holds maxTabs tabs, showing
+// the toast that says so when it does.
+func (a *app) tabsFull() bool {
+	if len(a.tabs) < maxTabs {
+		return false
+	}
+	a.toast = tabLimitToast
+	return true
 }
 
 // newRepoTab builds a tab with a fresh session and no repository. The
@@ -55,13 +106,68 @@ func (a *app) inTabSwap() bool {
 // activateTab moves the tab at index i into the app's live fields (session,
 // repoUIState and activeTab) and clears the tab's stored copy so the active
 // tab's state lives in one place alone. Callers save or discard the outgoing
-// active tab's state before calling it.
+// active tab's state before calling it. A tab restored at startup opens its
+// repository here, the first time it shows.
 func (a *app) activateTab(i int) {
 	next := a.tabs[i]
 	a.repoUIState = next.ui
 	next.ui = repoUIState{}
 	a.session = next.session
 	a.activeTab = i
+	if next.hasPending {
+		a.openPending(next)
+	}
+}
+
+// openPending opens the repository the active tab, restored at startup,
+// waited to show. It opens the repository's entry as the list holds it now,
+// so a rename made meanwhile shows.
+func (a *app) openPending(tab *repoTab) {
+	meta := tab.pending
+	tab.pending, tab.hasPending = store.Repo{}, false
+	if a.store != nil {
+		if fresh, ok := a.store.Get(meta.ID); ok {
+			meta = fresh
+		}
+	}
+	a.openRepo(meta)
+}
+
+// restoreTabs reopens the tabs of the last session in their order: at most
+// maxTabs of them, skipping repositories gone from the list and any listed
+// twice. Only the active tab's repository loads now; the others open the
+// first time they show. It reports false, opening nothing, when none of
+// the saved tabs is in the list any more. It runs once, at startup, while
+// the window holds its first tab alone.
+func (a *app) restoreTabs() bool {
+	var metas []store.Repo
+	for _, id := range a.store.OpenTabs() {
+		meta, ok := a.store.Get(id)
+		if !ok || slices.ContainsFunc(metas, func(m store.Repo) bool { return m.ID == id }) {
+			continue
+		}
+		metas = append(metas, meta)
+		if len(metas) == maxTabs {
+			break
+		}
+	}
+	if len(metas) == 0 {
+		return false
+	}
+	activeID, _ := a.store.ActiveTab()
+	active := max(slices.IndexFunc(metas, func(m store.Repo) bool { return m.ID == activeID }), 0)
+	for range len(metas) - 1 {
+		a.addTab()
+	}
+	for i, meta := range metas {
+		if i != active {
+			a.tabs[i].pending, a.tabs[i].hasPending = meta, true
+		}
+	}
+	a.tabs[a.activeTab].ui = a.repoUIState
+	a.activateTab(active)
+	a.openRepo(metas[active])
+	return true
 }
 
 // switchTab activates the tab at index i: the active tab's interface state
@@ -166,15 +272,15 @@ func (a *app) openRepoFrom(origin *repoTab, meta store.Repo) {
 		a.openRepo(meta)
 		return
 	}
-	if meta.ID != "" {
-		for _, tab := range a.tabs {
-			if tab.session.HasRepo() && tab.session.Meta().ID == meta.ID {
-				a.toast = meta.Name + " is already open in its tab"
-				return
-			}
-		}
+	if a.tabHolding(meta.ID) >= 0 {
+		a.toast = meta.Name + " is already open in its tab"
+		return
 	}
 	if !a.hasTab(origin) {
+		if len(a.tabs) >= maxTabs {
+			a.toast = meta.Name + " is in the repository list: close a tab to open it."
+			return
+		}
 		a.addTab()
 		origin = a.tabs[len(a.tabs)-1]
 	}
@@ -193,10 +299,32 @@ func (a *app) cycleTab(delta int) {
 }
 
 // newTab opens a fresh empty tab — a session with no repository — and
-// switches to it. A repository opened afterwards lands in this tab.
+// switches to it. A repository opened afterwards lands in this tab. A
+// window already holding maxTabs tabs gets a toast instead.
 func (a *app) newTab() {
+	if a.tabsFull() {
+		return
+	}
 	a.addTab()
 	a.switchTab(len(a.tabs) - 1)
+}
+
+// openInNewTab opens meta in a tab of its own. A repository some tab
+// already holds switches to that tab, as opening always does; an active tab
+// holding no repository takes it in place; otherwise it opens in a new tab
+// at the strip's end, unless the window holds maxTabs tabs already.
+func (a *app) openInNewTab(meta store.Repo) {
+	if i := a.tabHolding(meta.ID); i >= 0 {
+		a.switchTab(i)
+		return
+	}
+	if _, held := a.tabs[a.activeTab].repo(); held {
+		if a.tabsFull() {
+			return
+		}
+		a.newTab()
+	}
+	a.openRepo(meta)
 }
 
 // closeTabAt closes the tab at index i: its sync state shuts down, its
@@ -248,8 +376,8 @@ func (a *app) closeTabAt(i int) {
 	a.redraw()
 }
 
-// saveTabs persists the tab session: the repositories open in tabs, in tab
-// order with the empty ones skipped, and the active tab's repository — the
+// saveTabs persists the tab session: the repositories open in tabs or
+// waiting to open in a restored one, in tab order with the empty ones skipped, and the active tab's repository — the
 // empty string while an empty tab is active. The write failing surfaces as
 // a toast, exactly as the other settings writes do.
 func (a *app) saveTabs() {
@@ -258,13 +386,13 @@ func (a *app) saveTabs() {
 	}
 	var ids []string
 	for _, tab := range a.tabs {
-		if tab.session.HasRepo() && tab.session.Meta().ID != "" {
-			ids = append(ids, tab.session.Meta().ID)
+		if meta, ok := tab.repo(); ok && meta.ID != "" {
+			ids = append(ids, meta.ID)
 		}
 	}
 	active := ""
-	if cur := a.tabs[a.activeTab]; cur.session.HasRepo() {
-		active = cur.session.Meta().ID
+	if meta, ok := a.tabs[a.activeTab].repo(); ok {
+		active = meta.ID
 	}
 	if err := a.store.SetTabSession(ids, active, true); err != nil {
 		a.toast = "Cannot save settings: " + err.Error()

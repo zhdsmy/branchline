@@ -12,7 +12,7 @@ import (
 
 // repoRowMenuItems builds the context menu of one repository row of the
 // switcher popup: Open switches to it exactly as the row's click does,
-// Show in Finder reveals a local repository's folder and disables on the
+// Open in New Tab opens it beside the tabs already open, Show in Finder reveals a local repository's folder and disables on the
 // server paths of SSH repositories, Open in Terminal opens the repository
 // in the chosen terminal — a local folder directly, a server through an
 // SSH login — for either kind, Open in Editor opens a local repository's
@@ -28,6 +28,10 @@ import (
 func (a *app) repoRowMenuItems(m *ui.Menu, r store.Repo, st *reposUIState) {
 	if m.Item("Open").Chosen() {
 		a.switchRepoByID(r.ID)
+		st.popupOpen = false
+	}
+	if m.Item("Open in New Tab").Chosen() {
+		a.openInNewTab(r)
 		st.popupOpen = false
 	}
 	if m.Item("Show in Finder").Disabled(r.Kind == store.SSH).Chosen() {
