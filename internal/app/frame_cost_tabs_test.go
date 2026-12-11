@@ -3,13 +3,16 @@
 package app
 
 import (
+	"slices"
 	"testing"
 )
 
 // The tab strip costs almost nothing per frame: three tabs against one may
 // add at most 6 steady-state allocations a frame — two per tab — because
-// the strip is a handful of rows over the same page content. The one-tab
-// window pays nothing at all: it draws no strip.
+// the strip is a handful of rows over the same page content. The second
+// tab draws both of its dots, uncommitted changes and a background write's
+// mark, within the same budget. The one-tab window pays nothing at all: it
+// draws no strip.
 func TestFrameCostTabStrip(t *testing.T) {
 	build := func(t *testing.T, tabs int) *testHarness {
 		repo := frameCostLinearRepo(t, "tab-strip-one", 50)
@@ -18,6 +21,7 @@ func TestFrameCostTabStrip(t *testing.T) {
 		h.openRepo(repo.StoreRepo())
 		h.drain()
 		if tabs >= 2 {
+			repoB.WriteFile("untracked.txt", "dirty\n")
 			h.app.newTab()
 			h.drain()
 			h.openRepo(repoB.StoreRepo())
@@ -35,6 +39,15 @@ func TestFrameCostTabStrip(t *testing.T) {
 		h.drain()
 		if got := len(h.app.tabs); got != tabs {
 			t.Fatalf("fixture: tabs = %d, want %d", got, tabs)
+		}
+		if tabs >= 2 {
+			h.app.tabs[1].mark = tabMarkFinished
+			h.ui.Frame()
+			for _, label := range []string{dotUncommitted, dotFinished} {
+				if got := tabsWithDot(t, h, label); !slices.Contains(got, "tab-strip-two") {
+					t.Fatalf("fixture: tabs with the %q dot = %q, want the second among them", label, got)
+				}
+			}
 		}
 		return h
 	}

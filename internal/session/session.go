@@ -77,6 +77,11 @@ type Session struct {
 	SaveDiffChangesOnly  func(bool) error
 	SaveDiffContextLines func(int) error
 	SaveDiffWrap         func(bool) error
+	// OnWriteDone hears of every write DoThen ran to its end on the session's
+	// repository, with the write's label and outcome, after the write's own
+	// after callback. It is wired when the app is created; tests building a
+	// session alone leave it nil.
+	OnWriteDone func(label string, err error)
 
 	// SettingsFunc reads the app's persisted settings, wired when the app is
 	// created. Tests building a session alone leave it nil, and Settings then
@@ -516,6 +521,9 @@ func (s *Session) DoThen(label string, fn func(*git.Repo) error, after func(erro
 			if after != nil {
 				after(err)
 			}
+			if s.OnWriteDone != nil {
+				s.OnWriteDone(label, err)
+			}
 		})
 	})
 	return true
@@ -879,6 +887,13 @@ func (s *Session) BusyLabel() string             { return s.busyLabel }
 func (s *Session) ActionErr() error              { return s.actionErr }
 func (s *Session) ClearActionErr()               { s.actionErr = nil }
 func (s *Session) Generation() uint64            { return s.repoGen }
+
+// HasChanges reports whether the last status read found staged or
+// unstaged files, conflicted and untracked ones among the unstaged. It
+// copies nothing, so a view can ask every frame.
+func (s *Session) HasChanges() bool {
+	return len(s.snapshot.Status.Staged)+len(s.snapshot.Status.Unstaged) > 0
+}
 
 // LoadGeneration changes each time a snapshot load starts, so a caller that
 // captured it can tell whether a load started since.

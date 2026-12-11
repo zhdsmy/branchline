@@ -4,9 +4,11 @@ import (
 	"testing"
 )
 
-// setupScreenshotRepoTabs captures the repository tab strip with three
-// tabs — two repositories and one empty New Tab — with the first
-// repository's tab active. The capture keeps only the strip and the
+// setupScreenshotRepoTabs captures the repository tab strip with four
+// tabs — three repositories and one empty New Tab — with the first
+// repository's tab active. The second has uncommitted changes and a write
+// that finished in the background, the third one that failed there, so the
+// strip shows each of its dots. The capture keeps only the strip and the
 // floating top bar: the strip is the whole point of the scene, and the
 // pages beneath it are the other scenes' territory.
 func setupScreenshotRepoTabs(t *testing.T) *testHarness {
@@ -14,15 +16,20 @@ func setupScreenshotRepoTabs(t *testing.T) *testHarness {
 	r, _ := buildRichRepo(t, "branchline")
 	docs := newDetGitRepo(t, "docs-site")
 	detCommitFile(t, docs, screenshotFixtureTime, "index.md", "# Docs\n", "Initial docs")
+	docs.WriteFile("draft.md", "# Draft\n")
+	api := newDetGitRepo(t, "api-server")
+	detCommitFile(t, api, screenshotFixtureTime, "main.go", "package main\n", "Initial server")
 
 	h := newSnapshotApp(t)
 	h.openRepo(r.StoreRepo())
 	h.drain()
 
-	h.app.newTab()
-	h.drain()
-	h.openRepo(docs.StoreRepo())
-	h.drain()
+	for _, repo := range []*gitRepoFixture{docs, api} {
+		h.app.newTab()
+		h.drain()
+		h.openRepo(repo.StoreRepo())
+		h.drain()
+	}
 
 	h.app.newTab()
 	h.drain()
@@ -32,7 +39,13 @@ func setupScreenshotRepoTabs(t *testing.T) *testHarness {
 
 	h.app.switchTab(0)
 	h.drain()
-	for _, want := range []string{"Tab 'branchline'", "Tab 'docs-site'", "Tab 'New Tab'"} {
+	h.app.tabs[1].mark = tabMarkFinished
+	h.app.tabs[2].mark = tabMarkFailed
+	h.ui.Frame()
+	if got := tabsWithDot(t, h, dotUncommitted); len(got) != 1 || got[0] != "docs-site" {
+		t.Fatalf("repo-tabs state: tabs with uncommitted changes = %q, want [docs-site]", got)
+	}
+	for _, want := range []string{"Tab 'branchline'", "Tab 'docs-site'", "Tab 'api-server'", "Tab 'New Tab'"} {
 		found := false
 		for _, n := range tabStripNodes(t, h) {
 			if n.Name == want {

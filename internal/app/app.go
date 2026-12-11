@@ -231,6 +231,7 @@ func newApp(s *store.Store) *app {
 func (a *app) wireSession(s *session.Session) {
 	s.Activity = a.activity
 	s.OnFirstLoad = a.onRepoFirstLoaded
+	s.OnWriteDone = a.noteBackgroundWrite
 	s.SettingsFunc = a.store.Settings
 	s.DiffPrefs = appFeatureState(a, func() *session.DiffPrefs {
 		prefs := a.store.Settings()

@@ -1,6 +1,14 @@
 package git
 
-import "strconv"
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"strconv"
+	"strings"
+)
 
 // TerminalCommand returns the argv of an interactive login to the server
 // that lands in the repository's directory and stays in the user's login
@@ -44,4 +52,39 @@ func (s *SSHExecutor) TerminalCommand() []string {
 	// /bin/sh, as every server command of this package does.
 	script := "cd " + RemotePath(s.Dir) + "; exec \"${SHELL:-/bin/sh}\" -l"
 	return append(args, s.Host, remoteShellCommand(script))
+}
+
+// StopShared asks the master of the shared connection to stop: from then on
+// it takes no new sessions, and it leaves once the sessions it serves end.
+// A terminal login riding the connection keeps running — ssh -O exit would
+// cut it — and the next command opens a fresh connection. Nothing runs
+// without connection sharing or while no master holds the socket.
+func (s *SSHExecutor) StopShared(ctx context.Context) error {
+	if s.NoMultiplex || runtime.GOOS == "windows" {
+		return nil
+	}
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	cp := s.controlPath()
+	if _, err := os.Stat(cp); err != nil {
+		return nil
+	}
+	prog := s.SSH
+	if prog == "" {
+		prog = sshProgram()
+	}
+	args := []string{"-o", "ControlPath=" + cp, "-O", "stop"}
+	if s.Port > 0 {
+		args = append(args, "-p", strconv.Itoa(s.Port))
+	}
+	if s.User != "" {
+		args = append(args, "-l", s.User)
+	}
+	cmd := exec.CommandContext(ctx, prog, append(args, s.Host)...)
+	cmd.Env = commandEnv(s.Path, Trace{})
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("stop the shared connection to %s: %w: %s", s.Destination(), err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zhdsmy/branchline/internal/session"
 )
@@ -520,8 +521,17 @@ func TestRepoTabBackgroundWriteLandsInOwningTab(t *testing.T) {
 	}
 
 	// A write from a tab created by addTab must record into the same shared
-	// activity log (verifying wireSession ran on the added tab).
+	// activity log (verifying wireSession ran on the added tab). Tab A's
+	// commit finished in the background: its toast, naming the repository,
+	// covers tab B's Commit button until it expires, which it does not
+	// while the pointer rests on it.
 	h.drain()
+	if !h.ui.HasText("Commit finished in tab-write-a") {
+		t.Fatalf("no toast for tab A's background commit; texts=%q", h.ui.Texts())
+	}
+	h.ui.Move(0, 0)
+	h.ui.Advance(5 * time.Second)
+	h.ui.Frame()
 	if err := h.ui.Click("Commit"); err != nil {
 		t.Fatalf("click Commit in tab B: %v", err)
 	}

@@ -104,6 +104,7 @@ type settingsState struct {
 	fetchInterval, fetchIntervalApplied     string
 	fetchIntervalChecked                    string
 	updateAuto, updateAutoApplied           bool
+	markDirty, markDirtyApplied             bool
 
 	fontSize, fontSizeApplied       float64
 	tabWidth, tabWidthApplied       int
@@ -319,6 +320,7 @@ func (a *app) syncGeneralSettings() {
 		s.fetchIntervalChecked = live
 	}
 	syncSettingsChoice(&s.updateAuto, &s.updateAutoApplied, !prefs.DisableUpdateCheck)
+	syncSettingsChoice(&s.markDirty, &s.markDirtyApplied, prefs.MarkDirtyTabs)
 }
 
 // refreshIntervalText is the interval input's text for a saved value: the
@@ -401,6 +403,11 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 	saveSettingsChoice(s, "updateAuto", &s.updateAuto, &s.updateAutoApplied, func(on bool) error {
 		cur := a.store.Settings()
 		cur.DisableUpdateCheck = !on
+		return a.store.SetSettings(cur)
+	})
+	saveSettingsChoice(s, "markDirty", &s.markDirty, &s.markDirtyApplied, func(on bool) error {
+		cur := a.store.Settings()
+		cur.MarkDirtyTabs = on
 		return a.store.SetSettings(cur)
 	})
 	saveSettingsChoice(s, "terminal", &s.terminal, &s.terminalApplied, func(choice string) error {
@@ -497,6 +504,9 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 		ui.Field(c, "Updates", func() {
 			ui.Checkbox(c, &s.updateAuto, "Check for updates automatically").Label("Check for updates automatically")
 		}).Error(s.errs["updateAuto"])
+		ui.Field(c, "Tabs", func() {
+			ui.Checkbox(c, &s.markDirty, "Mark tabs with uncommitted changes").Label("Mark tabs with uncommitted changes")
+		}).Error(s.errs["markDirty"])
 		ui.Field(c, "Terminal", func() {
 			ui.Select(c.Key("terminal"), &s.terminal, exttool.TerminalOptionValues()).Label("Terminal")
 		}).Error(s.errs["terminal"])

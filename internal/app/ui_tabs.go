@@ -57,9 +57,10 @@ func (a *app) tabStrip(c *ui.Context) {
 		AlignItems(ui.Center).
 		DragWindow()
 	closeIdx, switchIdx := -1, -1
+	markDirty := a.markDirtyTabs()
 	strip.Children(func() {
 		for i, tab := range a.tabs {
-			if clickedClose, clickedTab := a.tabStripTab(c, i, tab); clickedClose {
+			if clickedClose, clickedTab := a.tabStripTab(c, i, tab, markDirty); clickedClose {
 				closeIdx = i
 			} else if clickedTab {
 				switchIdx = i
@@ -89,9 +90,11 @@ func (a *app) tabStrip(c *ui.Context) {
 
 // tabStripTab renders one tab of the strip: the repository name truncating
 // in the middle, the active tab on the selected wash, and the close button
-// of the active or hovered tab. It reports whether the close button or the
-// tab itself was clicked so tabStrip can mutate a.tabs after iterating.
-func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, clickedTab bool) {
+// of the active or hovered tab, with a dot before the name for uncommitted
+// changes and one after it for a write that finished in the background. It
+// reports whether the close button or the tab itself was clicked so tabStrip
+// can mutate a.tabs after iterating.
+func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab, markDirty bool) (clickedClose, clickedTab bool) {
 	p := a.pal
 	name := tabName(tab)
 	active := i == a.activeTab
@@ -120,8 +123,13 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, cli
 		AccessSelected(active).
 		FocusRing(false)
 	meta, _ := tab.repo()
-	if loc := meta.Location(); loc != "" {
-		b.Tooltip(loc)
+	dirty := markDirty && tab.session.HasChanges()
+	if key := (tabTipKey{meta.Location(), dirty, tab.mark}); tab.stripTipFor != key {
+		tab.stripTipFor = key
+		tab.stripTip = key.tip()
+	}
+	if tab.stripTip != "" {
+		b.Tooltip(tab.stripTip)
 	}
 	bg := ui.Transparent
 	switch {
@@ -136,11 +144,24 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, cli
 		if active {
 			textColor = p.text
 		}
+		if dirty {
+			tabStripDot(c, p.muted)
+		}
 		ui.Text(c, name).
 			FontSize(12.5).
 			TextColor(textColor).
 			SingleLine().
-			TruncateMiddle()
+			TruncateMiddle().
+			Grow(1)
+		// The background write's mark gives way to the close button. It sits
+		// centered in the button's 19 points, so the name keeps its width.
+		if tab.mark != tabMarkNone && !active && !b.Hovered() {
+			color := p.accent
+			if tab.mark == tabMarkFailed {
+				color = p.danger
+			}
+			tabStripDot(c, color).MarginX((19 - 6) / 2)
+		}
 		if active || b.Hovered() {
 			closeBtn := ui.ButtonBase(c.Key(-1)).
 				Size(19, 19).
@@ -160,6 +181,64 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab) (clickedClose, cli
 		clickedTab = true
 	}
 	return clickedClose, clickedTab
+}
+
+// tabStripDot draws one of the strip's status dots. The tab's tooltip says
+// what its dots mean, and assistive technology reads it as the tab's
+// description: what is inside a tab is presentational. The dots go unkeyed,
+// as keys would cost the strip an allocation each a frame, and they hold
+// no state a shifted position could lose.
+func tabStripDot(c *ui.Context, color ui.Color) ui.Element {
+	return ui.Box(c).
+		Size(6, 6).
+		Shrink(0).
+		Radius(3).
+		Background(color)
+}
+
+// tabTipKey is what a tab's tooltip says: its repository's location and the
+// dots it shows.
+type tabTipKey struct {
+	loc   string
+	dirty bool
+	mark  tabMark
+}
+
+// tip composes the tooltip: the location, then a line for each dot.
+func (k tabTipKey) tip() string {
+	lines := make([]string, 0, 3)
+	if k.loc != "" {
+		lines = append(lines, k.loc)
+	}
+	if k.dirty {
+		lines = append(lines, "Uncommitted changes")
+	}
+	switch k.mark {
+	case tabMarkFinished:
+		lines = append(lines, "Finished in the background")
+	case tabMarkFailed:
+		lines = append(lines, "Failed in the background")
+	}
+	return strings.Join(lines, "\n")
+}
+
+// tabStripPrefs caches the Mark tabs with uncommitted changes setting for
+// the strip, read again only when the settings revision moves.
+type tabStripPrefs struct {
+	rev       uint64
+	markDirty bool
+}
+
+// markDirtyTabs reports whether the strip marks tabs with uncommitted
+// changes, without cloning the settings on a frame they did not change.
+func (a *app) markDirtyTabs() bool {
+	st := appFeatureState(a, func() *tabStripPrefs { return &tabStripPrefs{} })
+	// One past the revision, so the zero state reads the setting once.
+	if rev := a.store.SettingsRev() + 1; st.rev != rev {
+		st.rev = rev
+		st.markDirty = a.store.Settings().MarkDirtyTabs
+	}
+	return st.markDirty
 }
 
 // keyWindow names the window of the application that holds the keyboard

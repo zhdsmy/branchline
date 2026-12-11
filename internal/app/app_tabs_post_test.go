@@ -463,9 +463,13 @@ func TestRepoTabRemoteEditDiscardCleansGlobalEntryAfterTabClose(t *testing.T) {
 	h.app.switchTab(1)
 	h.ui.Frame()
 	h.app.closeTabAt(0)
+	// Closing the last tab on the server spawns the stop of its shared
+	// connection, held by the pause like the discard.
+	stop := h.queue.WaitWorker(t)
 	h.ui.Frame()
 
 	h.queue.ReleaseWorker(w)
+	h.queue.ReleaseWorker(stop)
 	h.queue.ResumeWorkers()
 	h.drain()
 

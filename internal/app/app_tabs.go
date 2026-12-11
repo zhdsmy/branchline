@@ -1,8 +1,11 @@
 package app
 
 import (
+	"context"
 	"slices"
+	"time"
 
+	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
 )
@@ -29,6 +32,10 @@ type repoTab struct {
 	stripName       string
 	stripLabel      string
 	stripCloseLabel string
+	// stripTip caches the tab's tooltip the same way, composed for
+	// stripTipFor.
+	stripTip    string
+	stripTipFor tabTipKey
 
 	// pending is the repository a tab restored at startup opens the first
 	// time it shows, while hasPending is set. Startup loads only the active
@@ -36,6 +43,39 @@ type repoTab struct {
 	// no SSH credential for a tab the user never looks at.
 	pending    store.Repo
 	hasPending bool
+
+	// mark is what the strip shows of the last write that finished while
+	// the tab was in the background, until the tab shows again.
+	mark tabMark
+}
+
+// tabMark is the outcome of a write that finished in a background tab.
+type tabMark int
+
+const (
+	tabMarkNone tabMark = iota
+	tabMarkFinished
+	tabMarkFailed
+)
+
+// noteBackgroundWrite is every session's OnWriteDone. A write finishing in
+// the tab on screen shows its own outcome; one finishing in a background
+// tab — where its completion runs swapped in — marks that tab in the strip
+// and says so in a toast naming the repository, while its error waits in
+// the tab for the user to switch back.
+func (a *app) noteBackgroundWrite(label string, err error) {
+	if !a.inTabSwap() {
+		return
+	}
+	tab := a.currentTab()
+	name := tabName(tab)
+	if err != nil {
+		tab.mark = tabMarkFailed
+		a.toast = label + " failed in " + name
+		return
+	}
+	tab.mark = tabMarkFinished
+	a.toast = label + " finished in " + name
 }
 
 // repo returns the repository tab holds: the one its session has open, or
@@ -114,6 +154,7 @@ func (a *app) activateTab(i int) {
 	next.ui = repoUIState{}
 	a.session = next.session
 	a.activeTab = i
+	next.mark = tabMarkNone
 	if next.hasPending {
 		a.openPending(next)
 	}
@@ -329,7 +370,8 @@ func (a *app) openInNewTab(meta store.Repo) {
 
 // closeTabAt closes the tab at index i: its sync state shuts down, its
 // file watch stops, its session closes and its interface state is released
-// with it. Closing the active tab activates
+// with it. The shared SSH connection of its repository stops when no other
+// tab uses it. Closing the active tab activates
 // its right-hand neighbor, or the left one when there is none on the
 // right. The last remaining tab is never closed here; closing it means
 // closing the window, which only the window-level path does.
@@ -349,6 +391,7 @@ func (a *app) closeTabAt(i int) {
 		closeTabSyncUI(a)
 		stopAutoRefreshWatch(autoRefresh(a))
 	})
+	leaving := a.lastOnConnection(tab)
 	closingActive := i == a.activeTab
 	// Closing a tab drops its interface state rather than storing it back:
 	// the state dies with the tab. When the active tab closes, the
@@ -360,6 +403,13 @@ func (a *app) closeTabAt(i int) {
 	}
 	a.tabs = slices.Delete(a.tabs, i, i+1)
 	tab.session.Close()
+	if leaving != nil {
+		a.spawn(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = leaving.StopShared(ctx)
+		})
+	}
 	if closingActive {
 		// The index shift moves the right-hand neighbor onto i, so no
 		// adjustment is the right neighbor; only closing the last tab
@@ -374,6 +424,34 @@ func (a *app) closeTabAt(i int) {
 	}
 	a.saveTabs()
 	a.redraw()
+}
+
+// sshExecutorOf returns the executor of s's repository when it runs over
+// SSH, nil for a local repository or a session with none open.
+func sshExecutorOf(s *session.Session) *git.SSHExecutor {
+	if !s.HasRepo() || s.Repo() == nil {
+		return nil
+	}
+	ex, _ := s.Repo().Exec.(*git.SSHExecutor)
+	return ex
+}
+
+// lastOnConnection returns the SSH executor of tab's repository when no
+// other tab's repository shares its connection, nil otherwise. Closing the
+// last tab on a connection stops it rather than leaving it open for
+// ControlPersist's ten minutes; the stop lets a terminal login riding it
+// run on, and failing it changes nothing the user could act on.
+func (a *app) lastOnConnection(tab *repoTab) *git.SSHExecutor {
+	ex := sshExecutorOf(tab.session)
+	if ex == nil {
+		return nil
+	}
+	for _, t := range a.tabs {
+		if other := sshExecutorOf(t.session); t != tab && other != nil && other.ControlPath() == ex.ControlPath() {
+			return nil
+		}
+	}
+	return ex
 }
 
 // saveTabs persists the tab session: the repositories open in tabs or
