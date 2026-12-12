@@ -423,12 +423,9 @@ func ResolvePushTarget(refs git.Refs, headKind git.HEADKind) (PushTarget, error)
 	if b == nil {
 		return PushTarget{}, errors.New(ErrMsgPushNoBranch)
 	}
-	if upRemote, upBranch, ok := LiveUpstreamOf(*b, refs.Remotes); ok {
-		return PushTarget{Branch: b.Name, Remote: upRemote, Dest: upBranch}, nil
-	}
-	remote := DefaultRemoteOf(refs)
+	remote, dest, setUpstream := PushDialogDefaults(*b, refs.Remotes)
 	if remote == "" {
 		return PushTarget{}, errors.New(ErrMsgPushNoRemote)
 	}
-	return PushTarget{Branch: b.Name, Remote: remote, Dest: b.Name, SetUpstream: true}, nil
+	return PushTarget{Branch: b.Name, Remote: remote, Dest: dest, SetUpstream: setUpstream}, nil
 }

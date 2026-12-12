@@ -108,6 +108,31 @@ func TestPushDialogDefaults(t *testing.T) {
 	}
 }
 
+func TestResolvePushTarget(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		head     git.HEADKind
+		remotes  []string
+		upstream string
+		want     PushTarget
+		problem  string
+	}{
+		{"unborn", git.HEADUnborn, nil, "", PushTarget{}, ErrMsgPushUnborn},
+		{"detached", git.HEADDetached, nil, "", PushTarget{}, ErrMsgPushDetached},
+		{"no remote", git.HEADBranch, nil, "", PushTarget{}, ErrMsgPushNoRemote},
+		{"publish", git.HEADBranch, []string{"backup", "origin"}, "", PushTarget{Branch: "work", Remote: "origin", Dest: "work", SetUpstream: true}, ""},
+		{"tracking", git.HEADBranch, []string{"team", "team/fork"}, "team/fork/review", PushTarget{Branch: "work", Remote: "team/fork", Dest: "review"}, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			refs := git.Refs{Remotes: tt.remotes, Branches: []git.Branch{{Name: "work", Current: true, Upstream: tt.upstream}}}
+			got, err := ResolvePushTarget(refs, tt.head)
+			if got != tt.want || (err != nil) != (tt.problem != "") || (err != nil && err.Error() != tt.problem) {
+				t.Fatalf("target = %+v, error = %v, want %+v, %q", got, err, tt.want, tt.problem)
+			}
+		})
+	}
+}
+
 // FormatPushError leads with the lease reason when the porcelain output says
 // the remote moved since the last fetch, merges rejection reasons stderr
 // never printed, and leaves an unrelated error alone.
