@@ -2,12 +2,15 @@
 
 Branchline for Git is a macOS Git client written in Go with [MyGo](https://github.com/egoist/mygo). It works on repositories that live on SSH servers directly. Git runs on the server through your own `ssh`, so you don't clone the repository first and you don't install anything on the server besides Git.
 
-> **Alpha.** `v0.2.0-alpha.1` is the first public build. It has been tested on one Mac and a few Linux servers. Please report problems in [Issues](https://github.com/zhdsmy/branchline/issues).
+> **Alpha.** The features below describe the current source tree. For changes in a published build, see [Releases](https://github.com/zhdsmy/branchline/releases). Report problems in [Issues](https://github.com/zhdsmy/branchline/issues).
 
 ## Features
 
 ### Repositories and SSH
 
+- Open repositories in tabs. Branchline restores the tab list at startup and loads the active repository first. In narrow windows, use **All Tabs** to find a repository by name.
+- Browse open GitHub pull requests from the sidebar and check out a pull request locally. Configure a personal access token in Settings for private repositories.
+- Use worktrees, manage submodules and schedule automatic fetches. Each tab keeps its own background activity and authentication prompts.
 - Single window with the **Repository Switcher** for local and SSH repositories (**Add Local Repository…**, **Add SSH Repository…**), plus **Back**/**Forward** navigation (`⌘[` / `⌘]`).
 - **Test Connection** checks an SSH address, optional identity file, and server Git version before adding. Unknown or changed server host keys are never auto-accepted; **Copy SSH Command** and **Retry** guide verification in Terminal.
 - Toolbar **Fetch**, **Pull**, and **Push** with an in-memory credential dialog for SSH passwords, key passphrases, and remote login prompts. Answers are used for one command only and are never saved.
@@ -23,6 +26,7 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 
 ### Local Changes, stashes, and conflicts
 
+- Stage, unstage or discard individual hunks and selected lines in text diffs. Review staged large files before committing and use Git LFS for tracked file patterns.
 - **Local Changes** (**Changes** in the sidebar) lists **Unstaged** and **Staged** files with **Stage**, **Stage All**, **Unstage**, **Unstage All**, **Discard**, and **Discard All…** (with a confirmation before discarding changes or deleting untracked files).
 - Commit box with **Amend**, live commit-message length warnings, optional `Signed-off-by`, and `⌘↩` to **Commit**.
 - **Stashes** in the sidebar: **Save Stash** (optional message and **Include untracked files**), **Apply…** (with **Restore staged changes (--index)** and **Delete stash after applying**), **Pop**, and **Drop…** with confirmation.
@@ -31,6 +35,7 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 
 ### Branches, remotes, and tags
 
+- Select multiple references for batch actions. Use Git Flow to manage feature, release and hotfix branches.
 - **Branches**: **New Branch** in the sidebar (or **New Branch…** on the **Branches** header, a branch, a remote branch, or a tag) with **Checkout after create**, double-click to check out, and **Delete…** with a merged check and **Force Delete** confirmation for unmerged branches.
 - Local branch context menu: **Rename…**, **Copy Branch Name**, **Fast-Forward to '\<upstream\>'**, **Tracking** (**Remove tracking reference** or pick a remote branch), **Pull '\<upstream\>'**, and **Push to '\<upstream\>'…** (or **Push to**).
 - **Remotes**: **New Remote** (or **Add New Remote…** on the **Remotes** header) with **Fetch after adding**; right-click a remote for **Fetch '\<remote\>'**, **Edit '\<remote\>'…**, **Delete '\<remote\>'…**, and **New Remote…**; right-click a remote branch for **Checkout…**, **Delete '\<remote/branch\>'…**, **New Branch…**, **New Tag…**, and **Copy Branch Name**.
@@ -46,7 +51,7 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 
 ### Settings
 
-- Open **Branchline → Settings…** (`⌘,`) for four tabs:
+- Open **Branchline → Settings…** (`⌘,`) to configure these preferences and more.
   - **General**: **Appearance** (**System**, **Light**, **Dark**), **Commit Order** (**Topologically** or **By date**), and **Fetch all tags**.
   - **Diff**: **Font Size** (applied to diffs and **Blame**), **Tab Width** (`2`, `4`, `8`), **Show +/- change marks**, and **Ignore whitespace changes**.
   - **Commit**: **Subject Soft Limit**, **Subject Hard Limit**, **Page Guide** (**Page guide at column**), and **Add Signed-off-by to commits**.
@@ -58,10 +63,11 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 
 ## Known limitations
 
-- **Whole-file staging only:** **Local Changes** stages, unstages, and discards whole files. Hunk- and line-level staging are not implemented yet.
+- **Concurrent edits.** Discard and Hard Reset recheck local changes before writing. On SSH repositories, comparisons start with the first version read from the server. Avoid editing the same files while a destructive operation runs.
 - **Inline diff and conflict limits:** Diffs and conflicted files larger than 2 MB, binary files, and submodule conflicts are not rendered inline (whole-side conflict actions and **Mark Resolved** still work).
 - **Git version gates:** Core features require Git 2.25 or later (local or on the SSH server). **Update dependent branches** (`--update-refs`) and merge/rebase conflict prediction require Git 2.38 or later.
-- **Not yet implemented:** Multi-select actions, Git submodules, worktrees, Git LFS, Git Flow, and automatic background fetch are not in this alpha.
+- **Submodules.** Local Changes in the parent repository shows changes to the recorded commit. Check the Submodules section for work inside a submodule.
+- **Git LFS.** Install `git-lfs` on the machine that holds the repository, including the SSH server for a remote checkout.
 - **SSH host keys and credentials:** New or changed SSH host keys must be verified in Terminal first, and passwords/passphrases are never stored.
 
 ## Requirements
