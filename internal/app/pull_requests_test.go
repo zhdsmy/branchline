@@ -461,14 +461,17 @@ func TestPullRequestsRemoteChange(t *testing.T) {
 	h.app.session.Reload()
 	h.queue.Drain(t)
 	h.ui.Frame()
+	// The frame schedules the fetch. Sample the loading row while gated,
+	// then drain before reading the worker's call record.
+	loading := prSectionRows(h)
+	close(gate)
+	h.drain()
 	if f.count() != 2 || f.last().ownerRepo != "octo/other" {
 		t.Fatalf("reads = %+v, want octo/other read second", f.calls)
 	}
-	if got := prSectionRows(h); !slices.Equal(got, []string{"Loading…"}) {
-		t.Fatalf("rows while the new repository's read runs = %q, want the old list gone", got)
+	if !slices.Equal(loading, []string{"Loading…"}) {
+		t.Fatalf("rows while the new repository's read runs = %q, want the old list gone", loading)
 	}
-	gate <- struct{}{}
-	h.drain()
 	if got := prSectionRows(h); !slices.Equal(got, []string{"#1 Other"}) {
 		t.Fatalf("rows after the new read = %q", got)
 	}
