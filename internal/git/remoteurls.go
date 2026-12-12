@@ -1,6 +1,20 @@
 package git
 
-import "strings"
+import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
+)
+
+// PushTargetID covers the entire ordered set of expanded push URLs.
+// Only a digest crosses into the snapshot and the confirmation dialog.
+func (r *Repo) PushTargetID(remote string) ([32]byte, error) {
+	out, err := r.run(quick, "remote", "get-url", "--push", "--all", "--", remote)
+	if err != nil || len(out) == 0 {
+		return [32]byte{}, fmt.Errorf("cannot verify the push destination for %s", remote)
+	}
+	return sha256.Sum256(out), nil
+}
 
 // RemoteURLs reads the fetch URLs, including url.insteadOf expansion as
 // remote get-url does. It is intended for background repository refresh,

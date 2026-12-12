@@ -22,6 +22,7 @@ type PushDialogRequest struct {
 	Force              bool
 	Tags               bool
 	ExpectedBranchHash string
+	ExpectedPushTarget [32]byte
 	ExpectedHeadBranch string
 	ExpectedHead       string
 }
@@ -94,6 +95,13 @@ func PushDialogWithGuard(repo *git.Repo, req PushDialogRequest) (note string, er
 		}
 	} else if cur != nil {
 		return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.Branch)
+	}
+	target, err2 := repo.PushTargetID(req.Remote)
+	if err2 != nil {
+		return "", err2
+	}
+	if target != req.ExpectedPushTarget {
+		return "", fmt.Errorf("cannot push: the destination of %s changed or could not be verified. Refresh and review the remote before pushing again", req.Remote)
 	}
 	note, err2 = repo.PushNote(req.Remote, req.Branch, req.Dest, req.SetUpstream, req.Force, req.Tags)
 	if err2 != nil {

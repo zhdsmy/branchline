@@ -646,6 +646,10 @@ func TestPushDialogWithGuardHeadStates(t *testing.T) {
 		}
 
 		// Unchanged born branch succeeds and leaves HEAD on main.
+		req.ExpectedPushTarget, err = g.PushTargetID("origin")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := ops.PushDialogWithGuard(g, req); err != nil {
 			t.Fatalf("ops.PushDialogWithGuard on unchanged born branch failed: %v", err)
 		}

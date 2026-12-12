@@ -58,14 +58,15 @@ type State struct {
 
 type Snapshot struct {
 	State
-	Commits    []git.Commit
-	Graph      []git.GraphRow
-	Submodules []string
-	Worktrees  []git.Worktree
-	IndexFlags []git.IndexFlags
-	Bisect     git.BisectProgress
-	Bisecting  bool
-	More       bool
+	PushTargets map[string][32]byte
+	Commits     []git.Commit
+	Graph       []git.GraphRow
+	Submodules  []string
+	Worktrees   []git.Worktree
+	IndexFlags  []git.IndexFlags
+	Bisect      git.BisectProgress
+	Bisecting   bool
+	More        bool
 	// Capabilities is the verified capability probe of the repository's own
 	// Git, valid only when HasCapabilities is true. A probe error never fails
 	// the load: it lands in CapabilitiesErr with HasCapabilities false, and
@@ -120,7 +121,22 @@ func Load(r Reader, o Options) (Snapshot, error) {
 			}
 		})
 	}
-	wg.Go(func() { s.RemoteURLs, s.Warnings = readURLs(r) })
+	wg.Go(func() {
+		s.RemoteURLs, s.Warnings = readURLs(r)
+		if reader, ok := r.(interface {
+			PushTargetID(string) ([32]byte, error)
+		}); ok && len(s.RemoteURLs) > 0 {
+			s.PushTargets = make(map[string][32]byte, len(s.RemoteURLs))
+			for remote := range s.RemoteURLs {
+				id, err := reader.PushTargetID(remote)
+				if err != nil {
+					s.Warnings = append(s.Warnings, err)
+					continue
+				}
+				s.PushTargets[remote] = id
+			}
+		}
+	})
 	// The capability probe is optional and rides the same fan-out the other
 	// reads use, so it adds neither a worker nor a round-trip of its own and
 	// benefits from the connection StatusOpts already established. Its error

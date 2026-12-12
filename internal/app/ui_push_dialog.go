@@ -26,6 +26,7 @@ type pushDialogUIState struct {
 	branches    []git.Branch
 	remote      string
 	remotes     []string
+	pushTargets map[string][32]byte
 	dest        string
 	destEdited  bool
 	setUpstream bool
@@ -59,6 +60,7 @@ func (st *pushDialogUIState) clearPushDraft() {
 	st.branches = nil
 	st.remote = ""
 	st.remotes = nil
+	st.pushTargets = nil
 	st.dest = ""
 	st.destEdited = false
 	st.setUpstream = false
@@ -96,6 +98,7 @@ func capturePushDialog(a *app, snap repository.Snapshot, branch, remote, dest st
 	dlg.branch = branch
 	dlg.branches = slices.Clone(snap.Refs.Branches)
 	dlg.remotes = slices.Clone(snap.Refs.Remotes)
+	dlg.pushTargets = snap.PushTargets
 	dlg.remote = remote
 	dlg.dest = dest
 	dlg.setUpstream = setUpstream
@@ -309,6 +312,7 @@ func (a *app) submitPushDialog() {
 		Branch:             st.branch,
 		Dest:               ops.NormalizePushDest(st.dest),
 		Remote:             st.remote,
+		ExpectedPushTarget: st.pushTargets[st.remote],
 		SetUpstream:        st.setUpstream,
 		Force:              st.force,
 		Tags:               st.tags,
