@@ -533,14 +533,17 @@ func TestEndOfOptionsInsertedArgs(t *testing.T) {
 	if err := rh.Reset("-x", "hard"); err != nil {
 		t.Fatalf("Reset(-x) with a resolving executor: %v", err)
 	}
-	if len(hex.calls) != 2 {
-		t.Fatalf("reset ran %d commands, want the resolution and the reset: %q", len(hex.calls), hex.calls)
+	if len(hex.calls) != 3 {
+		t.Fatalf("reset ran %d commands, want resolution, obstruction check and reset: %q", len(hex.calls), hex.calls)
 	}
 	if want := []string{"rev-parse", "--verify", "--end-of-options", "-x^{commit}"}; !slices.Equal(hex.calls[0], want) {
 		t.Fatalf("reset resolution args %q, want %q", hex.calls[0], want)
 	}
-	if want := []string{"reset", "--hard", hex.hash, "--"}; !slices.Equal(hex.calls[1], want) {
-		t.Fatalf("reset args %q, want %q", hex.calls[1], want)
+	if want := []string{"diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", hex.hash, "--"}; !slices.Equal(hex.calls[1], want) {
+		t.Fatalf("obstruction check args %q, want %q", hex.calls[1], want)
+	}
+	if want := []string{"reset", "--hard", hex.hash, "--"}; !slices.Equal(hex.calls[2], want) {
+		t.Fatalf("reset args %q, want %q", hex.calls[2], want)
 	}
 
 	// cherry-pick and revert read a commit behind "--" as a pathspec and
