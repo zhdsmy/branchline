@@ -131,6 +131,9 @@ func changesAccessButton(t *testing.T, h *testHarness, name string) ui.AccessInf
 
 func mustClick(t *testing.T, h *testHarness, label string) {
 	t.Helper()
+	if label == "Confirm Discard" && h.app.changesView.confirmDiscard {
+		h.drain()
+	}
 	if err := h.ui.Click(label); err != nil {
 		t.Fatalf("click %q: %v\ntexts=%q", label, err, h.ui.Texts())
 	}

@@ -1,0 +1,76 @@
+package git
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// DiscardVersion identifies both the content to lose and its replacement.
+type DiscardVersion struct {
+	index    [2]string
+	worktree string
+}
+
+func (r *Repo) DiscardVersions(files []FileChange) ([]DiscardVersion, error) {
+	paths := make([]string, len(files))
+	for i, f := range files {
+		if err := validateWorktreePath(f.Path); err != nil {
+			return nil, err
+		}
+		paths[i] = f.Path
+	}
+	entries, err := r.lsFilesStageEntries(paths)
+	if err != nil {
+		return nil, err
+	}
+	versions := make([]DiscardVersion, len(files))
+	for i, f := range files {
+		v := &versions[i]
+		v.index = entries[f.Path]
+		switch {
+		case f.Status == 'D':
+			// The status check verifies the deletion is still present.
+		case v.index[0] == "160000":
+			v.worktree, err = r.worktreeSubmodulePin(f.Path)
+		default:
+			v.worktree, err = r.discardFileID(f.Path)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot check %s before discard: %w", f.Path, err)
+		}
+	}
+	return versions, nil
+}
+
+// Read links as links and keep regular-file content on the repository host.
+func (r *Repo) discardFileID(path string) (string, error) {
+	if root, ok := r.localWorktreeRoot(); ok {
+		full := filepath.Join(root, filepath.FromSlash(path))
+		info, err := os.Lstat(full)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(full)
+			return "link:" + target, err
+		}
+		if !info.Mode().IsRegular() {
+			return "", fmt.Errorf("not a regular file")
+		}
+	}
+	if ssh, ok := r.Exec.(*SSHExecutor); ok {
+		ctx, cancel := context.WithTimeout(r.baseCtx(), slow)
+		defer cancel()
+		p := remoteJoin(ssh.DirPath(), path)
+		out, err := ssh.RunShell(ctx, "if [ -L "+p+" ]; then printf 'link:' && readlink -n -- "+p+"; elif [ -f "+p+" ]; then git hash-object --no-filters -- "+p+"; else exit 1; fi")
+		return string(out), err
+	}
+	out, err := r.run(slow, "hash-object", "--no-filters", "--", path)
+	if err == nil && !oidPresent(strings.TrimSpace(string(out))) {
+		return "", fmt.Errorf("missing file hash")
+	}
+	return string(out), err
+}

@@ -19,6 +19,7 @@ import (
 const (
 	changesDiffScope  = "changes-diff"
 	changesAmendScope = "changes-amend-msg"
+	discardScope      = "changes-discard"
 )
 
 // changesState holds the Local Changes page state on app.
@@ -39,8 +40,10 @@ type changesState struct {
 	statusSig string
 	repoGen   uint64
 
-	confirmDiscard bool
-	discardTargets []git.FileChange
+	confirmDiscard  bool
+	discardTargets  []git.FileChange
+	discardVersions []git.DiscardVersion
+	discardError    string
 
 	message   string
 	amend     bool
@@ -146,6 +149,7 @@ func (a *app) resetChangesForRepo() {
 	s.statusSig = ""
 	s.confirmDiscard = false
 	s.discardTargets = nil
+	s.discardVersions, s.discardError = nil, ""
 	s.message = ""
 	s.amend = false
 	s.amendHead = ""
@@ -333,25 +337,38 @@ func (a *app) askDiscardChanges(targets []git.FileChange) {
 	if len(targets) == 0 || a.session.Busy() {
 		return
 	}
-	s.discardTargets = cloneFileChanges(targets)
+	files := cloneFileChanges(targets)
+	s.discardTargets = files
+	s.discardVersions, s.discardError = nil, ""
 	s.confirmDiscard = true
+	session.Read(a.session, discardScope, func(repo *git.Repo) ([]git.DiscardVersion, error) {
+		return repo.DiscardVersions(files)
+	}, func(versions []git.DiscardVersion, err error) {
+		s := &a.changesView
+		if err != nil {
+			s.discardError = err.Error()
+			return
+		}
+		s.discardVersions = versions
+	})
 }
 
 func (a *app) confirmDiscardChanges() {
 	s := &a.changesView
-	targets := cloneFileChanges(s.discardTargets)
-	s.confirmDiscard = false
-	s.discardTargets = nil
-	if len(targets) == 0 {
+	targets, versions := s.discardTargets, s.discardVersions
+	if len(targets) == 0 || len(versions) != len(targets) {
 		return
 	}
+	a.cancelDiscardChanges()
 	a.session.Do("Discard", func(repo *git.Repo) error {
-		return ops.DiscardWithGuard(repo, targets)
+		return ops.DiscardWithGuard(repo, targets, versions)
 	})
 }
 
 func (a *app) cancelDiscardChanges() {
 	s := &a.changesView
+	a.session.CancelRead(discardScope)
+	s.discardVersions, s.discardError = nil, ""
 	s.confirmDiscard = false
 	s.discardTargets = nil
 }
@@ -1253,9 +1270,14 @@ func (a *app) changesDiscardModal(c *ui.Context) {
 	}
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "discard-modal", &s.confirmDiscard, "Discard changes?", 430, func() {
 		ui.Text(c, changesview.DiscardConfirmMessage(s.discardTargets)).FontSize(13).TextColor(p.muted).MaxWidth(390)
+		if s.discardError != "" {
+			ui.Text(c, s.discardError).TextColor(p.danger).MaxWidth(390).Wrap()
+		} else if s.discardVersions == nil {
+			ui.Text(c, "Checking files…").TextColor(p.muted)
+		}
 	},
 		dialogAction{key: "discard-cancel", text: "Cancel", label: "Cancel"},
-		dialogAction{key: "discard-confirm", text: "Discard", label: "Confirm Discard", destructive: true})
+		dialogAction{key: "discard-confirm", text: "Discard", label: "Confirm Discard", destructive: true, disabled: s.discardVersions == nil})
 	if cancelled || dismissed {
 		a.cancelDiscardChanges()
 	}

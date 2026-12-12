@@ -32,7 +32,7 @@ func TestDialogBatch6DiscardChangesEnterDoesNotDiscard(t *testing.T) {
 	wantTree := readWorktreeFile(t, repo, "tracked.txt")
 
 	mustClick(t, h, "Discard tracked.txt")
-	h.ui.Frame()
+	h.drain()
 	if _, ok := h.ui.AccessByRole(ui.RoleDialog, "Discard changes?"); !ok {
 		t.Fatalf("discard confirmation did not open; texts=%q", h.ui.Texts())
 	}

@@ -59,12 +59,19 @@ func validateDiscardTargets(repo *git.Repo, targets []git.FileChange) error {
 // DiscardWithGuard revalidates the captured unstaged targets against a fresh
 // status read, then discards exactly those entries. It never falls back to a
 // broader discard: stale, missing, or unreadable status aborts the operation.
-func DiscardWithGuard(repo *git.Repo, targets []git.FileChange) error {
+func DiscardWithGuard(repo *git.Repo, targets []git.FileChange, expected []git.DiscardVersion) error {
 	if len(targets) == 0 {
 		return fmt.Errorf("discard validation failed: no files selected")
 	}
 	if err := validateDiscardTargets(repo, targets); err != nil {
 		return err
+	}
+	current, err := repo.DiscardVersions(targets)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(current, expected) {
+		return fmt.Errorf("the working tree or index changed after the dialog opened. Review the changes before discarding")
 	}
 	return repo.Discard(targets...)
 }
