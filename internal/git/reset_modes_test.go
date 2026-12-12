@@ -67,6 +67,27 @@ func resetStateOf(t *testing.T, dir string) string {
 	}, "\n")
 }
 
+func TestHardResetProtectsDirectoryAtTrackedPath(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "file", "original")
+	gitRun(t, dir, "add", "file")
+	gitRun(t, dir, "commit", "-qm", "base")
+	if err := os.Remove(filepath.Join(dir, "file")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "file"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir, "file/note", "keep me")
+	r := New(&LocalExecutor{Dir: dir, NoGlobalConfig: true})
+	if err := r.Reset("HEAD", "hard"); err == nil || !strings.Contains(err.Error(), "untracked or ignored") {
+		t.Errorf("hard reset should refuse an obstructing directory, got %v", err)
+	}
+	if got := resetWorktreeBytes(t, dir, "file/note"); got != "keep me" {
+		t.Fatalf("lost untracked contents: %q", got)
+	}
+}
+
 // TestResetModes checks the effect each reset mode has on HEAD, the index and
 // the working tree against a real repository: soft moves only HEAD and keeps
 // the staged difference staged, mixed also resets the index so the difference

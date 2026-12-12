@@ -539,7 +539,7 @@ func TestEndOfOptionsInsertedArgs(t *testing.T) {
 	if want := []string{"rev-parse", "--verify", "--end-of-options", "-x^{commit}"}; !slices.Equal(hex.calls[0], want) {
 		t.Fatalf("reset resolution args %q, want %q", hex.calls[0], want)
 	}
-	if want := []string{"diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", hex.hash, "--"}; !slices.Equal(hex.calls[1], want) {
+	if want := []string{"diff", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", hex.hash, "--"}; !slices.Equal(hex.calls[1], want) {
 		t.Fatalf("obstruction check args %q, want %q", hex.calls[1], want)
 	}
 	if want := []string{"reset", "--hard", hex.hash, "--"}; !slices.Equal(hex.calls[2], want) {

@@ -19,10 +19,10 @@ import (
 // files. Every check runs through git itself, so it answers for a
 // repository on an SSH server exactly as for a local one.
 
-// Paths deleted from the index relative to target will be restored even
-// when an untracked file now occupies the very same path.
+// Compare against the worktree too: a tracked file may have become a
+// directory of untracked files without any change to the index.
 func (r *Repo) checkHardResetObstructions(target string) error {
-	out, err := r.run(quick, "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", target, "--")
+	out, err := r.run(quick, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", target, "--")
 	if err != nil {
 		return err
 	}
