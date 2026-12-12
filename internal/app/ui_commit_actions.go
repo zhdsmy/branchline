@@ -11,6 +11,7 @@ import (
 	"github.com/zhdsmy/branchline/internal/git"
 	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/repoerr"
+	"github.com/zhdsmy/branchline/internal/session"
 )
 
 // commitActionsUIState is the per-app state of the commit context actions:
@@ -25,6 +26,8 @@ type commitActionsUIState struct {
 	resetTarget       git.Commit
 	resetMode         string
 	resetHardAgreed   bool
+	resetVersion      *git.HardResetVersion
+	resetCheckError   string
 
 	// The diagnostics lifecycle of the open dialog. resetLive marks an
 	// opening whose close was not logged yet — it outlives resetOpen because
@@ -79,6 +82,7 @@ func (st *commitActionsUIState) clearResetDraft() {
 	st.resetExpectedHead = ""
 	st.resetTarget = git.Commit{}
 	st.resetMode = ""
+	st.resetVersion, st.resetCheckError = nil, ""
 	st.resetHardAgreed = false
 	st.resetOpenedAt = time.Time{}
 	st.resetFrames = 0
@@ -189,6 +193,19 @@ func (a *app) openResetModal(cm git.Commit) {
 	st.resetHardAgreed = false
 	st.resetLive = true
 	st.resetOpenedAt = time.Now()
+	opened := st.resetOpenedAt
+	st.resetVersion, st.resetCheckError = nil, ""
+	session.Read(a.session, "hard-reset-check", func(repo *git.Repo) (*git.HardResetVersion, error) {
+		return repo.HardResetVersion(snap.Status)
+	}, func(version *git.HardResetVersion, err error) {
+		if err != nil {
+			st.resetCheckError = err.Error()
+		} else if version.ModifiedAfter(opened) {
+			st.resetCheckError = "Files changed while checking. Review the changes and try again."
+		} else {
+			st.resetVersion = version
+		}
+	})
 	st.resetFrames = 0
 	st.resetFramesNoted = 0
 	st.resetHidden = false
@@ -242,7 +259,7 @@ func (a *app) resetModal(c *ui.Context) {
 	if st.resetBranch == "" {
 		title = "Reset HEAD to Revision"
 	}
-	confirmDisabled := a.session.Busy() || (st.resetMode == "hard" && !st.resetHardAgreed)
+	confirmDisabled := a.session.Busy() || (st.resetMode == "hard" && (!st.resetHardAgreed || st.resetVersion == nil))
 
 	dismissed, cancelled, confirmed := dialogFrame(c, p, "commit-reset-modal", &st.resetOpen, title, 460, func() {
 		ui.Field(c, "Branch:", func() {
@@ -263,6 +280,11 @@ func (a *app) resetModal(c *ui.Context) {
 		ui.Text(c, resetModeNote(st.resetMode)).FontSize(12).TextColor(noteColor)
 		if st.resetMode == "hard" {
 			ui.Checkbox(c.Key("reset-hard-agree"), &st.resetHardAgreed, "I understand, discard all local changes")
+			if st.resetCheckError != "" {
+				ui.Text(c, st.resetCheckError).TextColor(p.danger).MaxWidth(420).Wrap()
+			} else if st.resetVersion == nil {
+				ui.Text(c, "Checking files…").TextColor(p.muted)
+			}
 		}
 	},
 		dialogAction{key: "reset-cancel", text: "Cancel", label: "Cancel"},
@@ -284,6 +306,7 @@ func (a *app) resetModal(c *ui.Context) {
 // dismissing and submitting all end here so no captured target or agreement
 // survives the dialog. The close of a live opening logs exactly once.
 func (a *app) closeResetModal(reason string) {
+	a.session.CancelRead("hard-reset-check")
 	st := commitActionsUI(a)
 	st.logResetClose(reason)
 	st.clearResetDraft()
@@ -302,15 +325,16 @@ func (a *app) submitReset() {
 		return
 	}
 	mode := st.resetMode
-	if mode == "hard" && !st.resetHardAgreed {
+	if mode == "hard" && (!st.resetHardAgreed || st.resetVersion == nil) {
 		return
 	}
 	target := st.resetTarget.Hash
 	expectedHead := st.resetExpectedHead
 	expectedBranch := st.resetBranch
+	version := st.resetVersion
 	a.closeResetModal("confirm")
 	a.session.Do("Resetting", func(repo *git.Repo) error {
-		return ops.ResetWithGuard(repo, expectedHead, expectedBranch, target, mode)
+		return ops.ResetWithGuard(repo, expectedHead, expectedBranch, target, mode, version)
 	})
 }
 

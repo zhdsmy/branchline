@@ -2,12 +2,54 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
+
+// HardResetVersion captures the tracked changes a hard reset can discard.
+// Untracked and ignored files are checked separately against the target tree.
+type HardResetVersion struct {
+	index [32]byte
+	paths []FileChange
+	files []DiscardVersion
+}
+
+func (r *Repo) HardResetVersion(st Status) (*HardResetVersion, error) {
+	raw, err := r.run(quick, "diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames")
+	if err != nil {
+		return nil, err
+	}
+	v := &HardResetVersion{index: sha256.Sum256(raw)}
+	for _, f := range st.Unstaged {
+		if f.Status != '?' && f.Status != '!' {
+			v.paths = append(v.paths, f)
+		}
+	}
+	v.files, err = r.DiscardVersions(v.paths)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func (v *HardResetVersion) Matches(other *HardResetVersion) bool {
+	return v != nil && other != nil && v.index == other.index &&
+		slices.Equal(v.paths, other.paths) && slices.Equal(v.files, other.files)
+}
+
+func (v *HardResetVersion) ModifiedAfter(start time.Time) bool {
+	for _, f := range v.files {
+		if f.Modified.After(start) {
+			return true
+		}
+	}
+	return false
+}
 
 // DiscardVersion identifies both the content to lose and its replacement.
 type DiscardVersion struct {

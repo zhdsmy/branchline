@@ -19,6 +19,27 @@ import (
 // files. Every check runs through git itself, so it answers for a
 // repository on an SSH server exactly as for a local one.
 
+// Paths deleted from the index relative to target will be restored even
+// when an untracked file now occupies the very same path.
+func (r *Repo) checkHardResetObstructions(target string) error {
+	out, err := r.run(quick, "diff", "--cached", "--no-renames", "--name-only", "-z", "--diff-filter=DMT", target, "--")
+	if err != nil {
+		return err
+	}
+	paths := strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00")
+	if len(out) == 0 {
+		return nil
+	}
+	others, err := r.worktreeOthers(paths, false)
+	if err != nil {
+		return err
+	}
+	if len(others) != 0 {
+		return fmt.Errorf("cannot reset: an untracked or ignored file blocks the target: %s", others[0])
+	}
+	return r.checkWorktreeObstructionsFor(nil, nil, paths)
+}
+
 // checkWorktreeObstructions refuses the batch when writing any of the paths
 // would destroy unprotected content: the path's own place held by a
 // directory containing untracked or ignored files, or a parent directory's

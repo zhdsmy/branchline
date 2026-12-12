@@ -35,7 +35,7 @@ func openResetModal(t *testing.T, h *testHarness, hash, subject, menuLabel, titl
 	if err := h.ui.ChooseMenuItem(menuLabel); err != nil {
 		t.Fatalf("choose %q: %v", menuLabel, err)
 	}
-	h.ui.Frame()
+	h.drain()
 	if !hasExactText(h.ui, title) {
 		t.Fatalf("reset dialog %q did not open; texts=%q", title, h.ui.Texts())
 	}
@@ -199,6 +199,44 @@ func TestCommitResetSoftKeepsDifferencesStaged(t *testing.T) {
 		t.Fatalf("unstaged after soft reset = %q, want empty", out)
 	}
 	assertFileBytes(t, repo, "f.txt", "v2\n")
+}
+
+func TestCommitResetHardProtectsWorktree(t *testing.T) {
+	for _, kind := range []string{"later edit", "untracked", "ignored", "index"} {
+		t.Run(kind, func(t *testing.T) {
+			r := newGitRepo(t, "hard-reset")
+			target := r.CommitFile("file", "old", "old version")
+			if kind == "untracked" || kind == "ignored" {
+				r.Git("rm", "file")
+				ignore := ""
+				if kind == "ignored" {
+					ignore = "file\n"
+				}
+				r.CommitFile(".gitignore", ignore, "delete file")
+			} else {
+				r.CommitFile("file", "new", "new version")
+				r.WriteFile("file", "shown")
+			}
+			before := headOf(t, r)
+			h := newTestApp(t)
+			openHistoryPage(t, h, r.StoreRepo())
+			openResetModalOnMain(t, h, target, "old version")
+			mustClick(t, h, "Hard")
+			h.drain()
+			mustClick(t, h, "I understand, discard all local changes")
+			r.WriteFile("file", "new work")
+			if kind == "index" {
+				r.Git("add", "file")
+			}
+			index := r.Git("ls-files", "-s")
+			mustClick(t, h, "Confirm Reset")
+			h.drain()
+			assertFileBytes(t, r, "file", "new work")
+			if headOf(t, r) != before || r.Git("ls-files", "-s") != index || h.app.session.ActionErr() == nil {
+				t.Fatal("reset did not preserve HEAD and index with an error")
+			}
+		})
+	}
 }
 
 // The Hard mode is gated by an explicit second agreement: its checkbox only

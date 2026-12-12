@@ -50,7 +50,7 @@ func CheckoutWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash 
 // snapshot of the repository can be stale by the time the write starts, and
 // in particular a Hard reset on a moved HEAD must never discard changes the
 // user confirmed against a different state.
-func ResetWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash, mode string) error {
+func ResetWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash, mode string, expected *git.HardResetVersion) error {
 	switch mode {
 	case "soft", "mixed", "hard", "keep":
 	default:
@@ -74,6 +74,15 @@ func ResetWithGuard(repo *git.Repo, expectedHead, expectedBranch, targetHash, mo
 	}
 	if _, err := repo.PathHash(targetHash + "^{commit}"); err != nil {
 		return fmt.Errorf("cannot reset: the target commit %s no longer exists: %w", targetHash, err)
+	}
+	if mode == "hard" {
+		live, err := repo.HardResetVersion(st)
+		if err != nil {
+			return fmt.Errorf("cannot check changes before reset: %w", err)
+		}
+		if !expected.Matches(live) {
+			return fmt.Errorf("cannot reset: the working tree or index changed. Review the changes and try again")
+		}
 	}
 	return repo.Reset(targetHash, mode)
 }

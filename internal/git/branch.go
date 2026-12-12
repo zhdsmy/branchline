@@ -228,6 +228,11 @@ func (r *Repo) Reset(rev, mode string) error {
 	if !isHex(target) {
 		return fmt.Errorf("cannot reset: %q does not resolve to a commit", rev)
 	}
+	if mode == "hard" {
+		if err := r.checkHardResetObstructions(target); err != nil {
+			return err
+		}
+	}
 	_, err = r.run(quick, append([]string{"reset", "--" + mode, target}, "--")...)
 	return err
 }
