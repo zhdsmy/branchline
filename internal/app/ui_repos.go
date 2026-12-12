@@ -466,16 +466,19 @@ func (a *app) addRepo(meta store.Repo) (store.Repo, bool) {
 	return saved, true
 }
 
-// removeRepo drops r from the repository list without touching any file.
-// Tabs holding the removed repository close with it — the removal itself
-// was already confirmed, so neither the commit draft nor anything else asks
-// again. Only when the single remaining tab held it does the active
-// repository falling out of the list open the first remaining one, or close
-// the session when the list runs empty, exactly as before.
+// Ask before changing the list, even when the draft lives in another tab.
 func (a *app) removeRepo(st *reposUIState, r store.Repo) {
 	if a.store == nil {
 		return
 	}
+	if i := a.tabHolding(r.ID); i >= 0 && a.confirmDraftLoss(a.tabs[i], true) {
+		st.popupOpen = false
+		return
+	}
+	a.removeConfirmedRepo(st, r)
+}
+
+func (a *app) removeConfirmedRepo(st *reposUIState, r store.Repo) {
 	if i := a.tabHolding(r.ID); i >= 0 && a.tabs[i].session.Busy() {
 		// Removing a tab waiting for credentials cancels its question.
 		// Other writes must finish before the repository can be removed.

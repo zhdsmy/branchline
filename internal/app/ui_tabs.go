@@ -315,14 +315,26 @@ func (a *app) requestCloseTab(i int) {
 		a.redraw()
 		return
 	}
-	if s := a.tabChangesState(tab); strings.TrimSpace(s.message) != "" && !commitTemplateUnedited(s) {
-		st := tabStripUI(a)
-		st.confirmTab = tab
-		st.confirmOrigin = a.tabs[a.activeTab]
-		a.redraw()
+	if a.confirmDraftLoss(tab, false) {
 		return
 	}
 	a.closeTabAt(i)
+}
+
+func hasCommitDraft(s *changesState) bool {
+	return strings.TrimSpace(s.message) != "" && !commitTemplateUnedited(s)
+}
+
+func (a *app) confirmDraftLoss(tab *repoTab, remove bool) bool {
+	if !hasCommitDraft(a.tabChangesState(tab)) {
+		return false
+	}
+	*tabStripUI(a) = tabStripUIState{
+		confirmTab: tab, confirmOrigin: a.tabs[a.activeTab],
+		generation: tab.session.Generation(), remove: remove,
+	}
+	a.redraw()
+	return true
 }
 
 // tabChangesState is the Changes state of tab, wherever the tab's interface
@@ -344,6 +356,8 @@ func (a *app) tabChangesState(tab *repoTab) *changesState {
 type tabStripUIState struct {
 	confirmTab    *repoTab
 	confirmOrigin *repoTab
+	generation    uint64
+	remove        bool
 }
 
 func tabStripUI(a *app) *tabStripUIState {
@@ -361,21 +375,31 @@ func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 	if tab == nil {
 		return
 	}
-	if !a.hasTab(tab) || a.tabs[a.activeTab] != st.confirmOrigin {
-		st.confirmTab = nil
-		st.confirmOrigin = nil
+	if !a.hasTab(tab) || a.tabs[a.activeTab] != st.confirmOrigin || tab.session.Generation() != st.generation {
+		*st = tabStripUIState{}
 		return
 	}
 	open := true
 	name := tabName(tab)
-	dismissed, cancelled, confirmed := dialogFrame(c, a.pal, "tab-close-confirm", &open, "Close Tab?", 430, func() {
+	title, action := "Close Tab?", "Close Tab"
+	if st.remove {
+		title, action = "Remove Repository from List?", "Remove from List"
+	}
+	dismissed, cancelled, confirmed := dialogFrame(c, a.pal, "tab-close-confirm", &open, title, 430, func() {
 		ui.Text(c, "The commit message you typed in '"+name+"' will be lost.").FontSize(13).TextColor(a.pal.muted).MaxWidth(390)
+		if st.remove {
+			ui.Text(c, "Your files will stay on disk.").FontSize(13).TextColor(a.pal.muted)
+		}
 	},
 		dialogAction{key: "tab-close-cancel", text: "Cancel", label: "Cancel"},
-		dialogAction{key: "tab-close-confirm", text: "Close Tab", label: "Close Tab", destructive: true})
+		dialogAction{key: "tab-close-confirm", text: action, label: action, destructive: true})
 	if confirmed {
-		st.confirmTab = nil
-		st.confirmOrigin = nil
+		remove := st.remove
+		*st = tabStripUIState{}
+		if remove {
+			a.removeConfirmedRepo(a.reposUI(), tab.session.Meta())
+			return
+		}
 		for i, t := range a.tabs {
 			if t == tab {
 				if t.session.Busy() {
@@ -390,7 +414,6 @@ func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 		return
 	}
 	if cancelled || dismissed || !open {
-		st.confirmTab = nil
-		st.confirmOrigin = nil
+		*st = tabStripUIState{}
 	}
 }

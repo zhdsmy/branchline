@@ -317,7 +317,9 @@ func (a *app) openRepoFrom(origin *repoTab, meta store.Repo) {
 		a.toast = meta.Name + " is already open in its tab"
 		return
 	}
-	if !a.hasTab(origin) {
+	// A delayed add must not overwrite a draft in a background tab or
+	// activate a new tab during the temporary state swap below.
+	if !a.hasTab(origin) || hasCommitDraft(&origin.ui.changesView) {
 		if len(a.tabs) >= maxTabs {
 			a.toast = meta.Name + " is in the repository list: close a tab to open it."
 			return

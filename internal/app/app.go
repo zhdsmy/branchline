@@ -357,9 +357,15 @@ func (a *app) requestOpenRepo(meta store.Repo) {
 	if meta.ID != "" && meta.ID == a.activeRepoID() {
 		return
 	}
-	if a.session.Busy() && a.tabHolding(meta.ID) < 0 {
-		a.toast = "Wait for the running operation in '" + tabName(a.currentTab()) + "' to finish before replacing its repository."
-		return
+	if a.tabHolding(meta.ID) < 0 {
+		if a.session.Busy() {
+			a.toast = "Wait for the running operation in '" + tabName(a.currentTab()) + "' to finish before replacing its repository."
+			return
+		}
+		if a.session.HasRepo() && hasCommitDraft(&a.changesView) {
+			a.openInNewTab(meta)
+			return
+		}
 	}
 	a.openRepo(meta)
 }
