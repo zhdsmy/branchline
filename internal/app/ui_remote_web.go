@@ -35,6 +35,7 @@ type remoteWebUIState struct {
 	pushBranch     string
 	pushExpectHash string
 	pushRemotes    []hosted.Remote
+	pushTargets    map[string][32]byte
 	pushSelText    string
 }
 
@@ -114,6 +115,7 @@ func clearPushPRDraft(st *remoteWebUIState) {
 	st.pushBranch = ""
 	st.pushExpectHash = ""
 	st.pushRemotes = nil
+	st.pushTargets = nil
 	st.pushSelText = ""
 }
 
@@ -235,6 +237,7 @@ func (a *app) openPushPRDialog(br git.Branch) {
 	st.pushBranch = br.Name
 	st.pushExpectHash = br.Hash
 	st.pushRemotes = remotes
+	st.pushTargets = a.session.Snapshot().PushTargets
 	preferred, _ := hosted.PreferredRemote(remotes)
 	st.pushSelText = pushPRRemoteDisplay(preferred)
 }
@@ -318,6 +321,7 @@ func (a *app) submitPushPR() {
 	branch := st.pushBranch
 	expectHash := st.pushExpectHash
 	remoteName, expectURL := remote.Name, remote.URL
+	destination := st.pushTargets[remoteName]
 	clearPushPRDraft(st)
 
 	syncSt := syncStateFor(a)
@@ -335,7 +339,7 @@ func (a *app) submitPushPR() {
 	if !a.session.DoThen("Pushing "+branch, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		url, err := ops.PushPRWithGuard(repo, branch, expectHash, remoteName, expectURL)
+		url, err := ops.PushPRWithGuard(repo, branch, expectHash, remoteName, expectURL, destination)
 		if err != nil {
 			return err
 		}

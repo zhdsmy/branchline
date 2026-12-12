@@ -456,6 +456,20 @@ func (a *app) syncPull() {
 }
 
 func (a *app) syncPush() {
+	a.syncPushTo(a.pushDestinations())
+}
+
+func (a *app) pushDestinations() map[string][32]byte {
+	if !a.session.Loaded() {
+		return nil // No snapshot yet. The worker probes with askpass enabled.
+	}
+	if targets := a.session.Snapshot().PushTargets; targets != nil {
+		return targets
+	}
+	return map[string][32]byte{} // No destination was verified.
+}
+
+func (a *app) syncPushTo(destinations map[string][32]byte) {
 	if a.session.Busy() {
 		return
 	}
@@ -492,39 +506,7 @@ func (a *app) syncPush() {
 	if !a.session.DoThen("Pushing", func(taskRepo *git.Repo) error {
 		defer st.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
-		refs, err := repo.Refs()
-		if err != nil {
-			return err
-		}
-		// A born branch never pays for the probe: only when no current branch
-		// is among the refs does the worker classify HEAD live, so the hot
-		// path adds no process or SSH round-trip. The probe preserves the
-		// error of a corrupt repository or a dropped connection instead of
-		// misreading it as unborn or detached.
-		headKind := git.HEADBranch
-		if ops.CurrentBranchOf(refs) == nil {
-			headKind, _, err = repo.HeadState()
-			if err != nil {
-				return err
-			}
-			if headKind == git.HEADBranch {
-				// HEAD moved onto a born branch between Refs and HeadState:
-				// re-read once so the target names that branch rather than a
-				// stale or empty one.
-				refs, err = repo.Refs()
-				if err != nil {
-					return err
-				}
-			}
-		}
-		target, err := ops.ResolvePushTarget(refs, headKind)
-		if err != nil {
-			return err
-		}
-		// Every resolved target carries an explicit remote, source branch and
-		// destination branch, so the push never delegates its choice of refs
-		// to the user's push.default or pushRemote configuration.
-		note, err := repo.PushNote(target.Remote, target.Branch, target.Dest, target.SetUpstream, false, false)
+		note, err := ops.QuickPushWithGuard(repo, destinations)
 		return activity.Noted(note, err)
 	}, func(err error) {
 		if dropIfStale(a, gen) {

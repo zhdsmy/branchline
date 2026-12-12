@@ -76,8 +76,9 @@ type changesState struct {
 	// preference asks for the quick push behind it; the push must wait for
 	// the post-commit reload, because the snapshot a pre-flight reads in
 	// the completion callback still predates the commit.
-	skipHooks   bool
-	pendingPush bool
+	skipHooks      bool
+	pendingPush    bool
+	pendingTargets map[string][32]byte
 
 	diff diffPanel
 
@@ -168,6 +169,7 @@ func (a *app) resetChangesForRepo() {
 	s.signKeysErr = ""
 	s.skipHooks = false
 	s.pendingPush = false
+	s.pendingTargets = nil
 	if a.store != nil {
 		if meta, ok := a.store.Get(a.session.Meta().ID); ok {
 			s.signKey = meta.Local.GPGKey
@@ -452,6 +454,9 @@ func (a *app) captureCommitPlan() changesview.CommitPlan {
 		settings := a.store.Settings()
 		plan.Options.SignedOff = settings.SignedOffBy
 		plan.PushAfter = settings.PushAfterCommit
+		if plan.PushAfter {
+			plan.PushTargets = a.pushDestinations()
+		}
 	}
 	plan.Options.NoVerify = s.skipHooks
 	switch {
@@ -545,6 +550,7 @@ func (a *app) runCommitPlan(plan changesview.CommitPlan, checkLarge bool) {
 			// The pending flag fires it from the first frame whose reload
 			// has settled.
 			s.pendingPush = true
+			s.pendingTargets = plan.PushTargets
 		}
 		a.readCommitBoxDefaults()
 	})
@@ -561,13 +567,16 @@ func (a *app) syncCommitBoxPush() {
 	s := &a.changesView
 	if s.repoGen != a.session.Generation() {
 		s.pendingPush = false
+		s.pendingTargets = nil
 		return
 	}
 	if !s.pendingPush || a.session.Busy() || a.session.Loading() {
 		return
 	}
 	s.pendingPush = false
-	a.syncPush()
+	targets := s.pendingTargets
+	s.pendingTargets = nil
+	a.syncPushTo(targets)
 }
 
 func (a *app) changesPage(c *ui.Context) {

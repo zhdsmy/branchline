@@ -96,12 +96,8 @@ func PushDialogWithGuard(repo *git.Repo, req PushDialogRequest) (note string, er
 	} else if cur != nil {
 		return "", fmt.Errorf("cannot push %s: HEAD or the current branch changed after the dialog opened; review the repository and try again", req.Branch)
 	}
-	target, err2 := repo.PushTargetID(req.Remote)
-	if err2 != nil {
-		return "", err2
-	}
-	if target != req.ExpectedPushTarget {
-		return "", fmt.Errorf("cannot push: the destination of %s changed or could not be verified. Refresh and review the remote before pushing again", req.Remote)
+	if err := checkPushDestination(repo, req.Remote, req.ExpectedPushTarget); err != nil {
+		return "", err
 	}
 	note, err2 = repo.PushNote(req.Remote, req.Branch, req.Dest, req.SetUpstream, req.Force, req.Tags)
 	if err2 != nil {
@@ -197,7 +193,7 @@ func FormatPushError(err error, force bool) error {
 // captured, a URL that still resolves to a pull request page. Any refusal
 // returns before the push runs, so nothing is written and no page opens;
 // the pull request URL is handed back only with a successful push.
-func PushPRWithGuard(repo *git.Repo, branch, expectHash, remote, expectURL string) (string, error) {
+func PushPRWithGuard(repo *git.Repo, branch, expectHash, remote, expectURL string, destination [32]byte) (string, error) {
 	refs, err := repo.Refs()
 	if err != nil {
 		return "", fmt.Errorf("cannot push and create a pull request: reading the references failed: %w", err)
@@ -225,6 +221,9 @@ func PushPRWithGuard(repo *git.Repo, branch, expectHash, remote, expectURL strin
 	web, ok := hosted.Parse(rawurl)
 	if !ok {
 		return "", fmt.Errorf("cannot push and create a pull request: the URL of remote %s no longer names a hosted repository; review the repository and try again", remote)
+	}
+	if err := checkPushDestination(repo, remote, destination); err != nil {
+		return "", err
 	}
 	if err := repo.Push(remote, branch, true, false, false); err != nil {
 		return "", errors.New(git.RedactText(err.Error()))
@@ -289,6 +288,57 @@ func PushDestProblem(raw string) string {
 		return "Enter a remote branch name"
 	}
 	return ValidateBranchName(NormalizePushDest(raw))
+}
+
+func checkPushDestination(repo *git.Repo, remote string, expected [32]byte) error {
+	target, err := repo.PushTargetID(remote)
+	if err != nil {
+		return err
+	}
+	if target != expected {
+		return fmt.Errorf("cannot push: the destination of %s changed or could not be verified. Refresh and review the remote before pushing again", remote)
+	}
+	return nil
+}
+
+// QuickPushWithGuard uses live refs, but a remote seen in a loaded snapshot
+// must still point to the same destinations. Only a failed load has no snapshot.
+func QuickPushWithGuard(repo *git.Repo, destinations map[string][32]byte) (string, error) {
+	refs, err := repo.Refs()
+	if err != nil {
+		return "", err
+	}
+	// A born branch never pays for the probe: only when no current branch
+	// is among the refs does the worker classify HEAD live, so the hot
+	// path adds no process or SSH round-trip. The probe preserves the
+	// error of a corrupt repository or a dropped connection instead of
+	// misreading it as unborn or detached.
+	headKind := git.HEADBranch
+	if CurrentBranchOf(refs) == nil {
+		headKind, _, err = repo.HeadState()
+		if err != nil {
+			return "", err
+		}
+		if headKind == git.HEADBranch {
+			// HEAD moved onto a born branch between Refs and HeadState:
+			// re-read once so the target names that branch rather than a
+			// stale or empty one.
+			refs, err = repo.Refs()
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	target, err := ResolvePushTarget(refs, headKind)
+	if err != nil {
+		return "", err
+	}
+	if destinations != nil {
+		if err := checkPushDestination(repo, target.Remote, destinations[target.Remote]); err != nil {
+			return "", err
+		}
+	}
+	return repo.PushNote(target.Remote, target.Branch, target.Dest, target.SetUpstream, false, false)
 }
 
 // PushTarget is the branch and remote a Push click sends. The worker resolves

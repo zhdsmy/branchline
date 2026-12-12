@@ -44,6 +44,7 @@ type CommitPlan struct {
 	AmendHead    string
 	Options      git.CommitOptions
 	PushAfter    bool
+	PushTargets  map[string][32]byte
 	WarningIndex [32]byte
 	// Operation is the Status.State of the capture: a merge, rebase,
 	// cherry-pick or revert in progress. The staged files of such a state
