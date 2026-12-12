@@ -6,12 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // DiscardVersion identifies both the content to lose and its replacement.
 type DiscardVersion struct {
 	index    [2]string
 	worktree string
+	Modified time.Time // Local files only. A remote clock cannot be compared with the UI clock.
 }
 
 func (r *Repo) DiscardVersions(files []FileChange) ([]DiscardVersion, error) {
@@ -37,6 +39,14 @@ func (r *Repo) DiscardVersions(files []FileChange) ([]DiscardVersion, error) {
 			v.worktree, err = r.worktreeSubmodulePin(f.Path)
 		default:
 			v.worktree, err = r.discardFileID(f.Path)
+			// Stat after hashing so a save during the read is also detected.
+			if root, local := r.localWorktreeRoot(); err == nil && local {
+				info, statErr := os.Lstat(filepath.Join(root, filepath.FromSlash(f.Path)))
+				if statErr != nil {
+					return nil, statErr
+				}
+				v.Modified = info.ModTime()
+			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("cannot check %s before discard: %w", f.Path, err)

@@ -340,6 +340,7 @@ func (a *app) askDiscardChanges(targets []git.FileChange) {
 	files := cloneFileChanges(targets)
 	s.discardTargets = files
 	s.discardVersions, s.discardError = nil, ""
+	requested := time.Now()
 	s.confirmDiscard = true
 	session.Read(a.session, discardScope, func(repo *git.Repo) ([]git.DiscardVersion, error) {
 		return repo.DiscardVersions(files)
@@ -348,6 +349,12 @@ func (a *app) askDiscardChanges(targets []git.FileChange) {
 		if err != nil {
 			s.discardError = err.Error()
 			return
+		}
+		for i, version := range versions {
+			if version.Modified.After(requested) {
+				s.discardError = files[i].Path + " changed while checking. Review the changes before discarding."
+				return
+			}
 		}
 		s.discardVersions = versions
 	})
