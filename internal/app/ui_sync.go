@@ -140,30 +140,22 @@ func syncStateFor(a *app) *syncUIState {
 		// syncs) without ever reviving the tab's state.
 		return &syncUIState{}
 	}
-	st := featureState(a, func() *syncUIState {
-		st := &syncUIState{}
-		st.pass.owner = a.session
-		st.ask = git.NewAskPass(st.pass.prompter(a))
-		st.silentAsk = git.NewAskPass(cancelAllPrompts)
-		return st
-	})
-	if gen := a.session.Generation(); gen != st.lastRepoGen {
-		// The tab's own repository switched or closed — the state belongs to
-		// one tab and compares against that tab's session only, so a tab
-		// switch never gets here: drop validation errors of the old
-		// repository and cancel any parked askpass question so its worker is
-		// released instead of waiting on a dialog of a repo that is gone.
-		st.lastRepoGen = gen
-		st.syncErr = ""
-		st.pass.cancelAll()
-		// The Fetch, Pull and Push dialogs' captured remotes, branches and HEAD
-		// belong to the old repository: close them without syncing or
-		// remembering anything.
-		st.fetchDlg = fetchDialogState{}
-		st.pullDlg = pullDialogState{}
-		st.pushDlg.clearPushDraft()
-		st.pushDlg.repoGen = gen
+	slot := featureState(a, func() **syncUIState { return new(*syncUIState) })
+	gen := a.session.Generation()
+	if prev := *slot; prev != nil {
+		if prev.lastRepoGen == gen {
+			return prev
+		}
+		// Retire the prompter itself. A worker that has not asked its first
+		// question yet still owns the old queue, never the new repository's.
+		prev.shutdown()
 	}
+	st := &syncUIState{lastRepoGen: gen}
+	st.pushDlg.repoGen = gen
+	st.pass.owner = a.session
+	st.ask = git.NewAskPass(st.pass.prompter(a))
+	st.silentAsk = git.NewAskPass(cancelAllPrompts)
+	*slot = st
 	return st
 }
 

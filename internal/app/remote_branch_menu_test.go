@@ -889,6 +889,12 @@ func TestRemoteBranchDeleteDiscardsStaleResultOnRepoSwitch(t *testing.T) {
 	}
 	h.ui.Frame()
 
+	if !h.app.session.Busy() || h.app.session.Meta().Name != repoA.StoreRepo().Name {
+		t.Fatal("the switcher detached a running delete")
+	}
+	// Force replacement below the switcher guard to also exercise the
+	// session's stale completion check.
+	h.openRepo(repoB.StoreRepo())
 	// Release repoA's stale delete worker and drain everything.
 	h.queue.ReleaseWorker(delWorker)
 	h.drain()

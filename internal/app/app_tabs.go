@@ -310,7 +310,7 @@ func (a *app) postInTab() func(func()) {
 // naming it. The tab on screen and its interface state stay untouched.
 func (a *app) openRepoFrom(origin *repoTab, meta store.Repo) {
 	if origin == a.tabs[a.activeTab] {
-		a.openRepo(meta)
+		a.requestOpenRepo(meta)
 		return
 	}
 	if a.tabHolding(meta.ID) >= 0 {
@@ -325,8 +325,10 @@ func (a *app) openRepoFrom(origin *repoTab, meta store.Repo) {
 		a.addTab()
 		origin = a.tabs[len(a.tabs)-1]
 	}
-	a.inTab(origin, func() { a.openRepo(meta) })
-	a.toast = "Opened " + meta.Name + " in its tab"
+	a.inTab(origin, func() { a.requestOpenRepo(meta) })
+	if opened, ok := origin.repo(); ok && opened.ID == meta.ID {
+		a.toast = "Opened " + meta.Name + " in its tab"
+	}
 }
 
 // cycleTab activates the tab delta positions from the active one, wrapping

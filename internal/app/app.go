@@ -351,6 +351,19 @@ func (a *app) openRepo(meta store.Repo) {
 	}
 }
 
+// requestOpenRepo handles user requests. An already open tab is safe to
+// activate, but replacing a session must not detach its running write.
+func (a *app) requestOpenRepo(meta store.Repo) {
+	if meta.ID != "" && meta.ID == a.activeRepoID() {
+		return
+	}
+	if a.session.Busy() && a.tabHolding(meta.ID) < 0 {
+		a.toast = "Wait for the running operation in '" + tabName(a.currentTab()) + "' to finish before replacing its repository."
+		return
+	}
+	a.openRepo(meta)
+}
+
 // switchRepoByID opens the repository identified by id from the store.
 func (a *app) switchRepoByID(id string) bool {
 	if a.store == nil || id == "" {
@@ -363,7 +376,7 @@ func (a *app) switchRepoByID(id string) bool {
 	if !ok {
 		return false
 	}
-	a.openRepo(meta)
+	a.requestOpenRepo(meta)
 	return true
 }
 

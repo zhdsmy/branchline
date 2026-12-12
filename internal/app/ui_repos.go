@@ -439,7 +439,7 @@ func (a *app) addLocalRepoAt(st *reposUIState, origin *repoTab, prefs store.Sett
 // persistence failure instead of opening an unsaved repository.
 func (a *app) addAndOpenRepo(meta store.Repo) {
 	if saved, ok := a.addRepo(meta); ok {
-		a.openRepo(saved)
+		a.requestOpenRepo(saved)
 	}
 }
 
@@ -475,6 +475,21 @@ func (a *app) addRepo(meta store.Repo) (store.Repo, bool) {
 func (a *app) removeRepo(st *reposUIState, r store.Repo) {
 	if a.store == nil {
 		return
+	}
+	if i := a.tabHolding(r.ID); i >= 0 && a.tabs[i].session.Busy() {
+		// Removing a tab waiting for credentials cancels its question.
+		// Other writes must finish before the repository can be removed.
+		waiting := false
+		a.inTab(a.tabs[i], func() {
+			d := &syncStateFor(a).pass
+			d.mu.Lock()
+			waiting = d.current != nil || len(d.queue) != 0
+			d.mu.Unlock()
+		})
+		if !waiting {
+			a.toast = "Wait for the running operation in '" + r.Name + "' to finish before removing it."
+			return
+		}
 	}
 	wasActive := r.ID == a.activeRepoID()
 	if err := a.store.Remove(r.ID); err != nil {
