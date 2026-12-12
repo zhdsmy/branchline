@@ -2,7 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -31,6 +36,12 @@ type autoRefreshWatchFactory func(ctx context.Context, path string) (autoRefresh
 // Changes inside .git, such as a commit made in a terminal, reach the app
 // through the interval and activation checks instead.
 func mygoWatchFactory(ctx context.Context, path string) (autoRefreshWatcher, error) {
+	// MyGo 0.11.1 waits for every watch on quit, even one still blocked
+	// in FSEventStreamCreate opening a parent of a Documents repository.
+	// Use the existing interval and activation checks on those paths.
+	if runtime.GOOS == "darwin" && inUserDocuments(path) {
+		return nil, errors.ErrUnsupported
+	}
 	return mygo.WatchFiles(ctx, path, mygo.FileWatchOptions{
 		Recursive: true,
 		HintsOnly: true,
@@ -38,6 +49,19 @@ func mygoWatchFactory(ctx context.Context, path string) (autoRefreshWatcher, err
 		MaxDelay:  500 * time.Millisecond,
 		Ignore:    repository.WatchIgnoreGitDir,
 	})
+}
+
+func inUserDocuments(path string) bool {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	rel, err := filepath.Rel(home, path)
+	first, _, _ := strings.Cut(rel, "/")
+	return err == nil && strings.EqualFold(first, "Documents")
 }
 
 // autoRefreshWiring is the automatic refresh's window-wide part, mounted

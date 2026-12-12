@@ -20,6 +20,31 @@ import (
 	"github.com/zhdsmy/branchline/internal/store"
 )
 
+func TestAutoRefreshDocumentsWatchBoundary(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	repo := filepath.Join(home, "Documents", "work")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(repo, filepath.Join(home, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"Documents", "Documents/work", "documents/work", "link"} {
+		if !inUserDocuments(filepath.Join(home, path)) {
+			t.Errorf("missed Documents path %q", path)
+		}
+	}
+	for _, path := range []string{"Documents-old", "src/Documents/work", "../other/Documents/work"} {
+		if inUserDocuments(filepath.Join(home, path)) {
+			t.Errorf("excluded unrelated path %q", path)
+		}
+	}
+}
+
 // fakeClock is the refresh clock tests drive by hand: ticks and completions
 // read it through the state, and no test ever waits on wall-clock time.
 type fakeClock struct {

@@ -63,6 +63,7 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 
 ## Known limitations
 
+- **Repositories in Documents.** On macOS, repositories under `~/Documents` use periodic checks and refresh when Branchline becomes active. Use ⌘R to see external edits immediately. Native file watching in this folder can prevent the app from quitting.
 - **Concurrent edits.** Discard and Hard Reset recheck local changes before writing. On SSH repositories, comparisons start with the first version read from the server. Avoid editing the same files while a destructive operation runs.
 - **Inline diff and conflict limits:** Diffs and conflicted files larger than 2 MB, binary files, and submodule conflicts are not rendered inline (whole-side conflict actions and **Mark Resolved** still work).
 - **Git version gates:** Core features require Git 2.25 or later (local or on the SSH server). **Update dependent branches** (`--update-refs`) and merge/rebase conflict prediction require Git 2.38 or later.
