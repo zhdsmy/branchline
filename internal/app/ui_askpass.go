@@ -18,7 +18,7 @@ import (
 //
 // Concurrency: background workers only enqueue requests (mu) and park on
 // req.reply. The dialog fields current/open/value/seq are owned by the UI
-// thread, except for the handoff inside cancelAll and answer, which deliver
+// thread, except for the handoff inside close and answer, which deliver
 // through the buffered reply channel exactly once per request.
 type passDialog struct {
 	mu     sync.Mutex
@@ -30,7 +30,7 @@ type passDialog struct {
 	// in its queue, and the tab on screen learns about it from a toast.
 	owner *session.Session
 
-	current *passRequest // UI thread; guarded by mu only inside cancelAll
+	current *passRequest // UI thread; guarded by mu during close
 	open    bool         // UI thread
 	value   string       // UI thread
 	seq     int          // UI thread
@@ -80,7 +80,7 @@ func (d *passDialog) prompter(a *app) git.Prompter {
 }
 
 // wait enqueues the question, wakes the UI thread, and blocks until the dialog
-// answers. cancelAll answers ok=false so no worker ever stays parked. A dialog
+// answers. close answers ok=false so no worker ever stays parked. A dialog
 // already closed by close answers immediately: a worker arriving after
 // teardown must not park on a question nobody will ever render. The question
 // shows in the tab it belongs to; when that tab is not on screen as the
@@ -146,11 +146,12 @@ func (d *passDialog) answer(value string, ok bool) {
 	d.current, d.open, d.value = nil, false, ""
 }
 
-// cancelAllLocked drops the pending and every queued question with a cancel
-// answer, with d.mu held. It runs only on the UI thread or in teardown: like
-// cancelAll and close, it touches the UI-owned current/open/value fields and
-// must never race the rendering in view.
-func (d *passDialog) cancelAllLocked() {
+// close retires this repository's dialog and cancels pending questions in
+// one critical section, so late workers cannot park after teardown.
+func (d *passDialog) close() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.closed = true
 	queued := d.queue
 	d.queue = nil
 	current := d.current
@@ -162,31 +163,6 @@ func (d *passDialog) cancelAllLocked() {
 	for _, req := range queued {
 		req.reply <- passReply{ok: false}
 	}
-}
-
-// cancelAll drops the pending and every queued question with a cancel answer,
-// on repository switches and app teardown, so no worker is left parked on a
-// dialog that will never render again. Only the UI thread or teardown calls
-// it: it hands answers into reply channels a view-pass answer could be using.
-func (d *passDialog) cancelAll() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.cancelAllLocked()
-}
-
-// close is the final cancelAll: it marks the dialog closed, clears the queue,
-// and cancels the pending question in a single critical section. Keeping the
-// three steps inside one lock hold is deliberate simplicity: the closed check
-// inside wait already turns late questions down, and doing the rest under the
-// same hold means the invariant never depends on how the two halves interleave.
-// App teardown calls it before draining workers so a late question cannot
-// park its worker past the drain. Only the UI thread or teardown may call it,
-// never a background worker.
-func (d *passDialog) close() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.closed = true
-	d.cancelAllLocked()
 }
 
 // view renders the modal for the pending question. It is built at the end of
