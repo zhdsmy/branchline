@@ -1,6 +1,7 @@
 package git
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strconv"
@@ -28,10 +29,21 @@ type StagedFileSize struct {
 // file already tracked by Git LFS never appears in the result, because its
 // staged content is the hundred-byte pointer, not the payload.
 func (r *Repo) StagedLargeFiles(threshold int64) ([]StagedFileSize, error) {
-	out, err := r.run(quick, "diff", "--cached", "--raw", "-z", "-M", "--diff-filter=AMTRC")
+	files, _, err := r.ScanStagedFiles(threshold)
+	return files, err
+}
+
+// ScanStagedFiles binds a warning to the same raw diff used to size blobs.
+func (r *Repo) ScanStagedFiles(threshold int64) ([]StagedFileSize, [32]byte, error) {
+	out, err := r.run(quick, "diff", "--cached", "--raw", "-z", "-M", "--no-abbrev")
 	if err != nil {
-		return nil, err
+		return nil, [32]byte{}, err
 	}
+	files, err := r.largeFilesInDiff(out, threshold)
+	return files, sha256.Sum256(out), err
+}
+
+func (r *Repo) largeFilesInDiff(out []byte, threshold int64) ([]StagedFileSize, error) {
 	type candidate struct {
 		path string
 		sha  string
@@ -40,7 +52,7 @@ func (r *Repo) StagedLargeFiles(threshold int64) ([]StagedFileSize, error) {
 	seen := map[string]bool{}
 	var input strings.Builder
 	for _, entry := range parseRawZEntries(out) {
-		if entry.newMode == "160000" {
+		if entry.status == 'D' || entry.newMode == "160000" {
 			// A gitlink is the submodule's commit id, not a blob: staging one
 			// moves no large content into this repository.
 			continue

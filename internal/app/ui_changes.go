@@ -459,18 +459,23 @@ func (a *app) commitChanges() {
 // operation's commits, not from the user.
 func (a *app) runCommitPlan(plan changesview.CommitPlan, checkLarge bool) {
 	a.session.DoThen("Commit", func(repo *git.Repo) error {
-		if checkLarge && plan.Operation == "" {
+		if plan.Operation == "" {
 			// The scan reads, and the write entry's command record is the
 			// write's own: a Commit entry that opened with git diff would
 			// read as the reload's reads leaking into the write, so the scan
 			// runs on a copy its commands are not logged into.
 			scan := repo.WithCommandLog(nil)
-			large, err := scan.StagedLargeFiles(largeFileWarnBytes)
+			large, index, err := scan.ScanStagedFiles(largeFileWarnBytes)
 			if err != nil {
 				return err
 			}
-			if len(large) > 0 {
-				return newLargeFilesError(scan, large)
+			if !checkLarge && index != plan.WarningIndex {
+				return errors.New("The index changed since the warning. Review the staged files and commit again.")
+			}
+			if checkLarge && len(large) > 0 {
+				warning := newLargeFilesError(scan, large)
+				warning.index = index
+				return warning
 			}
 		}
 		if plan.Amend {
@@ -485,6 +490,7 @@ func (a *app) runCommitPlan(plan changesview.CommitPlan, checkLarge bool) {
 			// and the signing options stay exactly as captured. The dialog
 			// decides what happens next.
 			a.session.ClearActionErr()
+			plan.WarningIndex = largeErr.index
 			a.openLargeFilesDialog(plan, largeErr.files, largeErr.canTrack)
 			return
 		}

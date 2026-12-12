@@ -39,11 +39,12 @@ func DisplayName(f git.FileChange) string {
 // settings mid-commit never leaks into the commit in flight — or into a
 // commit the user retried from a warning dialog.
 type CommitPlan struct {
-	Message   string
-	Amend     bool
-	AmendHead string
-	Options   git.CommitOptions
-	PushAfter bool
+	Message      string
+	Amend        bool
+	AmendHead    string
+	Options      git.CommitOptions
+	PushAfter    bool
+	WarningIndex [32]byte
 	// Operation is the Status.State of the capture: a merge, rebase,
 	// cherry-pick or revert in progress. The staged files of such a state
 	// come from the operation's own commits, so the commit resolving it is

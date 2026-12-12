@@ -182,6 +182,27 @@ func assertLatestCommitActivityErr(t *testing.T, h *testHarness, wantErr string)
 	}
 }
 
+func TestLargeFileWarningRejectsNewIndex(t *testing.T) {
+	for _, file := range []string{"shown.bin", "later.bin"} {
+		t.Run(file, func(t *testing.T) {
+			lowerLargeFileThreshold(t)
+			r := newGitRepo(t, "changed-index")
+			before := r.CommitFile("base", "base\n", "initial")
+			writeWarnLargeFile(t, r, "shown.bin", 5000)
+			h, _ := openWarnHarness(t, r, true)
+			typeCommitMessage(t, h, "confirm shown.bin")
+			mustClick(t, h, "Commit")
+			h.drain()
+			writeWarnLargeFile(t, r, file, 6500)
+			clickWarnButton(t, h, "Commit Anyway")
+			h.drain()
+			if strings.TrimSpace(r.Git("rev-parse", "HEAD")) != before || h.app.changesView.message != "confirm shown.bin" || h.app.session.ActionErr() == nil {
+				t.Fatal("the changed index must stop the retry and preserve the draft")
+			}
+		})
+	}
+}
+
 // openWarnHarness opens the fixture in a harness with the warning
 // environment installed, drained.
 func openWarnHarness(t *testing.T, f *gitRepoFixture, installed bool) (*testHarness, string) {

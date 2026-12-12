@@ -29,6 +29,7 @@ const largeFileRowsCap = 20
 // did not run yet, and the completion clears the write error it would
 // otherwise show before opening the dialog.
 type largeFilesError struct {
+	index    [32]byte
 	files    []git.StagedFileSize
 	canTrack bool
 }
@@ -43,7 +44,7 @@ func (e *largeFilesError) Error() string {
 // newLargeFilesError builds the refusal for the files the scan found,
 // probing whether Git LFS could track them — the one moment those two
 // commands run, exactly because only here the answer decides a button.
-func newLargeFilesError(repo *git.Repo, files []git.StagedFileSize) error {
+func newLargeFilesError(repo *git.Repo, files []git.StagedFileSize) *largeFilesError {
 	canTrack := false
 	if _, err := repo.LFSVersion(); err == nil {
 		if initialized, err := repo.LFSInitialized(); err == nil && initialized {
@@ -180,10 +181,7 @@ func (a *app) largeFilesDialog(c *ui.Context) {
 	}
 }
 
-// commitAnywayLargeFiles retries the commit the dialog captured, without
-// the scan this time: everything after it — the clearing, the signing
-// reset, the Push After Commit chain — is exactly a direct commit's. The
-// dialog closes and its values drop: one answer, one use.
+// The retry verifies the staged diff and spends the confirmation once.
 func (a *app) commitAnywayLargeFiles() {
 	st := largeFilesUI(a)
 	if !st.open || !st.planHeld || a.session.Busy() {
