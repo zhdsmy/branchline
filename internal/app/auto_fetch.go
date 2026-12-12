@@ -128,6 +128,8 @@ func repoLocalSettings(a *app) store.RepoSettings {
 	return meta.Local
 }
 
+const autoFetchLabel = "Auto-fetching"
+
 // startAutoFetch begins one automatic fetch through the session's write
 // path, as a manual fetch does: the session reads busy as "Auto-fetching"
 // for the duration, the commands record into the Activity, and the end of
@@ -160,7 +162,7 @@ func startAutoFetch(a *app, remotes []string, fetchTags bool) {
 	all := len(remotes) == len(a.session.Snapshot().Refs.Remotes)
 	included := slices.Clone(remotes)
 	syncSt.syncWorkerStarted()
-	if !a.session.DoThen("Auto-fetching", func(taskRepo *git.Repo) error {
+	if !a.session.DoThen(autoFetchLabel, func(taskRepo *git.Repo) error {
 		defer syncSt.syncWorkerDone()
 		repo := repo.WithCommandLog(taskRepo.CommandLog())
 		if all {

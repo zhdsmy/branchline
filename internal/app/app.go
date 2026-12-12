@@ -358,6 +358,10 @@ func (a *app) requestOpenRepo(meta store.Repo) {
 		return
 	}
 	if a.tabHolding(meta.ID) < 0 {
+		if a.session.BusyLabel() == autoFetchLabel && !a.inTabSwap() {
+			a.openInNewTab(meta)
+			return
+		}
 		if a.session.Busy() {
 			a.toast = "Wait for the running operation in '" + tabName(a.currentTab()) + "' to finish before replacing its repository."
 			return
