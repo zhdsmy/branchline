@@ -203,6 +203,8 @@ func screenshotStates() []screenshotState {
 		{name: "history-merge-collapsed", setup: setupScreenshotHistoryMergeCollapsed, crop: screenshotCropRegion, region: image.Rect(232, 76, 1000, 172)},
 		{name: "line-history", setup: setupScreenshotLineHistory, crop: screenshotCropRegion, region: image.Rect(232, 95, 1200, 275)},
 		{name: "repo-tabs", setup: setupScreenshotRepoTabs, crop: screenshotCropRegion, region: image.Rect(232, 0, 1200, 74)},
+		{name: "repo-tabs-compact", setup: setupScreenshotCompactTabs, crop: screenshotCropRegion, region: image.Rect(232, 0, 880, 74)},
+		{name: "remove-draft", setup: setupScreenshotRemoveDraft, crop: screenshotCropDialog},
 		{name: "sidebar-pull-requests", setup: setupScreenshotSidebarPullRequests, crop: screenshotCropRegion, region: image.Rect(0, 524, 232, 650)},
 	}
 }

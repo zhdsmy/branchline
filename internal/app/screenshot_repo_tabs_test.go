@@ -62,3 +62,30 @@ func setupScreenshotRepoTabs(t *testing.T) *testHarness {
 	}
 	return h
 }
+
+func setupScreenshotCompactTabs(t *testing.T) *testHarness {
+	t.Helper()
+	h := newSnapshotApp(t)
+	for i, name := range []string{"docs", "client", "tools", "api", "server", "ui", "tests", "web", "infra", "branchline"} {
+		if i > 0 {
+			h.app.newTab()
+		}
+		h.openRepo(newDetGitRepo(t, name).StoreRepo())
+		h.drain()
+	}
+	h.ui.SetSize(880, 580)
+	h.ui.Frame()
+	return h
+}
+
+func setupScreenshotRemoveDraft(t *testing.T) *testHarness {
+	t.Helper()
+	h := setupScreenshotRepoTabs(t)
+	h.app.tabs[1].ui.changesView.message = "Update documentation"
+	h.app.removeRepo(h.app.reposUI(), h.app.tabs[1].session.Meta())
+	h.ui.Frame()
+	if !h.ui.HasText("Remove Repository from List?") {
+		t.Fatal("missing draft warning")
+	}
+	return h
+}
