@@ -11,8 +11,7 @@ import (
 )
 
 // maxTabs bounds the window's repository tabs. Every tab keeps its
-// session's snapshot in memory, and past ten the strip's tabs shrink to
-// their minimum width and stop showing a readable name.
+// session's snapshot in memory.
 const maxTabs = 10
 
 // tabLimitToast is what asking for a tab past maxTabs shows instead.
@@ -68,7 +67,7 @@ func (a *app) noteBackgroundWrite(label string, err error) {
 		return
 	}
 	tab := a.currentTab()
-	name := tabName(tab)
+	name := a.tabTitle(tab)
 	if err != nil {
 		tab.mark = tabMarkFailed
 		a.toast = label + " failed in " + name

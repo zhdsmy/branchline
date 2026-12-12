@@ -1,21 +1,25 @@
 package app
 
 import (
+	"path"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/zhdsmy/branchline/internal/store"
 )
 
 // tabStripHeight is the height of the repository tab strip, the row the
 // page top inset grows by while it shows.
 const tabStripHeight = 28
 
-// tabWidthMin and tabWidthMax bound one tab's width: the strip's width is
-// shared equally between the tabs, but a tab never grows past 220 points
-// nor shrinks below 80 — names that do not fit truncate in the middle.
+// Below the normal minimum, reserve extra room for the active tab and
+// offer the full list of names in a menu.
 const (
-	tabWidthMin = 80
-	tabWidthMax = 220
+	tabWidthMin        = 80
+	tabWidthMax        = 220
+	tabMenuWidth       = 26
+	activeCompactWidth = 112
 )
 
 // tabStripVisible reports whether the strip shows: with a single tab the
@@ -32,6 +36,38 @@ func tabName(tab *repoTab) string {
 		return meta.Name
 	}
 	return "New Tab"
+}
+
+// Disambiguate only collisions, keeping the usual one-name tabs short.
+func (a *app) tabTitle(tab *repoTab) string {
+	name := tabName(tab)
+	meta, ok := tab.repo()
+	if !ok {
+		return name
+	}
+	place := func(r store.Repo) string {
+		if r.Kind == store.SSH {
+			return r.Host
+		}
+		return path.Base(path.Dir(r.Path))
+	}
+	suffix := ""
+	for _, other := range a.tabs {
+		if other == tab {
+			continue
+		}
+		if r, ok := other.repo(); ok && r.Name == name {
+			suffix = place(meta)
+			if suffix == place(r) {
+				suffix = meta.Location()
+				break
+			}
+		}
+	}
+	if suffix == "" {
+		return name
+	}
+	return name + " · " + suffix
 }
 
 // tabStrip renders the repository tab strip inside the main box, between
@@ -58,13 +94,31 @@ func (a *app) tabStrip(c *ui.Context) {
 		DragWindow()
 	closeIdx, switchIdx := -1, -1
 	markDirty := a.markDirtyTabs()
+	width, _ := c.Size()
+	count := len(a.tabs)
+	available := width - sidebarWidth - 12 - float32(count-1)*2
+	var compactWidth float32
+	if available < float32(count*tabWidthMin) {
+		compactWidth = (available - activeCompactWidth - tabMenuWidth - 2) / float32(count-1)
+	}
 	strip.Children(func() {
 		for i, tab := range a.tabs {
-			if clickedClose, clickedTab := a.tabStripTab(c, i, tab, markDirty); clickedClose {
+			if clickedClose, clickedTab := a.tabStripTab(c, i, tab, markDirty, compactWidth); clickedClose {
 				closeIdx = i
 			} else if clickedTab {
 				switchIdx = i
 			}
+		}
+		if compactWidth > 0 {
+			menu := ui.ButtonBase(c.Key("all-tabs")).Size(tabMenuWidth, 22).Center().Label("All Tabs").Tooltip("All Tabs")
+			menu.Children(func() { symbolIcon(c, "chevron.down", fallbackDown, 12, p.text) })
+			menu.PopoverMenuButton(func(m *ui.Menu) {
+				for i, tab := range a.tabs {
+					if m.Item(a.tabTitle(tab)).ID(strconv.Itoa(i)).Checked(i == a.activeTab).Chosen() {
+						switchIdx = i
+					}
+				}
+			})
 		}
 	})
 	// Apply clicks only after the loop finishes: closing a tab deletes from
@@ -94,9 +148,9 @@ func (a *app) tabStrip(c *ui.Context) {
 // changes and one after it for a write that finished in the background. It
 // reports whether the close button or the tab itself was clicked so tabStrip
 // can mutate a.tabs after iterating.
-func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab, markDirty bool) (clickedClose, clickedTab bool) {
+func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab, markDirty bool, compactWidth float32) (clickedClose, clickedTab bool) {
 	p := a.pal
-	name := tabName(tab)
+	name := a.tabTitle(tab)
 	active := i == a.activeTab
 	// The key is the position, not the name: a repository forced into two
 	// tabs — which only a bug can do — must never panic the strip, and the
@@ -122,6 +176,12 @@ func (a *app) tabStripTab(c *ui.Context, i int, tab *repoTab, markDirty bool) (c
 		Label(tab.stripLabel).
 		AccessSelected(active).
 		FocusRing(false)
+	if compactWidth > 0 {
+		if active {
+			compactWidth = activeCompactWidth
+		}
+		b.MinWidth(compactWidth).MaxWidth(compactWidth).PaddingX(3).Gap(2).Clip()
+	}
 	meta, _ := tab.repo()
 	dirty := markDirty && tab.session.HasChanges()
 	if key := (tabTipKey{meta.Location(), dirty, tab.mark}); tab.stripTipFor != key {
@@ -380,7 +440,7 @@ func (a *app) tabCloseConfirmDialog(c *ui.Context) {
 		return
 	}
 	open := true
-	name := tabName(tab)
+	name := a.tabTitle(tab)
 	title, action := "Close Tab?", "Close Tab"
 	if st.remove {
 		title, action = "Remove Repository from List?", "Remove from List"
