@@ -25,9 +25,6 @@ type BenchmarkResult struct {
 // reference and does nothing else, so over SSH its time is the round trip.
 var latencyArgs = []string{"rev-parse", "HEAD"}
 
-// LatencyArgs is the git command whose time is the system latency.
-func LatencyArgs() []string { return append([]string(nil), latencyArgs...) }
-
 // Benchmark times the commands the performance window measures: the
 // changed files, the references and the commit list, after one that
 // measures the latency. Each is run twice; the second time is what is

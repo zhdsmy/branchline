@@ -837,9 +837,3 @@ func findProgram(name string, candidates ...string) string {
 	}
 	return name
 }
-
-// CommandEnv is the environment a program on this Mac gets for the PATH mode.
-func CommandEnv(mode PathMode, trace Trace) []string { return commandEnv(mode, trace) }
-
-// ResolvePath returns the PATH for mode. The bool is false when the process PATH stays.
-func ResolvePath(mode PathMode) (string, bool) { return resolvePath(mode) }
