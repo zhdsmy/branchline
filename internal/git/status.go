@@ -13,11 +13,12 @@ func (r *Repo) Status() (Status, error) {
 // StatusOpts returns the working tree. showIgnored also lists untracked
 // paths excluded by .gitignore, as git status --ignored=matching. The read
 // never runs the filter programs the repository defines: a status is the
-// app's own bookkeeping, not a user action. When the filters cannot even be
-// listed the read fails instead of running them unguarded. Submodules keep
-// their own configuration, which no listing of the parent's can see, so the
-// dirty check that would descend into them is off; a submodule still shows
-// the moment the commit it points at moves.
+// app's own bookkeeping, not a user action. A file that git then lists
+// although it stands as git left it is taken off the list. When the filters
+// cannot even be listed the read fails instead of running them unguarded.
+// Submodules keep their own configuration, which no listing of the parent's
+// can see, so the dirty check that would descend into them is off; a
+// submodule still shows the moment the commit it points at moves.
 func (r *Repo) StatusOpts(showIgnored bool) (Status, error) {
 	passive, err := r.passiveFilterConfig()
 	if err != nil {
@@ -41,6 +42,9 @@ func (r *Repo) StatusOpts(showIgnored bool) (Status, error) {
 		return Status{}, err
 	}
 	st := ParseStatus(out)
+	if len(passive) > 0 {
+		r.dropUntouched(&st, out)
+	}
 	st.State = r.statePassive(passive)
 	if st.State == "rebase" {
 		st.Stopped = r.rebaseStop(st.Conflicted())

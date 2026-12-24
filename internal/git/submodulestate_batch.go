@@ -32,6 +32,7 @@ package git
 import (
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -184,11 +185,15 @@ func (r *Repo) submoduleStatesBatch(batch []string) ([]SubmoduleStateResult, err
 			results[i].Err = fmt.Errorf("git status of submodule %s failed, so its changes do not count", batch[i])
 			continue
 		}
-		for _, line := range strings.Split(st.status, "\n") {
-			if strings.TrimSpace(line) != "" {
-				results[i].State.Uncommitted++
-			}
+		changes := ParseStatus([]byte(st.status))
+		if len(overrides[i]) > 0 {
+			r.dropUntouched(&changes, []byte(st.status), "-C", batch[i])
 		}
+		files := map[string]bool{}
+		for _, f := range slices.Concat(changes.Staged, changes.Unstaged) {
+			files[f.Path] = true
+		}
+		results[i].State.Uncommitted = len(files)
 	}
 	return results, nil
 }
@@ -307,7 +312,7 @@ func submoduleStatesScript(paths []string, results []SubmoduleStateResult, overr
 		// --ignore-submodules=dirty keeps status from descending into any
 		// nested submodule's working tree where nested local filters live;
 		// a nested submodule whose gitlink commit moved still shows.
-		fmt.Fprintf(&b, `{ if git -C %s -c core.fsmonitor=false%s status --porcelain --untracked-files=normal --ignore-submodules=dirty > "$d/out" 2>/dev/null; then sf=''; else sf='x'; fi; base64 < "$d/out" | tr -d '\r\n'; printf '\000'; printf '%%s\000' "$sf"; }; `,
+		fmt.Fprintf(&b, `{ if git -C %s -c core.fsmonitor=false%s status --porcelain=v2 -z --untracked-files=normal --ignore-submodules=dirty > "$d/out" 2>/dev/null; then sf=''; else sf='x'; fi; base64 < "$d/out" | tr -d '\r\n'; printf '\000'; printf '%%s\000' "$sf"; }; `,
 			q, args.String())
 	}
 	b.WriteString("exit 0")

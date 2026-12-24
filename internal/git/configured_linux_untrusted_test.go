@@ -291,4 +291,50 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 			t.Fatalf("staged = %+v, want a file deleted and a file added", st.Staged)
 		}
 	})
+
+	// With the filter of the server's repository off, a switch of branches
+	// leaves no file on the list that nobody touched, and an edit of the
+	// same length stays on it.
+	t.Run("untouched", func(t *testing.T) {
+		srv := sshtest.ConfiguredLinux(t)
+		repoDir := srv.InitRepo(t, "untouched-filtered")
+		srv.RunGit(t, repoDir, "config", "filter.x.clean", "tr a-z A-Z")
+		srv.RunGit(t, repoDir, "config", "filter.x.smudge", "tr A-Z a-z")
+		srv.WriteFile(t, repoDir, ".gitattributes", []byte("*.txt filter=x\n"))
+		names := []string{"f.txt", "with space.txt", "it's.txt"}
+		for _, name := range names {
+			srv.WriteFile(t, repoDir, name, []byte("one\n"))
+		}
+		srv.RunGit(t, repoDir, "add", ".")
+		srv.RunGit(t, repoDir, "commit", "-q", "-m", "one")
+		srv.RunGit(t, repoDir, "checkout", "-q", "-b", "other")
+		for _, name := range names {
+			srv.WriteFile(t, repoDir, name, []byte("two\n"))
+		}
+		srv.RunGit(t, repoDir, "commit", "-q", "-am", "two")
+
+		repo := srv.Repo(t, repoDir)
+		at := "cd " + git.ShellQuote(repoDir) + " && "
+		// The index gets the time of the oldest file, as if the switch took
+		// less than a second.
+		srv.RunShell(t, at+"git checkout -q - && touch -r f.txt .git/index")
+		raw := srv.RunShell(t, at+"git --no-optional-locks -c filter.x.clean= status --porcelain")
+		if got := strings.Count(raw, " M "); got != len(names) {
+			t.Fatalf("git without the filter lists %d files, want %d; the fixture is broken\n%s", got, len(names), raw)
+		}
+		st, err := repo.StatusOpts(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(st.Unstaged) != 0 {
+			t.Errorf("unstaged = %+v, want none right after a switch of branches", st.Unstaged)
+		}
+		srv.RunShell(t, at+"printf '0ne\\n' > f.txt && touch -r f.txt .git/index")
+		if st, err = repo.StatusOpts(false); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.Unstaged) != 1 || !unstagedHas(st, "f.txt") {
+			t.Errorf("unstaged = %+v, want the edited file alone", st.Unstaged)
+		}
+	})
 }
