@@ -174,7 +174,14 @@ func (a *app) openWorktree(wt git.Worktree) {
 			target.Port = meta.Port
 			target.Identity = meta.Identity
 		}
-		a.addAndOpenRepo(target)
+		if saved, ok := a.addRepo(target); ok {
+			// The worktree has the configuration of this repository, so a
+			// fetch here counts there.
+			if a.userFetched(meta.ID) {
+				a.markUserFetched(saved.ID)
+			}
+			a.requestOpenRepo(saved)
+		}
 	})
 }
 

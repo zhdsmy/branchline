@@ -52,7 +52,7 @@ Branchline for Git is a macOS Git client written in Go with [MyGo](https://githu
 ### Settings
 
 - Open **Branchline → Settings…** (`⌘,`) to configure these preferences and more.
-  - **General**: **Appearance** (**System**, **Light**, **Dark**), **Commit Order** (**Topologically** or **By date**), and **Fetch all tags**.
+  - **General**: **Appearance** (**System**, **Light**, **Dark**), **Commit Order** (**Topologically** or **By date**), **Fetch all tags**, and **Fetch remotes automatically** with its interval. In a repository you add, automatic fetching starts after your first **Fetch** or **Pull** there; one you clone with Branchline starts right away.
   - **Diff**: **Font Size** (applied to diffs and **Blame**), **Tab Width** (`2`, `4`, `8`), **Show +/- change marks**, and **Ignore whitespace changes**.
   - **Commit**: **Subject Soft Limit**, **Subject Hard Limit**, **Page Guide** (**Page guide at column**), and **Add Signed-off-by to commits**.
   - **Git**: **Global User Information** (**User Name**, **User Email**), **Git Toolchain** (**Git Instance** with detected binaries or **Custom…**, and **ENV PATH**: **Process + Homebrew**, **Process PATH**, or **Login shell** for local repositories; SSH repositories keep using Git on the server), and **Verbose Git Trace** (**Enable verbose Git output**).

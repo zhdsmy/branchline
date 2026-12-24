@@ -67,6 +67,16 @@ func openAutoFetchRepo(t *testing.T, h *testHarness, rig *autoRefreshRig, meta s
 	primeAutoFetch(t, h, rig)
 }
 
+// userFetchedBefore makes the open repository one the user has fetched in,
+// as they have in any they work with. A repository new in the list waits for
+// that, so the tests of the manual fetches and pulls go without it.
+func userFetchedBefore(t *testing.T, h *testHarness) {
+	t.Helper()
+	if err := h.store.MarkFetched(h.app.session.Meta().ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // primeAutoFetch runs the tick that stamps the repository's opening time and
 // fails when that tick fetched anything: an automatic fetch before the first
 // full interval is the one behavior every scenario here depends on.
@@ -113,6 +123,7 @@ func TestAutoFetchInterval(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	// A peer advances the remote behind the repository's back.
 	peerHead := pushPeerCommit(t, bareDir, "main", "peer.txt", "peer\n", "peer commit")
@@ -208,6 +219,7 @@ func TestAutoFetchDisabledAndIntervalChange(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	prefs := h.store.Settings()
 	prefs.AutoFetch = false
@@ -258,6 +270,7 @@ func TestAutoFetchBusyAndDialogGate(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	// A manual fetch in flight makes the session busy; the due tick starts
 	// nothing of its own.
@@ -313,6 +326,7 @@ func TestAutoFetchExcludedRemotes(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	originPeer := pushPeerCommit(t, originBare, "main", "o.txt", "o\n", "origin peer commit")
 	upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer commit")
@@ -373,6 +387,7 @@ func TestAutoFetchFailureSilent(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	// Seed a manual operation's validation error: detaching HEAD and clicking
 	// Push leaves its pre-flight message in the sync error the automatic
@@ -441,6 +456,7 @@ func TestAutoFetchSwitchRepoDuringFetch(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repoA.StoreRepo())
+	userFetchedBefore(t, h)
 	if _, err := h.store.Add(repoB.StoreRepo()); err != nil {
 		t.Fatalf("add repo B: %v", err)
 	}
@@ -474,6 +490,7 @@ func TestAutoFetchSwitchRepoDuringFetch(t *testing.T) {
 	if got := h.app.session.Meta().Path; got != repoB.Path() {
 		t.Fatalf("active repository = %q, want %q", got, repoB.Path())
 	}
+	userFetchedBefore(t, h)
 
 	// Peer-advance repo B's remote. Inside the fresh interval no automatic
 	// fetch runs for B — the dropped fetch of A must not count as B's — and
@@ -505,6 +522,7 @@ func TestAutoFetchPreservesManualActionErr(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	peerHead := pushPeerCommit(t, originBare, "main", "peer.txt", "peer\n", "peer commit")
 	excludeRemote(t, h, "broken")
@@ -567,6 +585,7 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		h := newTestApp(t)
 		rig := installAutoRefresh(t, h)
 		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+		userFetchedBefore(t, h)
 
 		excludedPeer := pushPeerCommit(t, excludedBare, "main", "e.txt", "e\n", "excluded peer")
 		upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer")
@@ -614,6 +633,7 @@ func TestAutoFetchPartialRemoteFailureContinuesAndSkipsDeleted(t *testing.T) {
 		h := newTestApp(t)
 		rig := installAutoRefresh(t, h)
 		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+		userFetchedBefore(t, h)
 
 		upstreamPeer := pushPeerCommit(t, upstreamBare, "main", "u.txt", "u\n", "upstream peer")
 		excludeRemote(t, h, "excluded")
@@ -717,6 +737,7 @@ func TestAutoFetchPullSidebarAndReopenTimers(t *testing.T) {
 		h := newTestApp(t)
 		rig := installAutoRefresh(t, h)
 		openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+		userFetchedBefore(t, h)
 
 		rig.clock.advance(8 * time.Minute)
 		h.app.session.Close()
@@ -771,6 +792,7 @@ func TestAutoFetchBackgroundAndDataSafety(t *testing.T) {
 	h := newTestApp(t)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repo.StoreRepo())
+	userFetchedBefore(t, h)
 
 	// Put the app in the background and turn status refresh off: automatic
 	// fetch must still fire on its own interval.

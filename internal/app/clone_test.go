@@ -193,6 +193,9 @@ func TestCloneSuccessOpensRepository(t *testing.T) {
 	if repos[0].Name != "up" {
 		t.Fatalf("stored name = %q, want up", repos[0].Name)
 	}
+	if repos[0].Local.AwaitFetch {
+		t.Error("the clone waits for another fetch of the user's before the automatic one starts")
+	}
 }
 
 // The URL fills the Folder Name field until the user edits it by hand; a

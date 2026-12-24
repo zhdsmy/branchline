@@ -93,8 +93,7 @@ func (s *Store) AddRepos(rs []Repo) (int, error) {
 		if known {
 			continue
 		}
-		r.ID = newID()
-		s.data.Repos = append(s.data.Repos, r)
+		s.data.Repos = append(s.data.Repos, newEntry(r))
 		if r.Kind == Local {
 			s.data.Deleted = slices.DeleteFunc(s.data.Deleted, func(d string) bool { return d == r.Path })
 		}

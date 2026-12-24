@@ -174,6 +174,9 @@ func TestCloneSSHSuccessOpensServerRepository(t *testing.T) {
 	if repos[0].Name != "srvclone" {
 		t.Fatalf("stored name = %q, want srvclone", repos[0].Name)
 	}
+	if repos[0].Local.AwaitFetch {
+		t.Error("the clone waits for another fetch of the user's before the automatic one starts")
+	}
 
 	// The clone went over SSH: multiplexing opened the control socket of the
 	// executor's identity. An executor that never connects leaves none.

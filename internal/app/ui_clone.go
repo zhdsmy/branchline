@@ -387,7 +387,7 @@ func (a *app) runClone(st *cloneUIState) {
 			parent := ops.ExpandCloneHome(parentInput)
 			lastCloneParent = parent
 			st.open = false
-			a.addAndOpenRepoFrom(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
+			a.addAndOpenClone(origin, store.Repo{Kind: store.Local, Path: top, Name: store.DefaultName(top)})
 		})
 	})
 }
@@ -460,7 +460,7 @@ func (a *app) runCloneSSH(st *cloneUIState) {
 			lastCloneSSHFolder = folderInput
 			lastCloneSSHIdentity = identity
 			st.open = false
-			a.addAndOpenRepoFrom(origin, store.Repo{
+			a.addAndOpenClone(origin, store.Repo{
 				Kind:     store.SSH,
 				Host:     remote.Host,
 				User:     remote.User,

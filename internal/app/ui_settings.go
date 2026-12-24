@@ -490,7 +490,10 @@ func (a *app) settingsGeneralPage(c *ui.Context, p palette) {
 			ui.Checkbox(c, &s.fetchTags, "Fetch all tags").Label("Fetch all tags")
 		}).Error(s.errs["fetchTags"])
 		ui.Field(c, "Automatic Fetch", func() {
-			ui.Checkbox(c, &s.fetchAuto, "Fetch remotes automatically").Label("Fetch remotes automatically")
+			ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Checkbox(c, &s.fetchAuto, "Fetch remotes automatically").Label("Fetch remotes automatically").Shrink(0)
+				ui.Text(c, "after your first Fetch or Pull").FontSize(11.5).TextColor(p.muted).SingleLine()
+			})
 		}).Error(s.errs["fetchAuto"])
 		ui.Field(c, "Fetch Interval", func() {
 			ui.TextInput(c.Key("fetch-interval"), &s.fetchInterval).Width(72).Label("Fetch interval (minutes)").Disabled(!s.fetchAuto)

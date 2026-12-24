@@ -46,7 +46,29 @@ func noteRepoFetched(a *app) {
 	st := autoFetch(a)
 	st.repoGen = a.session.Generation()
 	st.lastFetch = autoRefresh(a).clock()
+	a.markUserFetched(a.session.Meta().ID)
 	a.markPullRequestsStale()
+}
+
+// userFetched reports whether the user has fetched in the repository of the
+// list with id. The automatic fetch waits for that: a fetch runs the programs
+// the repository's own configuration names, and one from someone else must
+// not get to run them by being opened. After the user's own fetch, the
+// automatic one only repeats what they have done.
+func (a *app) userFetched(id string) bool {
+	if a.store == nil {
+		return false
+	}
+	entry, ok := a.store.Get(id)
+	return ok && !entry.Local.AwaitFetch
+}
+
+// markUserFetched lets the automatic fetch start in the repository of the
+// list with id. Should the save fail, it waits for the user's next fetch.
+func (a *app) markUserFetched(id string) {
+	if a.store != nil {
+		_ = a.store.MarkFetched(id)
+	}
 }
 
 // autoFetchTick is the automatic fetch's share of one refresh tick, run on
@@ -54,6 +76,7 @@ func noteRepoFetched(a *app) {
 // fetch, only when every condition holds:
 //
 //   - automatic fetching is on in the settings;
+//   - the user has fetched in the repository before;
 //   - a full fetch interval passed since the repository opened or the last
 //     fetch of it ended;
 //   - a repository is open and its snapshot loaded, with the session idle,
@@ -98,6 +121,9 @@ func autoFetchTick(a *app) {
 		return
 	}
 	if framedDialogs != 0 {
+		return
+	}
+	if !a.userFetched(a.session.Meta().ID) {
 		return
 	}
 	snap := a.session.Snapshot()

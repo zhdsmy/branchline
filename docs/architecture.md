@@ -49,6 +49,10 @@
 5. **不因绘制触发请求**：视图单次事件可能重建多次，禁止在 `view` 中无条件发起 Git 或网络请求；失败状态保留至用户显式重试或切换仓库。
 6. **MyGo 生命周期**：不保存 `*ui.Context`、`ui.Element` 或部件值到状态或 goroutine；使用 `c.Key(...)` 与 `ui.Handle` 保持控件身份，由 `go tool mygo vet .` 守护。
 7. **确定性测试调度**：界面测试使用 `internal/app/helpers_test.go` 的 `uiQueue` 显式排空 worker 回调，并用 `PauseWorkers` 控制并发顺序，不用 `time.Sleep` 轮询，也不用 `go fn()` 代替生产调度。
+8. **应用自己不执行仓库配置的程序**：仓库可能来自别人，它的 `.git/config` 能指定要执行的程序。用户的操作（点开提交、暂存、Fetch 等）和 git 命令行一样，照常执行它们。应用自己发起的动作（打开、切换、自动刷新、写后重读、翻页、自动 Fetch）不能替用户执行它们：
+   - 状态读取先用 `passiveFilterConfig` 关掉仓库自己定义的过滤器。仓库给 Git LFS 加了扩展时，`lfs` 过滤器也算仓库自己的。
+   - 自动读取都在 `Repo.WithoutTransports()` 上执行，Git 不会为了补下载缺失的对象去连接远端。`repository.Load` 和 `Poll` 已经内置；别处新增自动读取时要自己加。
+   - 自动 Fetch 一定要用仓库的配置连接远端，所以只重复用户做过的事：新加进列表的仓库带 `AwaitFetch` 标记，用户在那里 Fetch 或 Pull 过一次才清掉。应用自己克隆的仓库不用等，工作树沿用原仓库的标记。
 
 ## MyGo 可访问性与测试已知坑
 

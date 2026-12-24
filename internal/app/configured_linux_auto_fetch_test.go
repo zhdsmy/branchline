@@ -26,6 +26,7 @@ func TestConfiguredLinuxAutoFetch(t *testing.T) {
 		rig := installAutoRefresh(t, h)
 		closeSync(t, h)
 		primeSSHAutoFetch(t, h, rig, repo)
+		userFetchedBefore(t, h)
 
 		peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "peer.txt", "linux peer commit")
 		headBefore := srv.RunGit(t, repoDir, "rev-parse", "HEAD")
@@ -69,6 +70,7 @@ func TestConfiguredLinuxAutoFetch(t *testing.T) {
 		rig := installAutoRefresh(t, h)
 		closeSync(t, h)
 		primeSSHAutoFetch(t, h, rig, repo)
+		userFetchedBefore(t, h)
 
 		originPeer := remoteBranchLinuxPushPeer(t, srv, originBare, "main", "origin-peer.txt", "origin peer commit")
 		upstreamPeer := remoteBranchLinuxPushPeer(t, srv, upstreamBare, "main", "upstream-peer.txt", "upstream peer commit")

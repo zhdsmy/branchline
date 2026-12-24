@@ -13,6 +13,8 @@ import (
 // a pull ending five minutes after the repository opened means the tick ten
 // minutes after the opening is still inside the restarted interval, and the
 // automatic fetch fires only once a full interval passed since the pull.
+// Their repository is new in the list, so they also show that the pull is
+// what lets the automatic fetch start.
 
 // assertAutoFetchRestartedAt proves the timer restarted where the pull
 // completed: five minutes and a second after that completion — ten after the
@@ -141,6 +143,7 @@ func TestAutoFetchPullEntryCompletionTimers(t *testing.T) {
 		h := newTestApp(t)
 		rig := installAutoRefresh(t, h)
 		openAutoFetchRepo(t, h, rig, repoA.StoreRepo())
+		userFetchedBefore(t, h)
 
 		// Start the branch menu pull of repo A behind the worker gate and
 		// switch to repo B before the pull can finish.
@@ -166,6 +169,7 @@ func TestAutoFetchPullEntryCompletionTimers(t *testing.T) {
 		if got := h.app.session.Meta().Path; got != repoB.Path() {
 			t.Fatalf("active repository = %q, want %q", got, repoB.Path())
 		}
+		userFetchedBefore(t, h)
 
 		// The dropped completion of repo A's pull landed five minutes after
 		// repo A opened. Repo B's timer is stamped at its first tick, two

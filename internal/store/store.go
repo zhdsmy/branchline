@@ -56,6 +56,11 @@ type RepoSettings struct {
 	// NoAutoFetch lists the remotes that automatic fetching skips. A remote
 	// is fetched automatically until it is cleared.
 	NoAutoFetch []string `json:"noAutoFetch,omitempty"`
+	// AwaitFetch holds automatic fetching back until the user fetches or
+	// pulls in the repository. A fetch runs the programs the repository's own
+	// configuration names, such as core.sshCommand, and the repository may
+	// come from anyone. It is set when the repository enters the list.
+	AwaitFetch bool `json:"awaitFetch,omitempty"`
 
 	// SidebarClosed records collapsed reference folders by their stable IDs.
 	SidebarClosed []string `json:"sidebarClosed,omitempty"`
@@ -1275,14 +1280,38 @@ func (s *Store) Add(r Repo) (Repo, error) {
 			return cloneRepo(r), nil
 		}
 	}
-	r.ID = newID()
 	previous := s.data.Repos
+	r = newEntry(r)
 	s.data.Repos = append(s.data.Repos, r)
 	if err := s.save(); err != nil {
 		s.data.Repos = previous
 		return Repo{}, err
 	}
 	return cloneRepo(r), nil
+}
+
+// newEntry returns r as an entry that is new in the list.
+func newEntry(r Repo) Repo {
+	r.ID = newID()
+	r.Local.AwaitFetch = true
+	return r
+}
+
+// MarkFetched records that the user fetched in a repository, so automatic
+// fetching may start there.
+func (s *Store) MarkFetched(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.data.Repos {
+		if s.data.Repos[i].ID == id && s.data.Repos[i].Local.AwaitFetch {
+			s.data.Repos[i].Local.AwaitFetch = false
+			if err := s.save(); err != nil {
+				s.data.Repos[i].Local.AwaitFetch = true
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // Touch marks a repository opened now.

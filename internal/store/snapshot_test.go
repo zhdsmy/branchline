@@ -85,7 +85,9 @@ func TestRepositoryOwnsCollections(t *testing.T) {
 	changeSnapshotLocal(s.Repos()[0].Local)
 	got, _ := s.Get(added.ID)
 	changeSnapshotLocal(got.Local)
-	if current, _ := s.Get(added.ID); !reflect.DeepEqual(current.Local, snapshotLocal()) {
+	want := snapshotLocal()
+	want.AwaitFetch = true
+	if current, _ := s.Get(added.ID); !reflect.DeepEqual(current.Local, want) {
 		t.Fatalf("repository collections shared: %+v", current.Local)
 	}
 	replacement := snapshotLocal()

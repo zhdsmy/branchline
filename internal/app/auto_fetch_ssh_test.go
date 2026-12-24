@@ -37,6 +37,7 @@ func TestAutoFetchLoopbackSSHInterval(t *testing.T) {
 	rig := installAutoRefresh(t, h)
 	closeSync(t, h)
 	primeSSHAutoFetch(t, h, rig, repo)
+	userFetchedBefore(t, h)
 
 	peerHead := remoteBranchLinuxPushPeer(t, srv, bareDir, "main", "peer.txt", "server peer commit")
 	headBefore := srv.RunGit(t, repoDir, "rev-parse", "HEAD")
@@ -80,6 +81,7 @@ func TestAutoFetchLoopbackSSHExcludedRemote(t *testing.T) {
 	rig := installAutoRefresh(t, h)
 	closeSync(t, h)
 	primeSSHAutoFetch(t, h, rig, repo)
+	userFetchedBefore(t, h)
 
 	originPeer := remoteBranchLinuxPushPeer(t, srv, originBare, "main", "origin-peer.txt", "origin peer commit")
 	upstreamPeer := remoteBranchLinuxPushPeer(t, srv, upstreamBare, "main", "upstream-peer.txt", "upstream peer commit")
@@ -128,6 +130,7 @@ func TestAutoFetchNeverPromptsLoopbackSSH(t *testing.T) {
 	rig := installAutoRefresh(t, h)
 	closeSync(t, h)
 	primeSSHAutoFetch(t, h, rig, repo)
+	userFetchedBefore(t, h)
 
 	// Only now does the password gate step in front of ssh: the repository
 	// is loaded, and every further ssh — the automatic fetch's included —
@@ -197,6 +200,7 @@ func TestAutoFetchSilenceDoesNotAffectConcurrentPromptLoopbackSSH(t *testing.T) 
 	h := newTestApp(t, repoA.StoreRepo(), repoB)
 	rig := installAutoRefresh(t, h)
 	openAutoFetchRepo(t, h, rig, repoA.StoreRepo())
+	userFetchedBefore(t, h)
 
 	// Install the password gate before starting repo A's worker so no
 	// background goroutine races on process environment.

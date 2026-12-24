@@ -452,6 +452,15 @@ func (a *app) addAndOpenRepoFrom(origin *repoTab, meta store.Repo) {
 	}
 }
 
+// addAndOpenClone is addAndOpenRepoFrom for a repository the user cloned
+// here. The clone was a fetch of theirs, so the automatic one may follow.
+func (a *app) addAndOpenClone(origin *repoTab, meta store.Repo) {
+	if saved, ok := a.addRepo(meta); ok {
+		a.markUserFetched(saved.ID)
+		a.openRepoFrom(origin, saved)
+	}
+}
+
 // addRepo saves meta in the store and returns the saved entry; a failure
 // reads as a toast and reports false. Without a store meta is returned as is.
 func (a *app) addRepo(meta store.Repo) (store.Repo, bool) {
