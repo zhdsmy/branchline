@@ -123,6 +123,10 @@ func TestReflogNewBranchRecoversDroppedCommit(t *testing.T) {
 	if st.expectedOID != dropped {
 		t.Fatalf("expectedOID = %q, want %q", st.expectedOID, dropped)
 	}
+	// An entry has no name but its commit's hash, which the dialog says once.
+	if !hasExactText(h.ui, short7(dropped)) {
+		t.Errorf("start point is not %q alone; texts=%q", short7(dropped), h.ui.Texts())
+	}
 
 	// Creating the branch through the dialog recovers the commit: the new
 	// branch points at exactly it.

@@ -85,7 +85,8 @@ func (a *app) branchCreateMenuItems(m *ui.Menu, br git.Branch) {
 // re-read through in the write worker — refs/heads/… of a local branch,
 // refs/remotes/… of a remote-tracking branch, refs/tags/… of a tag — label
 // is how the dialog names it, and hash is the exact commit the reference
-// pointed at. Everything is captured now, on the UI thread: the new branch
+// pointed at, which the dialog shows beside the label unless the label is
+// that hash. Everything is captured now, on the UI thread: the new branch
 // is created at that commit even if the source moves afterwards, because the
 // background guard refuses the write when the reference, HEAD or the current
 // branch has moved since.
@@ -94,7 +95,10 @@ func (a *app) openBranchCreateDialog(sourceRef, label, hash string) {
 	snap := a.session.Snapshot()
 	st.open = true
 	st.sourceRef = sourceRef
-	st.startPoint = label + " (" + shortTagHash(hash) + ")"
+	st.startPoint = shortTagHash(hash)
+	if label != st.startPoint {
+		st.startPoint = label + " (" + st.startPoint + ")"
+	}
 	st.expectedOID = hash
 	st.expectedHead = snap.Status.Head
 	st.expectedCurrent = snap.Status.Branch
