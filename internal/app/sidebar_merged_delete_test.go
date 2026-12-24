@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -476,4 +477,40 @@ func TestMergedDeleteDisabledDuringMerge(t *testing.T) {
 		t.Fatalf("merged deletion during merge: err=%v, want a disabled refusal", err)
 	}
 	dismissMenu(t, h)
+}
+
+// A merged branch that another worktree has checked out stays out of the
+// list: git refuses to delete it, and one refused branch in a list the app
+// put together itself reads as an error of the user's choice.
+func TestMergedDeleteExcludesBranchOfOtherWorktree(t *testing.T) {
+	repo := mergedDeleteFixture(t, "merged-worktree")
+	repo.Git("worktree", "add", "-q", filepath.Join(t.TempDir(), "wt"), "merged-one")
+
+	h := newTestApp(t)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	chooseMergedDeleteItem(t, h, "main")
+	wantBatchDeleteRows(t, h, "merged-two", "pin-me")
+	if _, ok := h.ui.AccessByRole(ui.RoleCheckBox, "merged-one"); ok {
+		t.Fatalf("merged-one is checked out in another worktree and listed in the Delete Branches dialog; texts=%q", h.ui.Texts())
+	}
+	clickDialogButton(t, h, "Confirm Delete Branches")
+	h.drain()
+
+	if err := h.app.session.ActionErr(); err != nil {
+		t.Fatalf("unexpected deletion error: %v", err)
+	}
+	assertBranchGone(t, repo, "merged-two")
+	assertBranchGone(t, repo, "pin-me")
+	assertBranchPresent(t, repo, "merged-one")
+
+	// merged-one is all that is left: nothing to offer.
+	chooseMergedDeleteItem(t, h, "main")
+	if !h.ui.HasText("No other branches are merged into main.") {
+		t.Fatalf("empty-result toast missing when only the worktree's branch is merged; texts=%q", h.ui.Texts())
+	}
+	if hasExactText(h.ui, "Delete Branches") {
+		t.Fatal("Delete Branches dialog opened when only the worktree's branch was merged")
+	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/zhdsmy/branchline/internal/git"
+	"github.com/zhdsmy/branchline/internal/ops"
 	"github.com/zhdsmy/branchline/internal/refview"
 	"github.com/zhdsmy/branchline/internal/session"
 	"github.com/zhdsmy/branchline/internal/store"
@@ -257,10 +258,11 @@ func (a *app) mergedBranchesDeleteMenuItem(m *ui.Menu) {
 // background — a read only, superseded by another choice and dropped with
 // the repository generation — and opens the batch deletion dialog over
 // exactly the ones the snapshot agrees with: in the merged list, at the
-// commit the read still reports, never the target itself, never the
-// checked-out branch, and never a pinned branch, hidden ones included. An
-// empty remainder answers with the toast instead of opening an empty
-// dialog, and a failed read surfaces as the error's own text.
+// commit the read still reports, never the target itself, never a branch
+// checked out here or in another worktree — git refuses to delete those —
+// and never a pinned branch, hidden ones included. An empty remainder
+// answers with the toast instead of opening an empty dialog, and a failed
+// read surfaces as the error's own text.
 func (a *app) openMergedBranchesDelete(target string) {
 	session.Read(a.session, "sidebar-merged-branches", func(r *git.Repo) ([]git.MergedBranch, error) {
 		return r.MergedBranches(target)
@@ -274,13 +276,14 @@ func (a *app) openMergedBranchesDelete(target string) {
 			merged[mb.Name] = mb.Hash
 		}
 		st := &a.refsView
+		snap := a.session.Snapshot()
 		var branches []git.Branch
-		for _, br := range a.session.Snapshot().Refs.Branches {
+		for _, br := range snap.Refs.Branches {
 			hash, ok := merged[br.Name]
 			if !ok || hash != br.Hash {
 				continue
 			}
-			if br.Name == target || br.Current {
+			if br.Name == target || br.Current || ops.BranchCheckedOutInWorktree(snap.Worktrees, br.Name) {
 				continue
 			}
 			if st.sidebarPinned[br.FullName] {
