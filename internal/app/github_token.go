@@ -229,7 +229,11 @@ func (a *app) githubTokenSection(c *ui.Context, p palette) {
 	} else {
 		ui.Form(c, func() {
 			ui.Field(c, "Personal Access Token", func() {
-				ui.TextInput(c.Key("github-token-input"), &st.draft).FillWidth().Password().Label("GitHub personal access token").Disabled(st.busy)
+				in := ui.TextInput(c.Key("github-token-input"), &st.draft).FillWidth().Password().Label("GitHub personal access token").Disabled(st.busy)
+				if in.Changed() {
+					// The error was about the token before the edit.
+					st.setErr("")
+				}
 			})
 		})
 		ui.Row(c.Key("github-token-save-row")).FillWidth().Justify(ui.Start).Children(func() {

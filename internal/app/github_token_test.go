@@ -250,6 +250,45 @@ func TestGitHubTokenValidation(t *testing.T) {
 	}
 }
 
+// An error speaks of the token it was shown for: editing the input takes it
+// off the page, for a token that fails validation and for a keychain write
+// that failed alike, before another click on Save Token.
+func TestGitHubTokenErrorLeavesOnEdit(t *testing.T) {
+	h := newTestApp(t)
+	fake := newFakeSecretStore()
+	fake.saveErr = errors.New("keychain: the item cannot go in")
+	h.app.secrets = fake
+	h.app.githubHostURL = "https://github.com"
+	h.app.loadGitHubToken()
+	h.drain()
+
+	tt := openGitTokenSection(t, h)
+	const field = "GitHub personal access token"
+	for _, tc := range []struct {
+		name, token, problem string
+	}{
+		{"validation", "ghp_0000 0000", "The token cannot contain spaces or line breaks."},
+		{"keychain", "ghp_00000000", "Could not save the token to the keychain:"},
+	} {
+		typeInSettingsField(t, tt, field, tc.token)
+		if err := tt.Click("Save Token"); err != nil {
+			t.Fatalf("%s: click Save Token: %v; texts=%q", tc.name, err, tt.Texts())
+		}
+		drainSettings(t, h, tt)
+		if !tt.HasText(tc.problem) {
+			t.Fatalf("%s: no error on the page; texts=%q", tc.name, tt.Texts())
+		}
+		tt.Frame()
+		if !tt.HasText(tc.problem) {
+			t.Fatalf("%s: the error left without an edit; texts=%q", tc.name, tt.Texts())
+		}
+		typeInSettingsField(t, tt, field, "ghp_1")
+		if tt.HasText(tc.problem) {
+			t.Errorf("%s: the error is still on the page after an edit; texts=%q", tc.name, tt.Texts())
+		}
+	}
+}
+
 // A failing keychain reports its error — scrubbed of any token bytes — and
 // changes nothing: neither the marker nor the memory, on save and on
 // removal alike.
