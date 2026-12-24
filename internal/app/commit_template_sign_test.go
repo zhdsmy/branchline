@@ -462,6 +462,60 @@ func TestCommitSignKeyPickerChoosesAndPersists(t *testing.T) {
 	}
 }
 
+// A long user name gives way in the Signing Key dialog, the key ID never
+// does: it is what tells two keys of one user apart.
+func TestCommitSignKeyDialogShowsWholeKeyID(t *testing.T) {
+	isolatedPrefsGitConfig(t)
+	repo := newGitRepo(t, "csign-long-name")
+	repo.CommitFile("base.txt", "base\n", "initial commit")
+	commitSignInstallLocalFakeGPG(t, repo)
+
+	h := openChangesHarness(t, repo)
+	mustClick(t, h, "Sign Commit")
+	h.ui.Frame()
+	mustClick(t, h, "Signing Key")
+	h.drain()
+
+	const user = "Augusta Ada King, Countess of Lovelace <augusta.ada.king@analytical-engine.example.com>"
+	keys := []git.GPGKey{
+		{User: user, ID: "AB12CD34EF567890"},
+		{User: user, ID: "9999888877776666", Unusable: true},
+		{User: "Ada", ID: "0123456789ABCDEF"},
+		{ID: "FEDCBA9876543210"},
+	}
+	h.app.changesView.signKeys = keys
+	h.ui.Frame()
+
+	for _, key := range keys {
+		label, text := "Signing key "+key.Label(), "("+key.ID+")"
+		if key.Unusable {
+			label += ", expired or revoked"
+		}
+		if key.User == "" {
+			text = key.ID
+		}
+		row, ok := h.ui.AccessByRole(ui.RoleListItem, label)
+		if !ok {
+			t.Fatalf("no row %q; texts=%q", label, h.ui.Texts())
+		}
+		id, ok := accessRectInRow(h.ui.AccessAll(), row.Bounds, text)
+		if !ok {
+			t.Errorf("row %q does not show %q as a text of its own; texts=%q", label, text, h.ui.Texts())
+			continue
+		}
+		var whole float32
+		ui.NewTester(func(c *ui.Context) {
+			whole, _ = c.MeasureText(0, ui.Span{Text: text, Size: 12.5})
+		}, 100, 100).Frame()
+		if whole <= 0 || id.W < whole-0.5 {
+			t.Errorf("%q is %.1f wide in its row, want its whole width %.1f", text, id.W, whole)
+		}
+		if id.X < row.Bounds.X || id.X+id.W > row.Bounds.X+row.Bounds.W {
+			t.Errorf("%q at %+v leaves its row %+v", text, id, row.Bounds)
+		}
+	}
+}
+
 // Without a gpg where the repository's git runs, the dialog says so and
 // only Default can be chosen.
 func TestCommitSignKeyDialogNoGPG(t *testing.T) {

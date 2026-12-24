@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 
@@ -120,7 +121,8 @@ func (a *app) signingKeyDialog(c *ui.Context) {
 }
 
 // signingKeyRow is one selectable row of the Signing Key dialog: the key's
-// label, chosen when clicked. An unusable key — expired, revoked or
+// label, chosen when clicked. In a label too long for the row the user gives
+// way and the ID stays whole. An unusable key — expired, revoked or
 // disabled — is drawn faint with its reason and answers no click.
 func (a *app) signingKeyRow(c *ui.Context, p palette, label, id string, unusable bool) {
 	s := &a.changesView
@@ -147,12 +149,15 @@ func (a *app) signingKeyRow(c *ui.Context, p palette, label, id string, unusable
 	case row.Hovered():
 		row.Background(p.hover)
 	}
+	color := p.text
+	if unusable {
+		color = p.faint
+	}
 	row.Children(func() {
-		text := ui.Text(c, label).FontSize(12.5).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
-		if unusable {
-			text.TextColor(p.faint)
-		} else {
-			text.TextColor(p.text)
+		name, hasID := strings.CutSuffix(label, " ("+id+")")
+		ui.Text(c, name).FontSize(12.5).TextColor(color).SingleLine().Ellipsis("…").Shrink(1).MinWidth(0)
+		if hasID {
+			ui.Text(c, "("+id+")").FontSize(12.5).TextColor(color).SingleLine().Shrink(0)
 		}
 		ui.Spacer(c)
 		if unusable {
