@@ -183,3 +183,60 @@ func TestConfiguredLinuxCancelClone(t *testing.T) {
 		t.Fatalf("the canceled clone left its folder on the server")
 	}
 }
+
+// TestConfiguredLinuxCancelRemovesAskpassScript cancels a command while git
+// on the server waits for an answer: the server's shell, dash or ash here,
+// takes the script written for the question with it.
+func TestConfiguredLinuxCancelRemovesAskpassScript(t *testing.T) {
+	target := resolveConfiguredLinuxSSHTarget(t)
+	isolateCredentials(t)
+	conn := &SSHExecutor{Host: target.hostAlias, Dir: target.rootRepo, NoMultiplex: true}
+	sshOut := func(command string) string {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		out, err := conn.RunShell(ctx, command)
+		if err != nil {
+			t.Fatalf("remote command %q failed: %v", command, err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+
+	scratch := sshOut("mktemp -d " + ShellQuote(target.rootRepo+"/cancel-askpass.XXXXXX"))
+	if !strings.HasPrefix(scratch, target.rootRepo+"/cancel-askpass.") {
+		t.Fatalf("unexpected scratch directory %q", scratch)
+	}
+	t.Cleanup(func() { sshOut("rmdir " + ShellQuote(scratch)) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startUnansweredQuestion(t, ctx, &SSHExecutor{Host: target.hostAlias, Dir: scratch, NoMultiplex: true})
+	script, pg := serverAskpass(t, scanProcesses(t, conn), scratch)
+	state := func() string {
+		return sshOut("if [ -e " + ShellQuote(script) + " ]; then echo present; else echo gone; fi")
+	}
+	if got := state(); got != "present" {
+		t.Fatalf("the askpass script while it runs: %s", got)
+	}
+
+	cancel()
+	deadline := time.Now().Add(5 * time.Second)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("credential fill succeeded without an answer")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the command did not return within five seconds of the cancellation")
+	}
+	for linuxGroupAlive(scanProcesses(t, conn), pg) {
+		if time.Now().After(deadline) {
+			t.Fatalf("process group %d still alive past the deadline", pg)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if got := state(); got != "gone" {
+		sshOut("rm -f " + ShellQuote(script))
+		t.Fatalf("the canceled command left %s on the server", script)
+	}
+}

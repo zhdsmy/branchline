@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,6 +206,142 @@ func TestCancelSSHCloneStopsServerGit(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(parent, "stuckcl")); !os.IsNotExist(statErr) {
 		t.Fatalf("the canceled clone left its folder on the server: %v", statErr)
+	}
+}
+
+// askpassScriptRe reads the path of the askpass script from the command line
+// of the shell that runs it.
+var askpassScriptRe = regexp.MustCompile(`^/bin/sh (/\S+/branchline-askpass\.\w+) `)
+
+// serverAskpass is the askpass script running on the server, and its process
+// group, for the command whose shell there has part in its command line.
+func serverAskpass(t *testing.T, entries [][3]string, part string) (script string, pg int) {
+	t.Helper()
+	var scripts [][3]string
+	for _, e := range entries {
+		m := askpassScriptRe.FindStringSubmatch(e[2])
+		if m == nil {
+			continue
+		}
+		scripts = append(scripts, e)
+		for _, leader := range entries {
+			if leader[0] == e[1] && leader[1] == e[1] && strings.Contains(leader[2], part) {
+				pg, err := strconv.Atoi(e[1])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return m[1], pg
+			}
+		}
+	}
+	t.Fatalf("no askpass script runs for a command with %q in its command line; askpass scripts: %q", part, scripts)
+	return "", 0
+}
+
+// startUnansweredQuestion runs git credential fill through ex, and returns
+// once git on the server waits for an answer that never comes.
+func startUnansweredQuestion(t *testing.T, ctx context.Context, ex *SSHExecutor) (done chan error) {
+	t.Helper()
+	// A test that fails before it cancels leaves the question open, and the
+	// server cannot stop before the script gives up.
+	realTimeout := scriptTimeout
+	scriptTimeout = 30
+	t.Cleanup(func() { scriptTimeout = realTimeout })
+	asked := make(chan struct{})
+	ask := &AskPass{Ask: func(q Question) Reply {
+		close(asked)
+		<-q.Done
+		return Reply{}
+	}}
+	t.Cleanup(ask.Close)
+	ex.AskPass = ask
+	ex.NoGlobalConfig = true
+	done = make(chan error, 1)
+	go func() {
+		_, err := ex.Run(ctx, []byte("protocol=https\nhost=example.com\n\n"), "credential", "fill")
+		done <- err
+	}()
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("git ended without a question: %v", err)
+	case <-time.After(15 * time.Second):
+		t.Fatal("git never asked")
+	}
+	return done
+}
+
+// TestCancelSSHRemovesAskpassScript cancels a command while git on the
+// server waits for an answer: the script written there for the question
+// goes with the command. Without a shared connection the server's shell has
+// lost its standard error by the time it is stopped.
+func TestCancelSSHRemovesAskpassScript(t *testing.T) {
+	isolateCredentials(t)
+	srv := startSSHD(t)
+	for _, tc := range []struct {
+		name        string
+		noMultiplex bool
+	}{{"SharedConnection", false}, {"OwnConnection", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testRepo(t)
+			ex := srv.executor(t, dir)
+			ex.NoMultiplex = tc.noMultiplex
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := startUnansweredQuestion(t, ctx, ex)
+			script, pg := serverAskpass(t, psEntries(t), dir)
+			if _, err := os.Stat(script); err != nil {
+				t.Fatalf("the askpass script while it runs: %v", err)
+			}
+
+			cancel()
+			deadline := time.Now().Add(5 * time.Second)
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("credential fill succeeded without an answer")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the command did not return within five seconds of the cancellation")
+			}
+			waitGroupGone(t, pg, deadline)
+			if _, err := os.Stat(script); !os.IsNotExist(err) {
+				_ = os.Remove(script)
+				t.Fatalf("the canceled command left %s on the server (%v)", script, err)
+			}
+		})
+	}
+}
+
+// TestAskpassSetupStoppedStartsNothing stops the server's shell between two
+// steps of the askpass setup: the command does not start any more, and the
+// script goes.
+func TestAskpassSetupStoppedStartsNothing(t *testing.T) {
+	shells := [][]string{{"/bin/sh"}, {"/bin/dash"}, {"/bin/bash"}}
+	if bb := busyboxSh(t); bb != nil {
+		shells = append(shells, bb)
+	}
+	for _, shell := range shells {
+		t.Run(filepath.Base(shell[0]), func(t *testing.T) {
+			if _, err := os.Stat(shell[0]); err != nil {
+				t.Skipf("no %s on this machine", shell[0])
+			}
+			bin, tmp := t.TempDir(), t.TempDir()
+			// This chmod does its work and then stops the shell that ran it.
+			chmod := "#!/bin/sh\n/bin/chmod \"$@\" && kill -s TERM \"$PPID\"\n"
+			must(t, os.WriteFile(filepath.Join(bin, "chmod"), []byte(chmod), 0o755))
+			script := remoteAskSetup() + " && echo started" + remoteAskCleanup
+			cmd := exec.Command(shell[0], append(append([]string{}, shell[1:]...), "-c", script)...)
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + tmp}
+			out, _ := cmd.CombinedOutput()
+			if len(out) != 0 {
+				t.Errorf("the command went on after the stop: %q", out)
+			}
+			if got := cmd.ProcessState.ExitCode(); got != 143 {
+				t.Errorf("exit code %d, want 143", got)
+			}
+			dirEmpty(t, tmp)
+		})
 	}
 }
 

@@ -353,15 +353,20 @@ func printfScriptFormat(script string) string {
 }
 
 // remoteAskSetup writes the askpass script on the server for one command,
-// in a file only the login can read; remoteAskCleanup removes it. The
-// script holds no secret. The variables need export: assignments on their
-// own never leave the shell, so git would not see them. The script is
+// in a file only the login can read; remoteAskCleanup removes it. Canceling
+// ends the shell before it gets there, so the trap removes the file too. It
+// exits, so that a stop during the setup does not let the command start.
+// The shell can get SIGPIPE before SIGTERM: it reports that git was stopped
+// when the connection that carried its messages is gone already.
+//
+// The script holds no secret. The variables need export: assignments on
+// their own never leave the shell, so git would not see them. The script is
 // written when the command is built, so that it holds the deadline of
 // that moment. It goes through printf as one format string rather than as
 // an argument: csh and tcsh reject a newline inside single quotes, so the
 // script's own newlines cannot travel in the command.
 func remoteAskSetup() string {
-	return `__bl_ap=$(mktemp "${TMPDIR:-/tmp}/branchline-askpass.XXXXXXXX") && printf ` + ShellQuote(printfScriptFormat(scriptFor("R"))) +
+	return `trap 'rm -f "$__bl_ap"; exit 143' HUP INT PIPE TERM && __bl_ap=$(mktemp "${TMPDIR:-/tmp}/branchline-askpass.XXXXXXXX") && printf ` + ShellQuote(printfScriptFormat(scriptFor("R"))) +
 		` > "$__bl_ap" && chmod 700 "$__bl_ap" && export GIT_ASKPASS="$__bl_ap" SSH_ASKPASS="$__bl_ap" SSH_ASKPASS_REQUIRE=force DISPLAY="${DISPLAY:-branchline:0}"`
 }
 
