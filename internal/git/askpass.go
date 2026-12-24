@@ -20,10 +20,12 @@ import (
 type Prompter func(prompt string) (answer string, ok bool)
 
 // Question is what git or ssh asks. CanRemember is set when the answer
-// can be saved in the keychain.
+// can be saved in the keychain. Done closes when the command that asks is
+// over: nobody reads the answer from then on.
 type Question struct {
 	Prompt      string
 	CanRemember bool
+	Done        <-chan struct{}
 }
 
 // Reply is the user's answer. Remember asks to save it in the keychain.
@@ -198,6 +200,11 @@ func (a *AskPass) askUser(q Question) Reply {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	select {
+	case <-q.Done: // over while the user had an earlier question
+		return Reply{}
+	default:
+	}
 	if a.Ask != nil {
 		return a.Ask(q)
 	}
@@ -389,9 +396,7 @@ func (s *SSHExecutor) runContext(ctx context.Context, cmd *exec.Cmd, stdin []byt
 		return runContext(ctx, cmd, stdin, args, pw, cancel)
 	}
 	sess := s.AskPass.session(creds)
-	out, err := runAskContext(ctx, cmd, stdin, args, pw, cancel, func(pipe, prompt string, remote bool) error {
-		answer, ok := sess.ask(prompt)
-		line := replyLine(answer, ok)
+	out, err := runAskContext(ctx, cmd, stdin, args, pw, cancel, sess, func(pipe string, line []byte, remote bool) error {
 		if !remote {
 			return deliverPipe(pipe, line)
 		}
@@ -404,6 +409,11 @@ func (s *SSHExecutor) runContext(ctx context.Context, cmd *exec.Cmd, stdin []byt
 // replyRemote gives the answer to the script on the server, through its
 // pipe, over another channel of the connection. The answer travels on
 // the standard input of ssh.
+//
+// The script removes its pipe when it stops waiting, and writing to that
+// path would create a file that keeps the password on the server. So only a
+// pipe is written to, and a file made because the pipe went in between is
+// private and removed.
 func (s *SSHExecutor) replyRemote(pipe string, line []byte) error {
 	if !validPipe(pipe) {
 		return errors.New("askpass: unexpected pipe " + pipe)
@@ -414,7 +424,8 @@ func (s *SSHExecutor) replyRemote(pipe string, line []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, prog, s.SSHArgs("cat > "+ShellQuote(pipe))...)
+	script := "umask 077; p=" + ShellQuote(pipe) + `; [ -p "$p" ] && cat > "$p"; s=$?; [ -p "$p" ] || rm -f "$p"; exit $s`
+	cmd := exec.CommandContext(ctx, prog, s.SSHArgs(remoteShellCommand(script))...)
 	cmd.Env = s.env()
 	_, err := s.run(cmd, line, []string{"ssh"}, nil)
 	var ge *Error

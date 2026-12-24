@@ -2,6 +2,7 @@ package app
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -13,8 +14,9 @@ import (
 
 // passDialog is the askpass modal queue for git and ssh questions. Commands
 // running on background workers call wait, which blocks until the user answers
-// or cancels in the dialog. Answers live in memory only and are handed back
-// through the askpass named pipe; they are never written to disk or a keychain.
+// or cancels in the dialog, or the command is over. Answers live in memory only
+// and are handed back through the askpass named pipe; they are never written to
+// disk or a keychain.
 //
 // Concurrency: background workers only enqueue requests (mu) and park on
 // req.reply. The dialog fields current/open/value/seq are owned by the UI
@@ -39,6 +41,17 @@ type passDialog struct {
 type passRequest struct {
 	prompt string
 	reply  chan passReply
+	over   <-chan struct{} // closed once the command that asks is over
+}
+
+// isOver reports whether nobody reads the answer any more.
+func (r *passRequest) isOver() bool {
+	select {
+	case <-r.over:
+		return true
+	default:
+		return false
+	}
 }
 
 type passReply struct {
@@ -72,10 +85,12 @@ func kindOfPrompt(prompt string) passKind {
 }
 
 // prompter returns what git.AskPass calls, from any goroutine. It blocks the
-// calling worker until the user answers in the dialog on the UI thread.
-func (d *passDialog) prompter(a *app) git.Prompter {
-	return func(prompt string) (string, bool) {
-		return d.wait(a, prompt)
+// caller until the user answers in the dialog on the UI thread or the command
+// that asks is over.
+func (d *passDialog) prompter(a *app) func(git.Question) git.Reply {
+	return func(q git.Question) git.Reply {
+		answer, ok := d.wait(a, q.Prompt, q.Done)
+		return git.Reply{Answer: answer, OK: ok}
 	}
 }
 
@@ -85,9 +100,11 @@ func (d *passDialog) prompter(a *app) git.Prompter {
 // teardown must not park on a question nobody will ever render. The question
 // shows in the tab it belongs to; when that tab is not on screen as the
 // question reaches the window, it waits there and the tab on screen shows a
-// toast naming its repository, once per question.
-func (d *passDialog) wait(a *app, prompt string) (string, bool) {
-	req := &passRequest{prompt: strings.TrimSpace(prompt), reply: make(chan passReply, 1)}
+// toast naming its repository, once per question. When over closes first, the
+// question is cancelled and next drops it from the dialog; the completion of
+// the command brings the frame that does.
+func (d *passDialog) wait(a *app, prompt string, over <-chan struct{}) (string, bool) {
+	req := &passRequest{prompt: strings.TrimSpace(prompt), reply: make(chan passReply, 1), over: over}
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -97,8 +114,12 @@ func (d *passDialog) wait(a *app, prompt string) (string, bool) {
 	owner := d.owner
 	d.mu.Unlock()
 	a.post(func() { a.noteHiddenQuestion(owner) })
-	r := <-req.reply
-	return r.answer, r.ok
+	select {
+	case r := <-req.reply:
+		return r.answer, r.ok
+	case <-over:
+		return "", false
+	}
 }
 
 // noteHiddenQuestion tells the user, through a toast, that a credential
@@ -121,13 +142,17 @@ func (a *app) noteHiddenQuestion(owner *session.Session) {
 	}
 }
 
-// next shows the first question waiting, on the UI thread.
+// next shows the first question waiting, on the UI thread. Questions whose
+// command is over, on screen or in the queue, give way. One the user has begun
+// to answer stays: the rest of a password must not go to the next question.
 func (d *passDialog) next() {
-	if d.current != nil {
+	if d.current != nil && (d.value != "" || !d.current.isOver()) {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.current, d.open, d.value = nil, false, ""
+	d.queue = slices.DeleteFunc(d.queue, (*passRequest).isOver)
 	if d.closed || len(d.queue) == 0 {
 		return
 	}

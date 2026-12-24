@@ -148,7 +148,7 @@ func TestAskPassRemembersInKeychain(t *testing.T) {
 
 	// A refused login forgets what the keychain answered.
 	sess := ask.session(nil)
-	if v, ok := sess.ask("Password for 'https://ada@example.com': "); !ok || v != "s3cret pass" {
+	if v, ok := sess.ask(context.Background(), "Password for 'https://ada@example.com': "); !ok || v != "s3cret pass" {
 		t.Fatalf("session answered %q", v)
 	}
 	sess.finish(errors.New("fatal: Authentication failed for 'https://example.com/'"))
@@ -180,11 +180,11 @@ func TestAskedTwiceForgetsTheSavedAnswer(t *testing.T) {
 	r := &recorder{}
 	ask := &AskPass{Prompt: r.prompt, Secrets: k}
 	sess := ask.session(nil)
-	if v, _ := sess.ask("ada@devbox's password: "); v != "old" {
+	if v, _ := sess.ask(context.Background(), "ada@devbox's password: "); v != "old" {
 		t.Fatalf("first answer %q", v)
 	}
 	// ssh asks again: the saved password was wrong, so the user is asked.
-	if v, _ := sess.ask("ada@devbox's password: "); v != "s3cret pass" || len(r.asked) != 1 {
+	if v, _ := sess.ask(context.Background(), "ada@devbox's password: "); v != "s3cret pass" || len(r.asked) != 1 {
 		t.Fatalf("second answer %q asked %q", v, r.asked)
 	}
 	sess.finish(nil)

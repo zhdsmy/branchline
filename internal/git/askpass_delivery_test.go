@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -199,11 +200,11 @@ func TestAskPassDeliveryRemoteFailsFast(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the reply channel was never tried: %v", err)
 	}
-	line := strings.TrimSpace(strings.Split(string(data), "\n")[0])
-	pipe := strings.TrimPrefix(line, "cat > ")
-	if !strings.Contains(pipe, "branchline-ap.") {
-		t.Fatalf("the reply command %q does not write an askpass pipe", line)
+	m := regexp.MustCompile(`p=(\S*/branchline-ap\.\w+);`).FindStringSubmatch(string(data))
+	if m == nil {
+		t.Fatalf("the reply command %q does not write an askpass pipe", data)
 	}
+	pipe := m[1]
 	waitFileGone(t, pipe)
 	waitNoProcess(t, filepath.Base(pipe))
 	waitNoProcess(t, "branchline-askpass.")
@@ -397,4 +398,141 @@ func TestAskPassDeliveryCancelUnchanged(t *testing.T) {
 		t.Fatalf("pipes left behind: %q", left)
 	}
 	waitNoProcess(t, filepath.Join(filepath.Base(ask.dir), "askpass.sh"))
+}
+
+// TestAskPassLateAnswerIsDropped answers a question after its command is
+// over, as a user does who comes back to the dialog later. The question must
+// end with the command, and the answer must go nowhere: the pipe is gone, and
+// on a server its path would become a file that keeps the password.
+func TestAskPassLateAnswerIsDropped(t *testing.T) {
+	realTimeout := scriptTimeout
+	scriptTimeout = 1
+	t.Cleanup(func() { scriptTimeout = realTimeout })
+	// Each delivery adds a line here: the ones on this Mac through
+	// deliverPipe, the ones on the server through the ssh standing in for it.
+	deliveries := filepath.Join(t.TempDir(), "deliveries")
+	note := "echo answer >> " + ShellQuote(deliveries)
+	real := deliverPipe
+	deliverPipe = func(path string, line []byte) error {
+		if err := exec.Command("/bin/sh", "-c", note).Run(); err != nil {
+			t.Error(err)
+		}
+		return real(path, line)
+	}
+	t.Cleanup(func() { deliverPipe = real })
+	bin := filepath.Join(t.TempDir(), "ssh")
+	script := "#!/bin/sh\nfor command; do :; done\n" +
+		"case $command in *'cat > '*) " + note + " ;; esac\n" +
+		"exec sh -c \"$command\"\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, executor := range map[string]func(dir string, ask *AskPass) Executor{
+		"local": func(dir string, ask *AskPass) Executor { return &LocalExecutor{Dir: dir, AskPass: ask} },
+		"server": func(dir string, ask *AskPass) Executor {
+			return &SSHExecutor{Host: "devbox", Dir: dir, SSH: bin, NoMultiplex: true, AskPass: ask}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tmp := isolateCredentials(t)
+			dir := testRepo(t)
+			if err := os.WriteFile(deliveries, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			answered := make(chan struct{})
+			ask := &AskPass{Ask: func(q Question) Reply {
+				if strings.HasPrefix(q.Prompt, "Username") {
+					return Reply{Answer: "ada", OK: true}
+				}
+				defer close(answered)
+				select {
+				case <-q.Done:
+				case <-time.After(5 * time.Second):
+					t.Error("the question outlived its command")
+				}
+				return Reply{Answer: "s3cret pass", OK: true}
+			}}
+			defer ask.Close()
+
+			if _, err := credentialFill(t, executor(dir, ask)); err == nil {
+				t.Fatal("credential fill went on without a password")
+			}
+			<-answered
+			// Nothing tells that an answer was dropped; a delivery would
+			// follow the answer at once.
+			time.Sleep(300 * time.Millisecond)
+			data, err := os.ReadFile(deliveries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(string(data), "\n"); got != 1 {
+				t.Errorf("%d answers were delivered, want the user name only", got)
+			}
+			noSecretOnDisk(t, tmp, dir)
+		})
+	}
+}
+
+// TestAskPassFinishedCommandAsksNothing covers a question that waited behind
+// another one until its command was over: the user must not see it.
+func TestAskPassFinishedCommandAsksNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ask := &AskPass{Ask: func(q Question) Reply {
+		t.Errorf("asked %q for a finished command", q.Prompt)
+		return Reply{Answer: "s3cret pass", OK: true}
+	}}
+	if answer, ok := ask.session(nil).ask(ctx, "Password for 'https://example.com': "); ok || answer != "" {
+		t.Errorf("a finished command got the answer %q", answer)
+	}
+}
+
+// TestAskPassReplyRemoteNeedsPipe sends answers to a real server. One that is
+// waited for arrives; one whose pipe is gone fails and leaves no file at the
+// path of the pipe.
+func TestAskPassReplyRemoteNeedsPipe(t *testing.T) {
+	srv := startSSHD(t)
+	ex := srv.executor(t, testRepo(t))
+	dir := t.TempDir()
+	line := replyLine("s3cret pass", true)
+
+	pipe := filepath.Join(dir, "branchline-ap.waiting")
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan string, 1)
+	go func() {
+		data, _ := os.ReadFile(pipe)
+		read <- string(data)
+	}()
+	if err := ex.replyRemote(pipe, line); err != nil {
+		t.Fatalf("the answer did not reach the waiting pipe: %v", err)
+	}
+	select {
+	case got := <-read:
+		if got != string(line) {
+			t.Fatalf("the pipe received %q, want %q", got, line)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing arrived at the waiting pipe")
+	}
+	if err := os.Remove(pipe); err != nil {
+		t.Fatal(err)
+	}
+
+	gone := filepath.Join(dir, "branchline-ap.gone")
+	if err := ex.replyRemote(gone, line); err == nil {
+		t.Error("an answer nobody waits for counts as delivered")
+	}
+	noSecretOnDisk(t, dir)
+
+	// A file that took the place of the pipe goes, too.
+	if err := os.WriteFile(gone, line, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ex.replyRemote(gone, line); err == nil {
+		t.Error("an answer written to a file counts as delivered")
+	}
+	noSecretOnDisk(t, dir)
 }

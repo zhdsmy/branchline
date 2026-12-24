@@ -4,13 +4,13 @@
 
 ## 需要保留的行为
 
-下表列出 12 个专题的 36 个代表测试。场景对应 [截图目录](../internal/app/testdata/screenshots) 下的 `-light.png` 和 `-dark.png`。全部 74 个场景共 148 张基准图。
+下表列出 12 个专题的 38 个代表测试。场景对应 [截图目录](../internal/app/testdata/screenshots) 下的 `-light.png` 和 `-dark.png`。全部 74 个场景共 148 张基准图。
 
 | 专题 | 操作与结果 | 代表测试 | 场景 |
 | --- | --- | --- | --- |
 | 架构与状态 | 回调回到原标签，写入未完成时不能替换会话 | `TestPostSitesClassified`、`TestRepoTabCommitBlocksReplacement` | activity-window |
 | 仓库与标签 | 自动 Fetch 留在原标签，启动时只加载活动仓库，窄屏保留活动标签，移除有草稿的仓库可取消 | `TestRepoTabRestoreLoadsActiveOnly`、`TestRepoTabCompactStrip`、`TestRepoTabDuplicateTitles`、`TestRepoTabDraftSurvivesReplacement`、`TestRepoTabRemoveBackgroundDraft`、`TestAutoFetchSwitchRepoDuringFetch` | repo-tabs-compact、remove-draft |
-| SSH 与认证 | 旧请求不能在新仓库提问，取消后检查服务器引用 | `TestRepoTabLateQuestionAfterReplacement`、`TestRepoTabAskPassWaitsInOwningTab`、`TestRepoTabCloseCancelsAskPass` | askpass-dialog |
+| SSH 与认证 | 旧请求不能在新仓库提问，命令结束后收起提问，已输入的密码不进入下一个问题，取消后检查服务器引用 | `TestRepoTabLateQuestionAfterReplacement`、`TestRepoTabAskPassWaitsInOwningTab`、`TestRepoTabCloseCancelsAskPass`、`TestSyncAskPassClosesWithCommand`、`TestPassDialogDropsFinishedQuestions` | askpass-dialog |
 | 工作区与提交 | 本机检查中保存、版本检查后的新编辑或暂存变化阻止原操作，保留提交说明 | `TestDiscardLaterEdit`、`TestDiscardLaterEditLoopbackSSH`、`TestLargeFileWarningRejectsNewIndex`、`TestDiscardEditDuringCheck` | changes-diff、large-files-warning |
 | 历史与搜索 | 翻页时历史变化触发重读，旧搜索结果不能覆盖新结果 | `TestHistoryPagingHistoryChangedFallsBackToReload`、`TestCommitSearchRapidSearchesDiscardStaleResults` | history-detail、search-results |
 | Diff 与 Blame | 快速换文件丢弃旧差异，取消后忽略后续归属数据 | `TestHistoryRapidFileSwitchDiscardsStaleDiff`、`TestFileBlameStreamCancelDiscardsLateBatches` | diff-hunk-bar、blame-view |
@@ -39,7 +39,7 @@ SSH 使用远端首次读到的内容作为基准，不比较两台机器的时�
 go build ./...
 go tool mygo vet .
 golangci-lint run ./...
-env BRANCHLINE_REQUIRE_SSH=1 go test -count=1 ./internal/app -run '^Test(PostSitesClassified|RepoTabCommitBlocksReplacement|RepoTabRestoreLoadsActiveOnly|RepoTabCompactStrip|RepoTabDuplicateTitles|RepoTabDraftSurvivesReplacement|RepoTabRemoveBackgroundDraft|AutoFetchSwitchRepoDuringFetch|RepoTabLateQuestionAfterReplacement|RepoTabAskPassWaitsInOwningTab|RepoTabCloseCancelsAskPass|DiscardLaterEdit|DiscardLaterEditLoopbackSSH|LargeFileWarningRejectsNewIndex|DiscardEditDuringCheck|HistoryPagingHistoryChangedFallsBackToReload|CommitSearchRapidSearchesDiscardStaleResults|HistoryRapidFileSwitchDiscardsStaleDiff|FileBlameStreamCancelDiscardsLateBatches|PushDialogChangedDestination|PushDialogStaleLeaseError|MergeGuardMergeTargetChanged|RebaseInteractiveGuardPlanChanged|ConflictsStaleStateChangeProtections|PullRequestsCheckOutGuards|SubmoduleUpdateConfirmStateChangedRefuses|CustomCommandChangedBeforeConfirm|WorktreeRemoveLockedRefused|SettingsCommitGitExternalChangeRefusesOverwrite|SettingsAppearanceSaveFailureRevertsChoice|HistorySelectedCommitRowContrast|DialogBatch6DiscardChangesEnterDoesNotDiscard|SettingsSSHKeysAccessibility|SidebarFilterClearAndRepoSwitch|FrameCostTabStrip|FrameCostHistorySelectedOne)$'
+env BRANCHLINE_REQUIRE_SSH=1 go test -count=1 ./internal/app -run '^Test(PostSitesClassified|RepoTabCommitBlocksReplacement|RepoTabRestoreLoadsActiveOnly|RepoTabCompactStrip|RepoTabDuplicateTitles|RepoTabDraftSurvivesReplacement|RepoTabRemoveBackgroundDraft|AutoFetchSwitchRepoDuringFetch|RepoTabLateQuestionAfterReplacement|RepoTabAskPassWaitsInOwningTab|RepoTabCloseCancelsAskPass|SyncAskPassClosesWithCommand|PassDialogDropsFinishedQuestions|DiscardLaterEdit|DiscardLaterEditLoopbackSSH|LargeFileWarningRejectsNewIndex|DiscardEditDuringCheck|HistoryPagingHistoryChangedFallsBackToReload|CommitSearchRapidSearchesDiscardStaleResults|HistoryRapidFileSwitchDiscardsStaleDiff|FileBlameStreamCancelDiscardsLateBatches|PushDialogChangedDestination|PushDialogStaleLeaseError|MergeGuardMergeTargetChanged|RebaseInteractiveGuardPlanChanged|ConflictsStaleStateChangeProtections|PullRequestsCheckOutGuards|SubmoduleUpdateConfirmStateChangedRefuses|CustomCommandChangedBeforeConfirm|WorktreeRemoveLockedRefused|SettingsCommitGitExternalChangeRefusesOverwrite|SettingsAppearanceSaveFailureRevertsChoice|HistorySelectedCommitRowContrast|DialogBatch6DiscardChangesEnterDoesNotDiscard|SettingsSSHKeysAccessibility|SidebarFilterClearAndRepoSwitch|FrameCostTabStrip|FrameCostHistorySelectedOne)$'
 env BRANCHLINE_SCREENSHOT_STRICT=1 go test -count=1 ./internal/app -run '^Test(UIScreenshots|ScreenshotGoldenBudget)$'
 sh scripts/package-macos_test.sh
 sh scripts/release-zip_test.sh

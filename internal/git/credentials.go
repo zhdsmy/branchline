@@ -1,6 +1,7 @@
 package git
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"sync"
@@ -136,7 +137,8 @@ func (a *AskPass) session(creds []Credential) *askSession {
 	return &askSession{a: a, creds: creds, tried: map[string]bool{}, remember: map[string]string{}}
 }
 
-func (s *askSession) ask(prompt string) (string, bool) {
+// ask answers one question of the command ctx ends with.
+func (s *askSession) ask(ctx context.Context, prompt string) (string, bool) {
 	if answer, ok := credentialFor(s.creds, prompt); ok {
 		return answer, true
 	}
@@ -165,7 +167,7 @@ func (s *askSession) ask(prompt string) (string, bool) {
 			}
 		}
 	}
-	reply := s.a.askUser(Question{Prompt: prompt, CanRemember: key != "" && secrets != nil})
+	reply := s.a.askUser(Question{Prompt: prompt, CanRemember: key != "" && secrets != nil, Done: ctx.Done()})
 	if reply.OK && reply.Remember && key != "" {
 		s.mu.Lock()
 		s.remember[key] = reply.Answer

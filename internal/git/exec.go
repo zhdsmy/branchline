@@ -219,9 +219,8 @@ func (l *LocalExecutor) Run(ctx context.Context, stdin []byte, args ...string) (
 			if env, err := l.AskPass.Env(); err == nil {
 				cmd.Env = append(cmd.Env, env...)
 				sess := l.AskPass.session(creds)
-				out, err := runAskContext(ctx, cmd, stdin, args, nil, configureGitCancel, func(pipe, prompt string, _ bool) error {
-					answer, ok := sess.ask(prompt)
-					return deliverPipe(pipe, replyLine(answer, ok))
+				out, err := runAskContext(ctx, cmd, stdin, args, nil, configureGitCancel, sess, func(pipe string, line []byte, _ bool) error {
+					return deliverPipe(pipe, line)
 				})
 				sess.finish(err)
 				return out, err
@@ -580,25 +579,27 @@ func runContext(ctx context.Context, cmd *exec.Cmd, stdin []byte, args []string,
 	})
 }
 
-// runAskContext runs cmd, handing each question to answer. When an
-// answer cannot reach the pipe, the script keeps waiting on it and the
-// command would only end with its timeout, so the command is ended at
-// once, the way a cancellation ends it, and the error says why.
-func runAskContext(ctx context.Context, cmd *exec.Cmd, stdin []byte, args []string, pw *pgidWriter, cancel configureCancel, answer func(pipe, prompt string, remote bool) error) ([]byte, error) {
+// runAskContext runs cmd, asking sess each question and handing the reply
+// to deliver. When an answer cannot reach the pipe, the script keeps
+// waiting on it and the command would only end with its timeout, so the
+// command is ended at once, the way a cancellation ends it, and the error
+// says why. The questions end with the command: one still open is withdrawn
+// and its answer is not delivered.
+func runAskContext(ctx context.Context, cmd *exec.Cmd, stdin []byte, args []string, pw *pgidWriter, cancel configureCancel, sess *askSession, deliver func(pipe string, line []byte, remote bool) error) ([]byte, error) {
 	configureShellCancel(cmd)
 	if cancel != nil {
 		cancel(cmd)
 	}
+	asking, stop := context.WithCancel(ctx)
 	var mu sync.Mutex
 	var fail error
-	var done bool
 	end := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if fail == nil {
 			fail = err
 		}
-		if done {
+		if asking.Err() != nil {
 			return
 		}
 		if cmd.Cancel != nil {
@@ -608,7 +609,11 @@ func runAskContext(ctx context.Context, cmd *exec.Cmd, stdin []byte, args []stri
 		}
 	}
 	w := &askWriter{answer: func(pipe, prompt string, remote bool) {
-		if err := answer(pipe, prompt, remote); err != nil {
+		answer, ok := sess.ask(asking, prompt)
+		if asking.Err() != nil {
+			return
+		}
+		if err := deliver(pipe, replyLine(answer, ok), remote); err != nil {
 			end(fmt.Errorf("could not deliver the answer to the password prompt: %s", RedactText(err.Error())))
 		}
 	}}
@@ -624,7 +629,7 @@ func runAskContext(ctx context.Context, cmd *exec.Cmd, stdin []byte, args []stri
 	}
 	out, err := runTo(ctx, cmd, stdin, args, stderrW, stderrText)
 	mu.Lock()
-	done = true
+	stop()
 	delivery := fail
 	mu.Unlock()
 	if delivery != nil {

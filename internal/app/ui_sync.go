@@ -22,8 +22,8 @@ var fallbackXmark = mustSVG(`<svg viewBox="0 0 16 16" fill="none" stroke="curren
 // featureState: the askpass dialog queue, its in-memory AskPass, and
 // pre-flight validation errors that session.actionErr has no room for. Every
 // field but the lifecycle counters is owned by the UI thread; the dialog
-// itself is the only piece background workers touch, through the
-// git.Prompter closure.
+// itself is the only piece background workers touch, through the closure
+// git.AskPass asks.
 type syncUIState struct {
 	pass        passDialog
 	ask         *git.AskPass
@@ -153,7 +153,7 @@ func syncStateFor(a *app) *syncUIState {
 	st := &syncUIState{lastRepoGen: gen}
 	st.pushDlg.repoGen = gen
 	st.pass.owner = a.session
-	st.ask = git.NewAskPass(st.pass.prompter(a))
+	st.ask = &git.AskPass{Ask: st.pass.prompter(a)}
 	st.silentAsk = git.NewAskPass(cancelAllPrompts)
 	*slot = st
 	return st

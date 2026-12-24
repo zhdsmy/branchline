@@ -624,7 +624,7 @@ func TestSyncAskPassCloseReleasesAndRejectsWaitLoopbackSSH(t *testing.T) {
 	}
 	done := make(chan result, 1)
 	go func() {
-		answer, ok := st.pass.wait(h.app, "password for latehost:")
+		answer, ok := st.pass.wait(h.app, "password for latehost:", nil)
 		done <- result{answer, ok}
 	}()
 	select {
@@ -635,6 +635,102 @@ func TestSyncAskPassCloseReleasesAndRejectsWaitLoopbackSSH(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("wait after close blocked instead of returning cancel immediately")
 	}
+}
+
+// A question ends with its command: when nobody answers, the askpass script
+// gives up at its deadline and removes its pipe, and git fails. The dialog must
+// close then, as an answer typed later has no reader.
+func TestSyncAskPassClosesWithCommand(t *testing.T) {
+	blockCredentialHelpers(t)
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	web := httpGitServer(t, t.TempDir(), "ada", "unused")
+	repo := newGitRepo(t, "askpass-over")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	repo.Git("remote", "add", "origin", strings.Replace(web.URL, "://", "://ada@", 1)+"/origin.git")
+
+	h := newTestApp(t)
+	closeSync(t, h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+	clickFetch(t, h)
+	h.ui.Frame()
+	waitAskPass(t, h)
+	if !h.ui.HasText("The remote host requires password") {
+		t.Fatalf("password dialog missing; texts=%q", h.ui.Texts())
+	}
+
+	// What the deadline of the script does.
+	pipes, _ := filepath.Glob(filepath.Join(tmp, "branchline-ap.*"))
+	if len(pipes) != 1 {
+		t.Fatalf("waiting pipes: %q, want one", pipes)
+	}
+	if err := os.Remove(pipes[0]); err != nil {
+		t.Fatal(err)
+	}
+	h.drain()
+	h.ui.Frame()
+
+	if h.app.session.Busy() || h.app.session.ActionErr() == nil {
+		t.Fatalf("busy=%v error=%v, want a failed fetch", h.app.session.Busy(), h.app.session.ActionErr())
+	}
+	if h.ui.HasText("The remote host requires password") {
+		t.Fatal("the password dialog outlived its command")
+	}
+
+	// The withdrawn question holds nothing back: the next fetch asks again.
+	clickFetch(t, h)
+	h.ui.Frame()
+	waitAskPass(t, h)
+	if !h.ui.HasText("The remote host requires password") {
+		t.Fatalf("the next fetch did not ask; texts=%q", h.ui.Texts())
+	}
+}
+
+// Questions whose command is over leave the dialog and its queue, except the
+// one the user has begun to answer: the rest of a password goes to the question
+// it was typed for, not to the next one.
+func TestPassDialogDropsFinishedQuestions(t *testing.T) {
+	repo := newGitRepo(t, "askpass-queue")
+	repo.CommitFile("a.txt", "one\n", "initial commit")
+	h := newTestApp(t)
+	closeSync(t, h)
+	h.openRepo(repo.StoreRepo())
+	h.drain()
+
+	ask := func(prompt string, over <-chan struct{}) *passRequest {
+		return &passRequest{prompt: prompt, reply: make(chan passReply, 1), over: over}
+	}
+	onScreen := func(step, prompt string) {
+		t.Helper()
+		h.ui.Frame()
+		if !h.ui.HasText(prompt) {
+			t.Fatalf("%s: %q is not on screen; texts=%q", step, prompt, h.ui.Texts())
+		}
+	}
+	over, laterOver := make(chan struct{}), make(chan struct{})
+	first, next := ask("Password for first", over), ask("Password for next", laterOver)
+	d := &syncStateFor(h.app).pass
+	// The finished ones go at once, not one with each frame: a window that
+	// nothing else redraws would keep showing the first of them.
+	d.queue = []*passRequest{first, ask("finished", over), ask("finished", over), ask("finished", over), next, ask("Password for last", nil)}
+
+	onScreen("asked", "Password for first")
+	h.ui.Type("s3c")
+	close(over)
+	onScreen("command over while typing", "Password for first")
+	h.ui.Type("ret")
+	h.ui.Key(0, ui.KeyEnter)
+	onScreen("answered", "Password for next")
+	if got := <-first.reply; got.answer != "s3cret" {
+		t.Errorf("the first question got %q, want the whole password", got.answer)
+	}
+	if len(next.reply) != 0 {
+		t.Errorf("the next question got %+v, typed for the first", <-next.reply)
+	}
+
+	close(laterOver)
+	onScreen("command over, nothing typed", "Password for last")
 }
 
 // A test that fails early with a worker still queued behind the gate must not
