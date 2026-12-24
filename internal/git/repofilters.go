@@ -16,7 +16,9 @@ import (
 // stat comparison misses the index runs them without the user asking for
 // anything. Filters the repository does not define or rewrite — the user
 // global and the system configuration's, such as git-lfs — still run, so
-// their files keep comparing the way git would compare them.
+// their files keep comparing the way git would compare them. The filter of
+// Git LFS counts as the repository's own once the repository names an
+// extension of Git LFS, because it runs the extension's commands.
 //
 // The empty command assignments override the repository's values for this
 // one invocation, and required=false keeps a required filter from failing
@@ -28,6 +30,13 @@ func (r *Repo) passiveFilterConfig() ([]string, error) {
 	}
 	return passiveFilterArgs(names), nil
 }
+
+// filterKeyPattern matches the configuration keys that decide which programs
+// a status read runs: the clean and process commands of a filter, and
+// everything about an extension of Git LFS. Git keeps the case of the word
+// extension, and old versions of Git LFS read it in any case. The pattern is
+// also part of a shell script: it holds no quote and no "!".
+const filterKeyPattern = `filter\..*\.(clean|process)|lfs\.[eE][xX][tT][eE][nN][sS][iI][oO][nN]\..*`
 
 // passiveFilterArgs renders the -c assignments neutralizing the named
 // filters for one invocation: the empty command overrides the repository's
@@ -45,9 +54,9 @@ func passiveFilterArgs(names []string) []string {
 	return args
 }
 
-// repoDefinedFilters lists the names of the filters whose clean or process
-// command the repository itself defines or rewrites, reading the four
-// scopes of this repository. The comparison itself is filterNamesDefinedByRepo.
+// repoDefinedFilters lists the names of the filters whose commands the
+// repository itself defines or rewrites, reading the four scopes of this
+// repository. The comparison itself is filterNamesDefinedByRepo.
 func (r *Repo) repoDefinedFilters() ([]string, error) {
 	local, worktreeConfig, err := r.localFilterConfig()
 	if err != nil {
@@ -81,17 +90,17 @@ func (r *Repo) repoDefinedFilters() ([]string, error) {
 	return filterNamesDefinedByRepo(repo, global, system), nil
 }
 
-// filterNamesDefinedByRepo names the filters whose clean or process command
-// the repository itself defines or rewrites: the keys of the repository's
-// own configuration whose values differ from both the global and the system
-// value of the same key, or which those scopes do not set. A value equal to
-// an inherited one is the user's own configuration running as it would
-// anywhere and is left alone. The repository's files are the local and the
-// worktree scopes, merged into repo — not the effective configuration,
-// which would mistake the user's inherited keys and executor-level
-// overrides for the repository's own — and every scope is read with include
-// and includeIf directives resolved, so a filter hidden behind [include] is
-// found. The worktree scope is read only when the repository opts into
+// filterNamesDefinedByRepo names the filters whose commands the repository
+// itself defines or rewrites: the keys of the repository's own configuration
+// whose values differ from both the global and the system value of the same
+// key, or which those scopes do not set. A value equal to an inherited one
+// is the user's own configuration running as it would anywhere and is left
+// alone. The repository's files are the local and the worktree scopes,
+// merged into repo — not the effective configuration, which would mistake
+// the user's inherited keys and executor-level overrides for the
+// repository's own — and every scope is read with include and includeIf
+// directives resolved, so a filter hidden behind [include] is found. The
+// worktree scope is read only when the repository opts into
 // extensions.worktreeConfig: without the extension, the scope is another
 // name for the local file — one already read — in a repository with a
 // single working tree, and git refuses it with multiple working trees,
@@ -122,8 +131,13 @@ func filterNamesDefinedByRepo(repo, global, system map[string]string) []string {
 
 // splitFilterKey cuts filter.<name>.clean and filter.<name>.process into
 // the filter's name. The name itself may hold dots; the cut is anchored on
-// the filter. prefix and the final .clean or .process suffix.
+// the filter. prefix and the final .clean or .process suffix. Any key of a
+// Git LFS extension answers lfs, the filter that runs the extension.
 func splitFilterKey(key string) (string, bool) {
+	const extension = "lfs.extension."
+	if len(key) > len(extension) && strings.EqualFold(key[:len(extension)], extension) {
+		return "lfs", true
+	}
 	const prefix = "filter."
 	if !strings.HasPrefix(key, prefix) {
 		return "", false
@@ -139,8 +153,8 @@ func splitFilterKey(key string) (string, bool) {
 	return "", false
 }
 
-// filterConfigValues reads the filter.x.clean and filter.x.process values
-// of one scope — the effective configuration when no scope is given — as
+// filterConfigValues reads the values of the keys filterKeyPattern matches
+// in one scope — the effective configuration when no scope is given — as
 // git itself resolves them, includes applied. git config exits 1 when
 // nothing matches, which is an empty answer, not a failure. The worktree
 // scope refuses to answer at all in a repository with several working
@@ -153,7 +167,7 @@ func splitFilterKey(key string) (string, bool) {
 func (r *Repo) filterConfigValues(scope ...string) (map[string]string, error) {
 	args := []string{"config", "--includes", "--null"}
 	args = append(args, scope...)
-	args = append(args, "--get-regexp", `^filter\..*\.(clean|process)$`)
+	args = append(args, "--get-regexp", "^("+filterKeyPattern+")$")
 	out, err := r.run(quick, args...)
 	if ExitCode(err) == 1 {
 		return nil, nil
@@ -179,7 +193,7 @@ func (r *Repo) filterConfigValues(scope ...string) (map[string]string, error) {
 // worktree scope once too often costs a process; missing it would hide a
 // filter git itself applies.
 func (r *Repo) localFilterConfig() (values map[string]string, worktreeConfig bool, err error) {
-	out, err := r.run(quick, "config", "--includes", "--null", "--local", "--get-regexp", `^(filter\..*\.(clean|process)|extensions\.worktreeconfig)$`)
+	out, err := r.run(quick, "config", "--includes", "--null", "--local", "--get-regexp", "^("+filterKeyPattern+`|extensions\.worktreeconfig)$`)
 	if ExitCode(err) == 1 {
 		return nil, false, nil
 	}

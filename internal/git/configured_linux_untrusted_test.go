@@ -176,4 +176,40 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 			t.Fatal("control: unguarded git fetch on the server did not execute the --upload-pack trap; the fixture is broken")
 		}
 	})
+
+	// The server's repository names an extension of Git LFS in its own
+	// configuration. The filter that would run it is not the repository's,
+	// yet the status read keeps it off.
+	t.Run("lfs-extension", func(t *testing.T) {
+		srv := sshtest.ConfiguredLinux(t)
+		repoDir := srv.InitRepo(t, "untrusted-lfs-extension")
+		scratch := srv.TempDir(t, "lfs-extension-scratch")
+		log := scratch + "/ran.log"
+		script := clunWriteExecutable(t, srv, scratch, "extension.sh",
+			"#!/bin/sh\necho ran >> "+git.ShellQuote(log)+"\nexec cat\n")
+		srv.WriteFile(t, repoDir, ".gitattributes", []byte("*.txt filter=lfs\n"))
+		srv.WriteFile(t, repoDir, "f.txt", []byte("hello\n"))
+		srv.RunGit(t, repoDir, "add", ".gitattributes", "f.txt")
+		srv.RunGit(t, repoDir, "commit", "-q", "-m", "lfs setup")
+		srv.RunGit(t, repoDir, "config", "lfs.extension.x.clean", script)
+		srv.RunShell(t, "touch -t 202001010000 "+git.ShellQuote(repoDir+"/f.txt"))
+
+		// The command line plays the server account's global filter: no file
+		// of the repository holds it.
+		user := *srv.Executor(t, repoDir)
+		user.Config = append(append([]string{}, user.Config...), "-c", "filter.lfs.clean="+script)
+		repo := git.New(&user)
+		if _, err := repo.StatusOpts(false); err != nil {
+			t.Fatalf("SSH status read: %v", err)
+		}
+		if clunPathExists(t, srv, log) {
+			t.Fatal("the lfs filter ran on a passive status read although the repository names an extension")
+		}
+		if err := repo.Run("status", "--porcelain=v2", "-z"); err != nil {
+			t.Fatalf("control: %v", err)
+		}
+		if !clunPathExists(t, srv, log) {
+			t.Fatal("control: a plain status on the server did not run the filter; the fixture is broken")
+		}
+	})
 }

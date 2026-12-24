@@ -248,7 +248,7 @@ func probeSubmoduleStatesScript(paths []string) string {
 	// as the direct read treats it, and the worktree scope's refusal in a
 	// multi-worktree repository without extensions.worktreeConfig is one
 	// too — there the scope is only another name for the local file.
-	b.WriteString(`probe_cfg() { if git -C "$1" config --includes --null "$2" --get-regexp '^filter\..*\.(clean|process)$' > "$d/out" 2> "$d/err"; then base64 < "$d/out" | tr -d '\r\n'; else rc=$?; if [ "$rc" -eq 1 ]; then base64 < "$d/out" | tr -d '\r\n'; elif [ "$rc" -eq 128 ] && [ "$2" = "--worktree" ] && grep -q -F -e '--worktree cannot be used with multiple working trees' "$d/err"; then :; else printf '%s' '.ERR'; fi; fi; }; `)
+	b.WriteString(`probe_cfg() { if git -C "$1" config --includes --null "$2" --get-regexp '^(` + filterKeyPattern + `)$' > "$d/out" 2> "$d/err"; then base64 < "$d/out" | tr -d '\r\n'; else rc=$?; if [ "$rc" -eq 1 ]; then base64 < "$d/out" | tr -d '\r\n'; elif [ "$rc" -eq 128 ] && [ "$2" = "--worktree" ] && grep -q -F -e '--worktree cannot be used with multiple working trees' "$d/err"; then :; else printf '%s' '.ERR'; fi; fi; }; `)
 	for _, p := range paths {
 		q := ShellQuote(p)
 		// The top level and HEAD of the path's own repository: a directory
