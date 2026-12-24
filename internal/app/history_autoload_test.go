@@ -622,3 +622,62 @@ func TestFileHistoryAutoLoadSkippedWhileLoading(t *testing.T) {
 		t.Fatalf("histLimit after the read = %d, want 200 (no second read)", st.histLimit)
 	}
 }
+
+// Choosing the last File History row from the keyboard starts the next page
+// and leaves the list as tall as it was, while the read runs and after it:
+// a list that shrinks under a chosen last row hides that row.
+func TestFileHistoryLoadMoreKeepsListHeight(t *testing.T) {
+	h := openAutoLoadFileHistory(t, "fh-autoheight", 250)
+
+	st := h.app.fileInspectorUI()
+	first := st.histCommits[0]
+	if err := h.ui.Click(fileCommitRowLabel(first.Hash, first.Subject)); err != nil {
+		t.Fatalf("click first file commit row: %v", err)
+	}
+	h.ui.Frame()
+	h.drain()
+
+	listBounds := func(when string) ui.Rect {
+		t.Helper()
+		info, ok := h.ui.AccessByRole(ui.RoleList, "File History")
+		if !ok {
+			t.Fatalf("%s: list %q missing; texts=%q", when, "File History", h.ui.Texts())
+		}
+		return info.Bounds
+	}
+	before := listBounds("before the read")
+
+	h.queue.PauseWorkers()
+	h.ui.Key(0, ui.KeyEnd)
+	// The page read, and the diff of the row End chose.
+	workers := []*gatedWorker{h.queue.WaitWorker(t), h.queue.WaitWorker(t)}
+	h.ui.Frame()
+	if !st.histLoading || st.histSel != 99 {
+		t.Fatalf("after End: loading=%v, chosen row %d, want a read in flight and row 99", st.histLoading, st.histSel)
+	}
+	if got := listBounds("during the read"); got != before {
+		t.Errorf("list bounds during the read = %+v, want %+v", got, before)
+	}
+
+	h.queue.ResumeWorkers()
+	for _, worker := range workers {
+		h.queue.ReleaseWorker(worker)
+	}
+	h.drain()
+	h.ui.Frame()
+	if len(st.histCommits) != 200 {
+		t.Fatalf("commits after the read = %d, want 200", len(st.histCommits))
+	}
+	after := listBounds("after the read")
+	if after != before {
+		t.Errorf("list bounds after the read = %+v, want %+v", after, before)
+	}
+	last := st.histCommits[99]
+	row, ok := h.ui.Find(fileCommitRowLabel(last.Hash, last.Subject))
+	if !ok {
+		t.Fatalf("the chosen row is out of view after the read; texts=%q", h.ui.Texts())
+	}
+	if row.H < historyRowHeight || row.Y+row.H > after.Y+after.H {
+		t.Errorf("chosen row %+v does not lie fully in the list %+v", row, after)
+	}
+}

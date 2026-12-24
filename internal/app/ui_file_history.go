@@ -744,7 +744,10 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 					st.diff.Load(a.session, fileHistoryDiffScope, diffview.CommitFileRequest(cm.Commit, git.FileChange{Path: cm.Path, OrigPath: cm.OrigPath}))
 				}
 			})
-		if len(st.histCommits) >= st.histLimit {
+		// The row stays while its own read runs, which already raised the
+		// limit: the list would grow without it and shrink again over the
+		// chosen last row once the page arrived.
+		if len(st.histCommits) >= st.histLimit || st.histLoading {
 			ui.Box(c).Height(1).FillWidth().Background(p.hairline).Shrink(0)
 			a.fileHistoryLoadMoreRow(c, p)
 		}
