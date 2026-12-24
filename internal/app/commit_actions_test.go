@@ -239,6 +239,45 @@ func TestCommitResetHardProtectsWorktree(t *testing.T) {
 	}
 }
 
+// A file whose time is still to come does not block a hard reset, while one
+// saved after the dialog opened does.
+func TestCommitResetHardFileTimes(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		t.Run(map[bool]string{false: "future time", true: "saved during check"}[saved], func(t *testing.T) {
+			r := newGitRepo(t, "hard-reset-time")
+			target := r.CommitFile("file", "old", "old version")
+			r.CommitFile("file", "new", "new version")
+			r.WriteFile("file", "shown")
+			setFutureFileTime(t, r, "file")
+			h := newTestApp(t)
+			openHistoryPage(t, h, r.StoreRepo())
+			h.queue.PauseWorkers()
+			if err := h.ui.RightClick(commitRowLabel(target, "old version")); err != nil {
+				t.Fatal(err)
+			}
+			h.ui.Frame()
+			if err := h.ui.ChooseMenuItem("Reset 'main' to Here…"); err != nil {
+				t.Fatal(err)
+			}
+			w := h.queue.WaitWorker(t)
+			if saved {
+				r.WriteFile("file", "saved during check")
+			}
+			h.queue.ResumeWorkers()
+			h.queue.ReleaseWorker(w)
+			h.drain()
+			mustClick(t, h, "Hard")
+			h.ui.Frame()
+			mustClick(t, h, "I understand, discard all local changes")
+			h.ui.Frame()
+			b, ok := h.ui.AccessByRole(ui.RoleButton, "Confirm Reset")
+			if !ok || b.Disabled != saved {
+				t.Fatalf("Confirm Reset present=%v disabled=%v, want disabled=%v; texts=%q", ok, b.Disabled, saved, h.ui.Texts())
+			}
+		})
+	}
+}
+
 // The Hard mode is gated by an explicit second agreement: its checkbox only
 // shows for Hard, the confirm button stays disabled while it is unchecked —
 // clicking it then neither runs the reset nor closes the dialog — and

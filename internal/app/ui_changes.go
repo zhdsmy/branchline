@@ -352,8 +352,9 @@ func (a *app) askDiscardChanges(targets []git.FileChange) {
 			s.discardError = err.Error()
 			return
 		}
+		checked := time.Now()
 		for i, version := range versions {
-			if version.Modified.After(requested) {
+			if version.ModifiedDuring(requested, checked) {
 				s.discardError = files[i].Path + " changed while checking. Review the changes before discarding."
 				return
 			}

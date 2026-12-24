@@ -42,9 +42,9 @@ func (v *HardResetVersion) Matches(other *HardResetVersion) bool {
 		slices.Equal(v.paths, other.paths) && slices.Equal(v.files, other.files)
 }
 
-func (v *HardResetVersion) ModifiedAfter(start time.Time) bool {
+func (v *HardResetVersion) ModifiedDuring(start, end time.Time) bool {
 	for _, f := range v.files {
-		if f.Modified.After(start) {
+		if f.ModifiedDuring(start, end) {
 			return true
 		}
 	}
@@ -56,6 +56,13 @@ type DiscardVersion struct {
 	index    [2]string
 	worktree string
 	Modified time.Time // Local files only. A remote clock cannot be compared with the UI clock.
+}
+
+// ModifiedDuring reports a local file saved between start and end, the end of
+// the check. A time past end is no save: an unpacked archive or a clock that
+// was set back leaves one, and the file would never pass the check.
+func (v DiscardVersion) ModifiedDuring(start, end time.Time) bool {
+	return v.Modified.After(start) && !v.Modified.After(end)
 }
 
 func (r *Repo) DiscardVersions(files []FileChange) ([]DiscardVersion, error) {

@@ -1,8 +1,11 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -31,6 +34,29 @@ func TestDiscardEditDuringCheck(t *testing.T) {
 	mustClick(t, h, "Confirm Discard")
 	h.drain()
 	assertFileBytes(t, r, "file", "base")
+}
+
+// A file can carry a time still to come, from an unpacked archive or a clock
+// that was set back. That is not a save made during the check.
+func TestDiscardFutureFileTime(t *testing.T) {
+	r := newGitRepo(t, "future")
+	r.CommitFile("file", "base", "initial")
+	r.WriteFile("file", "shown")
+	setFutureFileTime(t, r, "file")
+	h := openChangesHarness(t, r)
+	mustClick(t, h, "Discard file")
+	h.drain()
+	mustClick(t, h, "Confirm Discard")
+	h.drain()
+	assertFileBytes(t, r, "file", "base")
+}
+
+func setFutureFileTime(t *testing.T, r *gitRepoFixture, rel string) {
+	t.Helper()
+	at := time.Now().Add(time.Hour)
+	if err := os.Chtimes(filepath.Join(r.Path(), rel), at, at); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDiscardLaterEdit(t *testing.T) {

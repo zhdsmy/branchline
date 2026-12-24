@@ -200,7 +200,7 @@ func (a *app) openResetModal(cm git.Commit) {
 	}, func(version *git.HardResetVersion, err error) {
 		if err != nil {
 			st.resetCheckError = err.Error()
-		} else if version.ModifiedAfter(opened) {
+		} else if version.ModifiedDuring(opened, time.Now()) {
 			st.resetCheckError = "Files changed while checking. Review the changes and try again."
 		} else {
 			st.resetVersion = version
