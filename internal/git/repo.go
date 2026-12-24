@@ -198,7 +198,7 @@ func (r *Repo) runContext(parent context.Context, timeout time.Duration, stdin [
 	return recordInvocation(ctx, r.cmdLog, args, func(runCtx context.Context) ([]byte, error) {
 		out, err := r.Exec.Run(runCtx, stdin, args...)
 		if ctx.Err() == context.DeadlineExceeded {
-			return out, fmt.Errorf("git %s: timed out after %s", args[0], timeout)
+			return out, errors.New(commandMessage(args, fmt.Sprintf("timed out after %s", timeout)))
 		}
 		return out, err
 	})
@@ -233,7 +233,7 @@ func (r *Repo) runStreaming(parent context.Context, timeout time.Duration, stdin
 			_, _ = w.Write(out)
 		}
 		if ctx.Err() == context.DeadlineExceeded {
-			return out, fmt.Errorf("git %s: timed out after %s", args[0], timeout)
+			return out, errors.New(commandMessage(args, fmt.Sprintf("timed out after %s", timeout)))
 		}
 		if ctx.Err() == context.Canceled {
 			// The cancellation's kill ends the process with a signal, which

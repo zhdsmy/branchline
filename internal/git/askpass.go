@@ -330,16 +330,9 @@ func (w *askWriter) text() string {
 // asksUser reports a git command that can need a password: those that
 // reach a remote, and scripts of custom commands.
 func asksUser(args []string) bool {
-	for i := 0; i < len(args); i++ {
-		if args[i] == "-c" || args[i] == "-C" {
-			i++
-			continue
-		}
-		switch args[i] {
-		case "fetch", "pull", "push", "clone", "ls-remote", "remote", "submodule", "lfs", "credential", "branchlinescript":
-			return true
-		}
-		return false
+	switch subcommand(args) {
+	case "fetch", "pull", "push", "clone", "ls-remote", "remote", "submodule", "lfs", "credential", "branchlinescript":
+		return true
 	}
 	return false
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -231,7 +232,11 @@ func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool
 		if kind == "bash" {
 			out, err := repo.Script(customcmd.Script(line, vals))
 			res.stdout = out
-			return err
+			if err != nil {
+				// A script's error names no command, unlike git's.
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			return nil
 		}
 		args, err := customcmd.SubstituteGitArgs(line, vals)
 		if err != nil {
@@ -254,8 +259,8 @@ func (a *app) executeCustomCommandWrite(cmd store.CustomCommand, showOutput bool
 				// The status line carries only the first line of the redacted
 				// error so multi-line stderr never pushes the scroll and
 				// buttons out of the dialog; the full stderr joins the output
-				// body below.
-				status = customCommandFailureStatus(err)
+				// body below. The dialog's title names the command.
+				status = customCommandFailureStatus(strings.TrimPrefix(err.Error(), name+": "))
 			}
 			st.outputStatus = status
 			full := res.stdout
@@ -296,8 +301,8 @@ const customCommandStatusErrorMaxBytes = 512
 
 // customCommandFailureStatus formats the one-line failure status of the output
 // dialog: "Failed." followed by the first non-empty line of the redacted error.
-func customCommandFailureStatus(err error) string {
-	redacted := git.RedactText(err.Error())
+func customCommandFailureStatus(text string) string {
+	redacted := git.RedactText(text)
 	line := ""
 	for _, part := range strings.FieldsFunc(redacted, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		if s := strings.TrimSpace(part); s != "" {

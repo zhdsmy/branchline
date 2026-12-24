@@ -381,6 +381,9 @@ func TestCustomCommandRunFailure(t *testing.T) {
 	if err == nil {
 		t.Fatal("the failing command produced no action error")
 	}
+	if !hasExactText(h.ui, "Always fails: exit status 3") {
+		t.Errorf("the error does not name the command; texts=%q", h.ui.Texts())
+	}
 	if h.ui.HasText("Always fails finished") {
 		t.Fatal("the failed command toasted a success")
 	}

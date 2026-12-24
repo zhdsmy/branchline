@@ -41,11 +41,33 @@ func (e *Error) Error() string {
 	if msg == "" {
 		msg = fmt.Sprintf("exit status %d", e.ExitCode)
 	}
-	name := "git"
-	if len(e.Args) > 0 {
-		name += " " + e.Args[0]
+	return commandMessage(e.Args, msg)
+}
+
+// commandMessage puts the git command args run in front of msg. A script
+// stands alone: git only starts it, and has no part in how it fails.
+func commandMessage(args []string, msg string) string {
+	switch name := subcommand(args); name {
+	case "":
+		return "git: " + msg
+	case "branchlinescript":
+		return msg
+	default:
+		return "git " + name + ": " + msg
 	}
-	return name + ": " + msg
+}
+
+// subcommand is the command args give git, behind the folder and the
+// configuration that can stand in front of it.
+func subcommand(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-c" || args[i] == "-C" {
+			i++
+			continue
+		}
+		return args[i]
+	}
+	return ""
 }
 
 // ExitCode returns the exit code of a failed git command, or -1.

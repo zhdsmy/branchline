@@ -134,7 +134,8 @@ func TestCustomCommandOutputFailureShowsErrorAndStderr(t *testing.T) {
 	if h.app.session.ActionErr() == nil {
 		t.Fatal("the failing command produced no action error")
 	}
-	if !h.ui.HasText("Failed.") {
+	// The dialog's title names the command; the status does not repeat it.
+	if !hasExactText(h.ui, "Failed. err-line") {
 		t.Fatalf("output dialog misses the failure status; texts=%q", h.ui.Texts())
 	}
 	if h.ui.HasText("Finished.") {
