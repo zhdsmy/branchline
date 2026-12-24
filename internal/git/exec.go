@@ -365,6 +365,34 @@ func (s *SSHExecutor) SSHArgs(remote string) []string {
 // socket's path has room for about 100 bytes, and ssh adds to it.
 func (s *SSHExecutor) ControlPath() string { return s.controlPath() }
 
+// maxSessions is how many git commands share one connection at a time. An
+// SSH server refuses a session above its MaxSessions, 10 by default, and ssh
+// then logs in again for that one command: slower, refused by a server that
+// limits logins, and impossible where the login asks the user. The rest is
+// left for what must not wait behind git: the answer to a password prompt,
+// stopping a command, a terminal.
+const maxSessions = 8
+
+// sessionSlots holds the places on each shared connection, by control path.
+var sessionSlots sync.Map
+
+// takeSession waits for one of the maxSessions places on the shared
+// connection, as long as ctx allows, and returns the function that gives the
+// place back.
+func (s *SSHExecutor) takeSession(ctx context.Context) (func(), error) {
+	if s.NoMultiplex || runtime.GOOS == "windows" {
+		return func() {}, nil
+	}
+	v, _ := sessionSlots.LoadOrStore(s.controlPath(), make(chan struct{}, maxSessions))
+	slots := v.(chan struct{})
+	select {
+	case slots <- struct{}{}:
+		return func() { <-slots }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 func (s *SSHExecutor) controlPath() string {
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d\x00%s", s.User, s.Host, s.Port, s.Identity+strings.Join(s.SSHKeys, "\x00"))))
 	return "/tmp/branchline-" + hex.EncodeToString(sum[:])[:16]
@@ -433,6 +461,11 @@ func (s *SSHExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]
 		if err := s.Validate(); err != nil {
 			return nil, err
 		}
+		giveBack, err := s.takeSession(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer giveBack()
 		prog := s.SSH
 		if prog == "" {
 			prog = sshProgram()

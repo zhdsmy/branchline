@@ -366,12 +366,13 @@ func (e *refsSplitOutputStub) Run(_ context.Context, _ []byte, args ...string) (
 }
 
 // refsSplitRecorder is an Executor that records its invocations and can
-// fail the scan of refs/tags. Refs runs reads side by side, so recording
-// takes a lock.
+// fail the scan of refs/tags or the list of remotes. Refs runs reads side by
+// side, so recording takes a lock.
 type refsSplitRecorder struct {
-	mu       sync.Mutex
-	calls    [][]string
-	failTags bool
+	mu          sync.Mutex
+	calls       [][]string
+	failTags    bool
+	failRemotes bool
 }
 
 func (e *refsSplitRecorder) Describe() string { return "recording test" }
@@ -386,6 +387,9 @@ func (e *refsSplitRecorder) Run(_ context.Context, _ []byte, args ...string) ([]
 				return nil, &git.Error{Args: args, ExitCode: 128, Stderr: "cannot read refs/tags"}
 			}
 		}
+	}
+	if e.failRemotes && len(args) > 0 && args[0] == "remote" {
+		return nil, &git.Error{Args: args, ExitCode: 255, Stderr: "cannot list the remotes"}
 	}
 	return nil, nil
 }
@@ -478,6 +482,17 @@ func TestRefsSplitTagScanFailure(t *testing.T) {
 		t.Fatal("a failing tag scan returned no error")
 	} else if !strings.Contains(err.Error(), "cannot read refs/tags") {
 		t.Fatalf("error %v does not come from the tag scan", err)
+	}
+}
+
+// TestRefsSplitRemoteListFailure checks a failing list of remotes fails Refs
+// instead of returning a repository without remotes.
+func TestRefsSplitRemoteListFailure(t *testing.T) {
+	ex := &refsSplitRecorder{failRemotes: true}
+	if _, err := git.New(ex).Refs(); err == nil {
+		t.Fatal("a failing list of remotes returned no error")
+	} else if !strings.Contains(err.Error(), "cannot list the remotes") {
+		t.Fatalf("error %v does not come from the list of remotes", err)
 	}
 }
 

@@ -66,14 +66,14 @@ func (r *Repo) Refs() (Refs, error) {
 	if tagsErr != nil {
 		return Refs{}, tagsErr
 	}
+	if remoteErr != nil {
+		return Refs{}, remoteErr
+	}
 	if len(out) > 0 && len(tags) > 0 && out[len(out)-1] != '\n' {
 		out = append(out, '\n')
 	}
 	refs := ParseRefs(append(out, tags...))
-	var configured []string
-	if remoteErr == nil {
-		configured = strings.Fields(string(remoteOut))
-	}
+	configured := strings.Fields(string(remoteOut))
 	for i := range refs.Remote {
 		if remote, _, ok := SplitRemoteName(refs.Remote[i].Name, configured); ok {
 			refs.Remote[i].Remote = remote

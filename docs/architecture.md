@@ -53,6 +53,7 @@
    - 状态读取先用 `passiveFilterConfig` 关掉仓库自己定义的过滤器。仓库给 Git LFS 加了扩展时，`lfs` 过滤器也算仓库自己的。
    - 自动读取都在 `Repo.WithoutTransports()` 上执行，Git 不会为了补下载缺失的对象去连接远端。`repository.Load` 和 `Poll` 已经内置；别处新增自动读取时要自己加。
    - 自动 Fetch 一定要用仓库的配置连接远端，所以只重复用户做过的事：新加进列表的仓库带 `AwaitFetch` 标记，用户在那里 Fetch 或 Pull 过一次才清掉。应用自己克隆的仓库不用等，工作树沿用原仓库的标记。
+9. **同一条 SSH 连接上的命令数有上限**：同一台服务器的仓库共用一条连接。`SSHExecutor.Run` 同时最多执行 `maxSessions`（8）条 Git 命令，其余排队，因为 sshd 默认只允许 10 个会话（`MaxSessions`），超出的会被拒绝。密码应答和取消命令不排队，否则占着位置等密码或等取消的命令会互相卡住。
 
 ## MyGo 可访问性与测试已知坑
 
