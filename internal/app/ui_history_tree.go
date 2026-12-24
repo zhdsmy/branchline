@@ -197,7 +197,7 @@ func (a *app) historyFileTreeList(c *ui.Context, p palette, tv *historyTreeView,
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
 			list := ui.List(c.Key("files-scroll"), fileList, len(cache.Rows)).
-				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
+				Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
 					a.historyTreeRow(r.Context, r.Hovered(), p, tv, cache.Rows[r.Index], r.Selected(), menu)
 				})

@@ -183,6 +183,10 @@ func applyPalette(c *ui.Context, gen int) palette {
 	return p
 }
 
+// paneListRingOffset draws the focus ring of a list that fills its pane inside
+// the list's edge. The theme draws it outside, where the pane clips it.
+const paneListRingOffset = -2
+
 // Original minimal geometric fallback SVGs used when running on systems
 // without Apple SF Symbols (or headless renderers lacking CoreGlyphs).
 var (

@@ -48,7 +48,7 @@ func (a *app) changedFileList(c *ui.Context, state *ui.ListState, files []git.Fi
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
 			list := ui.List(c.Key("files-scroll"), state, len(files)).
-				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
+				Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
 					changedFileRow(r.Context, r.Hovered(), p, files[r.Index], r.Selected(), menu)
 				})

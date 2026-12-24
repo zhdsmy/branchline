@@ -731,7 +731,7 @@ func (a *app) fileHistoryList(c *ui.Context, p palette) {
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
 				list := ui.List(c.Key("file-history-scroll"), &st.histList, len(st.histCommits)).
-					Grow(1).FillWidth().MinHeight(0).Label("File History").
+					Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("File History").
 					Rows(func(r ui.ListRow) {
 						a.fileHistoryCommitRow(r.Context, p, r.Emphasized(), st.histCommits[r.Index].Commit)
 					})
@@ -909,7 +909,7 @@ func (a *app) fileBlameList(c *ui.Context, p palette) {
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
 			ui.List(c.Key("file-blame-scroll"), &st.blameList, len(st.blameLines)).
-				Grow(1).FillWidth().MinHeight(0).Label("File Blame").
+				Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("File Blame").
 				Rows(func(r ui.ListRow) {
 					a.fileBlameRow(r.Context, p, r.Emphasized(), st.blameLines[r.Index])
 				})

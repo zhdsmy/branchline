@@ -613,7 +613,7 @@ func (a *app) searchResultsPane(c *ui.Context, p palette, st *searchUIState) {
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
 				list := ui.List(c.Key("search-scroll"), &st.list, len(st.results)).
-					Grow(1).FillWidth().MinHeight(0).Label("Search Results").
+					Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("Search Results").
 					Rows(func(r ui.ListRow) {
 						a.searchResultRow(r.Context, p, r.Emphasized(), st.results[r.Index])
 					})

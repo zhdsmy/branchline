@@ -264,7 +264,7 @@ func (a *app) lineHistoryList(c *ui.Context, p palette) {
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
 				list := ui.List(c.Key("line-history-scroll"), &st.lines.list, len(st.lines.commits)).
-					Grow(1).FillWidth().MinHeight(0).Label("Line History").
+					Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("Line History").
 					Rows(func(r ui.ListRow) {
 						a.fileHistoryCommitRow(r.Context, p, r.Emphasized(), st.lines.commits[r.Index].Commit)
 					})

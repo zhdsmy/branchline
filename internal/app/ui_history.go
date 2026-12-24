@@ -466,7 +466,7 @@ func (a *app) historyCommitList(c *ui.Context, p palette) {
 			Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 			Children(func() {
 				list := ui.List(c.Key("history-scroll"), &hv.list, rows.Count()).
-					Grow(1).FillWidth().MinHeight(0).Label("Commit History").
+					Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("Commit History").
 					Rows(func(r ui.ListRow) {
 						dr := rows.Row(r.Index)
 						if dr.Stash >= 0 {

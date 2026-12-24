@@ -377,7 +377,7 @@ func (a *app) historyAllFilesTreeList(c *ui.Context, p palette) {
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
 			list := ui.List(c.Key("history-all-files-scroll"), &st.treeList, len(cache.Rows)).
-				Grow(1).FillWidth().MinHeight(0).Padding(4, 0).
+				Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Padding(4, 0).
 				Rows(func(r ui.ListRow) {
 					a.historyAllFilesRow(r.Context, r.Hovered(), p, cache.Rows[r.Index], r.Selected())
 				})
@@ -619,7 +619,7 @@ func (a *app) historyFileContentLines(c *ui.Context, p palette) {
 		Grow(1).FillWidth().MinHeight(0).Background(ui.Transparent).
 		Children(func() {
 			ui.List(c.Key("history-file-lines-scroll"), &st.contentList, len(st.contentLines)).
-				Grow(1).FillWidth().MinHeight(0).Label("File Content").
+				Grow(1).FillWidth().MinHeight(0).FocusRingOffset(paneListRingOffset).Label("File Content").
 				Rows(func(r ui.ListRow) {
 					a.historyFileContentLineRow(r.Context, p, r.Index, st.contentLines[r.Index], len(st.contentLines))
 				})

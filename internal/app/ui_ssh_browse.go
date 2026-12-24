@@ -917,6 +917,8 @@ func (a *app) sshBrowseList(c *ui.Context, st *sshBrowseState, p palette) {
 		Children(func() {
 			list := ui.List(c.Key("ssh-browse-list"), &st.list, len(st.folders)).
 				FillWidth().Grow(1).MinHeight(0).Gap(1).Padding(2, 4).
+				// The ring follows the rounded border around the list.
+				FocusRingOffset(paneListRingOffset).Radius(7).
 				AutoFocus().
 				Rows(func(row ui.ListRow) {
 					name := st.folders[row.Index]
