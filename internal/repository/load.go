@@ -83,12 +83,23 @@ type Snapshot struct {
 	FlowErr error
 }
 
+// unattended returns r with its commands kept from connecting to a remote.
+// A load and a poll are the app's own reads, and the repository they read may
+// come from anyone.
+func unattended(r Reader) Reader {
+	if repo, ok := r.(*git.Repo); ok {
+		return repo.WithoutTransports()
+	}
+	return r
+}
+
 // Load returns a complete snapshot or an error. Failed required reads never
 // become a successful partial snapshot capable of erasing an existing tab.
 // Status runs first to establish a shared SSH connection before fan-out,
 // unless o.StatusAlongside lets it join the fan-out. Either way a failed
 // status read is the only error the load reports.
 func Load(r Reader, o Options) (Snapshot, error) {
+	r = unattended(r)
 	o.Log.Revs = slices.Clone(o.Log.Revs)
 	if o.Log.Limit <= 0 {
 		o.Log.Limit = 500
@@ -198,6 +209,7 @@ func Load(r Reader, o Options) (Snapshot, error) {
 // a required read fails, the references error wins over the stashes error,
 // so the reported error does not depend on which read finished first.
 func Poll(r Reader, showIgnored bool) (State, error) {
+	r = unattended(r)
 	var s State
 	var err error
 	if s.Status, err = r.StatusOpts(showIgnored); err != nil {

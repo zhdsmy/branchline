@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -24,6 +25,9 @@ type Repo struct {
 	// until WithContext replaces it. Canceling it stops the commands the
 	// copy runs, never those of the Repo it was copied from.
 	ctx context.Context
+	// noTransports makes every command run without a connection to any
+	// remote; WithoutTransports sets it.
+	noTransports bool
 }
 
 // New returns the repository ex runs git in.
@@ -98,6 +102,44 @@ func (r *Repo) WithoutPrompts() *Repo {
 	default:
 		return r
 	}
+}
+
+// WithoutTransports returns a shallow copy of r whose commands never connect
+// to a remote. It is for the reads the app runs on its own: opening a
+// repository, refreshing it, reading it again after a write. Git downloads
+// an object that a partial clone misses while it reads, and the repository's
+// own configuration names the programs the download runs, such as
+// core.sshCommand. A repository can call itself a partial clone and leave an
+// object out, so a mere status or log would run a program of its choice.
+// What the user asks for runs on r itself and downloads as usual.
+func (r *Repo) WithoutTransports() *Repo {
+	if r == nil {
+		return nil
+	}
+	copy := *r
+	copy.noTransports = true
+	return &copy
+}
+
+// noTransportsKey marks the context of a command of WithoutTransports. The
+// executors read it.
+type noTransportsKey struct{}
+
+// noTransportsEnv is what keeps git from connecting to a remote.
+// GIT_NO_LAZY_FETCH stops the download before it starts, in the versions of
+// git that know it. GIT_ALLOW_PROTOCOL stops the rest, whatever the
+// repository's configuration allows: it names the only transport git may
+// use, and none has that name. The name is another one each time the app
+// starts, because a repository can make up a transport. Git runs the command
+// remote-<name> for it, and an alias of the repository can be that command.
+var noTransportsEnv = []string{"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=none-" + rand.Text()}
+
+// commandCtx is the context the executor gets for one command of r.
+func (r *Repo) commandCtx(ctx context.Context) context.Context {
+	if r.noTransports {
+		return context.WithValue(ctx, noTransportsKey{}, true)
+	}
+	return ctx
 }
 
 // emptyTreeSHA1 and emptyTreeSHA256 are the object ids of the tree with
@@ -196,7 +238,7 @@ func (r *Repo) runContext(parent context.Context, timeout time.Duration, stdin [
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	return recordInvocation(ctx, r.cmdLog, args, func(runCtx context.Context) ([]byte, error) {
-		out, err := r.Exec.Run(runCtx, stdin, args...)
+		out, err := r.Exec.Run(r.commandCtx(runCtx), stdin, args...)
 		if ctx.Err() == context.DeadlineExceeded {
 			return out, errors.New(commandMessage(args, fmt.Sprintf("timed out after %s", timeout)))
 		}
@@ -228,7 +270,7 @@ func (r *Repo) runStreaming(parent context.Context, timeout time.Duration, stdin
 	defer cancel()
 	cw := &countingWriter{w: w}
 	_, err := recordInvocation(ctx, r.cmdLog, args, func(runCtx context.Context) ([]byte, error) {
-		out, err := r.Exec.Run(streamWriter(runCtx, cw), stdin, args...)
+		out, err := r.Exec.Run(streamWriter(r.commandCtx(runCtx), cw), stdin, args...)
 		if len(out) > 0 && cw.n.Load() == 0 {
 			_, _ = w.Write(out)
 		}

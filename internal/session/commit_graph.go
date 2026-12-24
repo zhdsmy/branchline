@@ -34,7 +34,7 @@ func (s *Session) considerCommitGraph(more bool) {
 	// The repository instance is captured now, on the UI thread: it carries
 	// the git binary and PATH the settings chose, and stays valid even if
 	// the session moves on to another repository before the worker finishes.
-	repo := s.repo
+	repo := s.repo.WithoutTransports()
 	s.spawn(func() {
 		_, _ = repo.WriteCommitGraphIfLarge(CommitGraphMinCommits)
 	})

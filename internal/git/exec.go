@@ -231,6 +231,12 @@ func (l *LocalExecutor) Run(ctx context.Context, stdin []byte, args ...string) (
 			cmd.Env = setEnv(cmd.Env, "GIT_EDITOR", "true")
 			cmd.Env = setEnv(cmd.Env, "GIT_SEQUENCE_EDITOR", "cp /dev/stdin")
 		}
+		if ctx.Value(noTransportsKey{}) == true {
+			for _, pair := range noTransportsEnv {
+				name, value, _ := strings.Cut(pair, "=")
+				cmd.Env = setEnv(cmd.Env, name, value)
+			}
+		}
 		if l.NoGlobalConfig {
 			cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL="+os.DevNull)
 		}
@@ -368,10 +374,13 @@ func (s *SSHExecutor) controlPath() string {
 // A command that can need credentials gets an askpass script on the
 // server while it runs, when AskPass is set.
 func (s *SSHExecutor) RemoteCommand(args ...string) string {
-	return s.remoteCommand(false, args...)
+	return s.remoteCommand(context.Background(), args...)
 }
 
-func (s *SSHExecutor) remoteCommand(prepared bool, args ...string) string {
+// remoteCommand is RemoteCommand for a command with ctx, whose marks change
+// the environment git gets.
+func (s *SSHExecutor) remoteCommand(ctx context.Context, args ...string) string {
+	prepared := ctx.Value(preparedEditorsKey{}) == true
 	ask := s.AskPass != nil && asksUser(args)
 	var b strings.Builder
 	b.WriteString("cd ")
@@ -387,6 +396,9 @@ func (s *SSHExecutor) remoteCommand(prepared bool, args ...string) string {
 	b.WriteString(gitEnv(s.Trace))
 	if prepared {
 		b.WriteString(" GIT_EDITOR=true GIT_SEQUENCE_EDITOR='cp /dev/stdin'")
+	}
+	if ctx.Value(noTransportsKey{}) == true {
+		b.WriteString(" " + strings.Join(noTransportsEnv, " "))
 	}
 	if s.NoGlobalConfig {
 		b.WriteString(" GIT_CONFIG_GLOBAL=/dev/null")
@@ -429,7 +441,7 @@ func (s *SSHExecutor) Run(ctx context.Context, stdin []byte, args ...string) ([]
 		// canceling sends TERM to the group the number names. The prefix
 		// sits outside remoteCommand, whose exact shape is part of the
 		// tests.
-		remote := remoteShellCommand(pgidPrefix + s.remoteCommand(ctx.Value(preparedEditorsKey{}) == true, args...))
+		remote := remoteShellCommand(pgidPrefix + s.remoteCommand(ctx, args...))
 		cmd := exec.CommandContext(ctx, prog, s.SSHArgs(remote)...)
 		cmd.Env = s.env()
 		pw := newPgidWriter()

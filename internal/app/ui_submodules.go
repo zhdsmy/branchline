@@ -261,7 +261,7 @@ func (a *app) submoduleStatesTick() {
 		// per submodule. A submodule whose state does not read shows
 		// nothing: no toast, no error — the next reload reads it again.
 		out := make(map[string]git.SubmoduleState, len(paths))
-		results, err := repo.SubmoduleStates(paths)
+		results, err := repo.WithoutTransports().SubmoduleStates(paths)
 		if err != nil {
 			return out, nil
 		}

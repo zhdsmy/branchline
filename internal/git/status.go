@@ -28,6 +28,15 @@ func (r *Repo) StatusOpts(showIgnored bool) (Status, error) {
 		args = append(args, "--ignored=matching")
 	}
 	out, err := r.run(quick, args...)
+	if err != nil && r.noTransports && ExitCode(err) == 128 && r.partialClone() {
+		// To tell a renamed file from one deleted and one added, git reads
+		// the content of both, which this clone may not have downloaded.
+		// Without the search for renames it compares names and object ids.
+		out, err = r.run(quick, append(args, "--no-renames")...)
+		if err != nil {
+			err = fmt.Errorf("this partial clone has not downloaded everything git status needs, and Branchline does not download on its own. If you trust the repository, run git status in it once, then refresh. (%w)", err)
+		}
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -42,6 +51,14 @@ func (r *Repo) StatusOpts(showIgnored bool) (Status, error) {
 	}
 	st.Operation = operation
 	return st, nil
+}
+
+// partialClone reports whether the repository calls itself a partial clone,
+// one that downloads objects only when a command needs them. Any of the
+// three keys is enough for git.
+func (r *Repo) partialClone() bool {
+	_, err := r.run(quick, "config", "--get-regexp", `^(extensions\.partialclone|remote\..*\.(promisor|partialclonefilter))$`)
+	return err == nil
 }
 
 func (r *Repo) operationTarget(state string) (string, error) {

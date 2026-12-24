@@ -212,4 +212,83 @@ func TestConfiguredLinuxUntrusted(t *testing.T) {
 			t.Fatal("control: a plain status on the server did not run the filter; the fixture is broken")
 		}
 	})
+
+	// The server's repository calls itself a partial clone and leaves an
+	// object out. Git would download it with the command the repository's
+	// configuration names. None of the app's own reads starts that download.
+	t.Run("download", func(t *testing.T) {
+		srv := sshtest.ConfiguredLinux(t)
+		repoDir := srv.InitRepo(t, "untrusted-download")
+		scratch := srv.TempDir(t, "download-scratch")
+		marker := scratch + "/download-ran"
+		script := clunWriteExecutable(t, srv, scratch, "download.sh",
+			"#!/bin/sh\ntouch "+git.ShellQuote(marker)+"\nexit 1\n")
+		srv.WriteFile(t, repoDir, "a.txt", []byte(strings.Repeat("a line of text\n", 40)))
+		srv.RunGit(t, repoDir, "add", ".")
+		srv.RunGit(t, repoDir, "commit", "-q", "-m", "text")
+		srv.RunGit(t, repoDir, "branch", "other", "HEAD~1")
+		srv.RunGit(t, repoDir, "tag", "-a", "v1", "-m", "a tag")
+		srv.WriteFile(t, repoDir, "a.txt", []byte("stashed\n"))
+		srv.RunGit(t, repoDir, "stash", "-q")
+		srv.RunGit(t, repoDir, "mv", "a.txt", "b.txt")
+		srv.WriteFile(t, repoDir, "b.txt", []byte(strings.Repeat("a line of text\n", 39)+"another\n"))
+		srv.RunGit(t, repoDir, "add", ".")
+		srv.RunGit(t, repoDir, "config", "remote.origin.url", "ssh://127.0.0.1:1/none.git")
+		srv.RunGit(t, repoDir, "config", "remote.origin.promisor", "true")
+		srv.RunGit(t, repoDir, "config", "protocol.ssh.allow", "always")
+		srv.RunGit(t, repoDir, "config", "core.sshCommand", script)
+
+		repo := srv.Repo(t, repoDir).WithoutTransports()
+		for _, tc := range []struct {
+			name, missing string
+			control       string
+		}{
+			{"content of a staged rename", "HEAD:a.txt", "status"},
+			{"tree of HEAD", "HEAD^{tree}", "status"},
+			{"commit of a branch", "other", "for-each-ref --format='%(subject)'"},
+			{"tag", "v1", "for-each-ref --format='%(subject)'"},
+			{"stash", "refs/stash", "stash list"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				id := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", tc.missing))
+				object := git.ShellQuote(repoDir + "/.git/objects/" + id[:2] + "/" + id[2:])
+				srv.RunShell(t, "rm -f "+git.ShellQuote(marker)+" && mv "+object+" "+object+".away")
+				defer srv.RunShell(t, "mv "+object+".away "+object)
+
+				// A repository without its objects may fail to read.
+				_, statusErr := repo.StatusOpts(false)
+				_, refsErr := repo.Refs()
+				_, logErr := repo.Log(git.LogOptions{})
+				_, stashErr := repo.Stashes()
+				_, messagesErr := repo.RecentMessages(10)
+				if clunPathExists(t, srv, marker) {
+					t.Fatalf("a read of the app's own started a download (status: %v; refs: %v; log: %v; stashes: %v; messages: %v)",
+						statusErr, refsErr, logErr, stashErr, messagesErr)
+				}
+				srv.RunShell(t, "git -C "+git.ShellQuote(repoDir)+" "+tc.control+" >/dev/null 2>&1 || true")
+				if !clunPathExists(t, srv, marker) {
+					t.Fatalf("control: git %s on the server started no download; the fixture is broken", tc.control)
+				}
+			})
+		}
+
+		// The whole content is there again: the rename shows, and without
+		// the old content it reads as a file deleted and a file added.
+		st, err := repo.StatusOpts(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(st.Staged) != 1 || st.Staged[0].Status != 'R' {
+			t.Fatalf("staged = %+v, want one rename", st.Staged)
+		}
+		id := strings.TrimSpace(srv.RunGit(t, repoDir, "rev-parse", "HEAD:a.txt"))
+		srv.RunShell(t, "rm -f "+git.ShellQuote(repoDir+"/.git/objects/"+id[:2]+"/"+id[2:]))
+		st, err = repo.StatusOpts(false)
+		if err != nil {
+			t.Fatalf("status without the old content: %v", err)
+		}
+		if len(st.Staged) != 2 {
+			t.Fatalf("staged = %+v, want a file deleted and a file added", st.Staged)
+		}
+	})
 }

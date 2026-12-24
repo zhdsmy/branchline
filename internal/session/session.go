@@ -383,7 +383,7 @@ func (s *Session) LoadMore(step int) {
 // A reload, write or repository switch in the meantime invalidates the
 // completion through the generation pair, and it is discarded.
 func (s *Session) loadMorePage(step int) {
-	repo := s.repo
+	repo := s.repo.WithoutTransports()
 	repoGen := s.repoGen
 	s.loadGen++
 	loadGen := s.loadGen

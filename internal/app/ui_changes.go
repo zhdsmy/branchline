@@ -1130,6 +1130,7 @@ func (a *app) amendCheckboxGate(st git.Status) (bool, string) {
 	if gate.asked != key {
 		gate.asked = key
 		session.Read(a.session, "changes-amend-gate", func(repo *git.Repo) (bool, error) {
+			repo = repo.WithoutTransports()
 			head, err := repo.PathHash("HEAD")
 			if err != nil {
 				return false, err
