@@ -66,7 +66,7 @@ func TestRepoTabDuplicateTitles(t *testing.T) {
 	h.drain()
 	h.app.requestCloseTab(1)
 	h.ui.Frame()
-	if !h.ui.HasText("The commit message you typed in '"+second+"' will be lost.") {
+	if !h.ui.HasText("The commit message you typed in '" + second + "' will be lost.") {
 		t.Fatal("close dialog does not identify the background tab")
 	}
 }
